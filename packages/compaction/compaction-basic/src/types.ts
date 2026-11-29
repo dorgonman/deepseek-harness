@@ -40,6 +40,24 @@ export interface CompactionPolicyConfig {
   summarizationFallback?: 'latest-route' | 'error'
   /** Provider generation cap for summarization. Defaults to the resolved `headroomTokens`; an explicit cap must be positive. */
   maxTokens?: number
+  /**
+   * Measured route ratio between the token-meter estimate and the tokens the
+   * summarizer route renders for the same content, used to price summarizer
+   * input against that route's own window. `1` prices the estimate itself.
+   *
+   * This is route evidence, not a universal density: on the KINF 27B resident
+   * route the chunk envelope rendered 1.21x its estimate (raw content 1.26x,
+   * pure CJK 2.84x), so a chunk priced to `window - maxTokens` is refused by
+   * the native transport before generation. Chunks must therefore be sized to
+   * a budget divided by this factor. Defaults to `1`.
+   */
+  summarizerInputPriceFactor?: number
+  /**
+   * Tokens a summarizer route reserves inside its window beyond the input and
+   * the completion cap, such as a provider tokenizer safety margin
+   * (pi-ai reserves 4096). Defaults to `0`.
+   */
+  summarizerContextSafetyTokens?: number
   /** Extra attempts after the first compaction when pressure remains above threshold. Defaults to `1`. */
   compactionRetries?: number
   /** Maximum retries after canonical context overflow; `0` disables recovery. Defaults to `1`. */
@@ -113,6 +131,8 @@ interface ResolvedPolicyFields {
   readonly summarizationModel: string
   readonly summarizationFallback: 'latest-route' | 'error'
   readonly maxTokens: number
+  readonly summarizerInputPriceFactor: number
+  readonly summarizerContextSafetyTokens: number
   readonly compactionRetries: number
   readonly maxOverflowRetries: number
 }

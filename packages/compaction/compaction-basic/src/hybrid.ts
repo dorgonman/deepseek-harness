@@ -28,6 +28,7 @@ import { selectCompactableRange } from './region.ts'
 import type { CompactionChunkCall, RegionSummary, SurfaceSelection } from './region.ts'
 import { frameSummary, prepareSummaryCall, unframeSummary } from './summarizer.ts'
 import type { SummarizationInput } from './summarizer.ts'
+import type { ResolvedTargetPolicy } from './types.ts'
 
 interface OriginalMessage {
   readonly event: SessionEvent
@@ -47,6 +48,36 @@ function renderFact(fact: CompactionFact): string {
   const lineage = fact.supersedes === undefined ? '' : ` supersedes ${fact.supersedes.join(', ')}`
   return `- (${fact.kind} ${fact.key})${status} ${fact.claim} [source events ${fact.sourceEventIds.join(', ')}; ${fact.basis}${lineage}]`
 }
+
+/**
+ * Token-meter estimate one summarizer chunk may price inside `window`.
+ *
+ * The meter prices content with the fixed heuristic, but the summarizer route
+ * renders it with its own template and tokenizer. A route that renders denser
+ * than the estimate must reserve the measured ratio and any provider context
+ * safety margin; otherwise a chunk planned to `window - maxTokens` is refused
+ * before generation (`context_exceeded`) or has its output cap clamped to one
+ * token. Both failures were observed on the KINF resident route; the ratio is
+ * route evidence carried by `summarizerInputPriceFactor`.
+ *
+ * @param window - summarizer window in provider tokens, from the prepared call.
+ * @param maxTokens - completion cap reserved inside that window.
+ * @param policy - resolved summarizer policy holding the route price.
+ * @returns the estimated input tokens one chunk may use; zero when nothing fits.
+ */
+function summarizerInputBudget(
+  window: number,
+  maxTokens: number,
+  policy: Pick<ResolvedTargetPolicy, 'summarizerInputPriceFactor'>
+    & { readonly summarizerContextSafetyTokens?: number | undefined },
+): number {
+  const usable = window - maxTokens - (policy.summarizerContextSafetyTokens ?? 0)
+  if (usable <= 0) return 0
+  return Math.floor(usable / policy.summarizerInputPriceFactor)
+}
+
+/** @internal Exposed for the summarizer route-price regression. */
+export { summarizerInputBudget }
 
 /** Original groups plus the checkpoint an incremental compaction carries forward. */
 interface RawExpansion {
@@ -363,6 +394,10 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
     const first = await prepare()
     const { maxTokens } = first
     const window = Math.min(first.window, resolved?.contextTokens ?? first.window)
+    // Chunk sizing prices the summarizer route, not the bare window: a route
+    // that renders denser than the meter estimate must keep every chunk's
+    // rendered prompt plus the completion cap inside the same window.
+    const inputBudget = summarizerInputBudget(window, maxTokens, policy)
     const observedRoute = this.config.residentObservationRoutes?.find(route => route.id === resolved?.receipt.routeId)
 
     const destinationCall = admission === undefined ? await ctx.llm.prepareCall(destination.config, signal) : undefined
@@ -382,17 +417,17 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
       let message = project(group, false)
       let tokens = meter.estimateMessage(message)
       let toolBodiesOmitted = false
-      if (fixed + tokens + maxTokens > window && group.some(({ message }) => message.role === 'tool')) {
+      if (fixed + tokens > inputBudget && group.some(({ message }) => message.role === 'tool')) {
         message = project(group, true)
         tokens = meter.estimateMessage(message)
         toolBodiesOmitted = true
       }
-      if (fixed + tokens + maxTokens > window) {
+      if (fixed + tokens > inputBudget) {
         throw new LlmError('compaction: one balanced history group exceeds the summarizer window', 'SUMMARY_CAPACITY_EXCEEDED')
       }
       const groupReceipt = { eventSeqs: group.map(({ event }) => event.seq), toolBodiesOmitted }
       const last = chunks.at(-1)
-      if (last !== undefined && last.tokens + tokens + maxTokens <= window) {
+      if (last !== undefined && last.tokens + tokens <= inputBudget) {
         last.messages.push(message)
         last.tokens += tokens
         last.groups.push(groupReceipt)
@@ -410,7 +445,7 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
       const { call } = prepared
       assertCurrent()
       if (prepared.window !== first.window || call.config.maxTokens !== maxTokens
-        || chunk.tokens + maxTokens > window) {
+        || chunk.tokens > inputBudget) {
         throw new LlmError('compaction: summarizer capacity changed', 'SUMMARY_TARGET_UNVERIFIED')
       }
       const residentBinding: ResidentCallBinding | undefined = resolved === undefined ? undefined : {

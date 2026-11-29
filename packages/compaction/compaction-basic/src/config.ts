@@ -32,6 +32,8 @@ const POLICY_CONFIG_KEYS = [
   'summarizationModel',
   'summarizationFallback',
   'maxTokens',
+  'summarizerInputPriceFactor',
+  'summarizerContextSafetyTokens',
   'compactionRetries',
   'maxOverflowRetries',
 ] as const
@@ -180,6 +182,8 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
     summarizationModel: config.summarizationModel ?? '',
     summarizationFallback: config.summarizationFallback ?? 'latest-route',
     maxTokens,
+    summarizerInputPriceFactor: config.summarizerInputPriceFactor ?? 1,
+    summarizerContextSafetyTokens: config.summarizerContextSafetyTokens ?? 0,
     compactionRetries: config.compactionRetries ?? 1,
     maxOverflowRetries: config.maxOverflowRetries ?? 1,
     modelPolicies,
@@ -232,6 +236,8 @@ export function resolveTargetPolicy(
     summarizationModel: override?.summarizationModel ?? config.summarizationModel,
     summarizationFallback: override?.summarizationFallback ?? config.summarizationFallback,
     maxTokens: override?.maxTokens ?? config.maxTokens,
+    summarizerInputPriceFactor: override?.summarizerInputPriceFactor ?? config.summarizerInputPriceFactor,
+    summarizerContextSafetyTokens: override?.summarizerContextSafetyTokens ?? config.summarizerContextSafetyTokens,
     compactionRetries: override?.compactionRetries ?? config.compactionRetries,
     maxOverflowRetries: override?.maxOverflowRetries ?? config.maxOverflowRetries,
   })
@@ -310,6 +316,8 @@ export function resolveCompactSpec(
     summarizationModel: policy.summarizationModel,
     summarizationFallback: policy.summarizationFallback,
     maxTokens: policy.adaptiveHeadroom === 'pressure-and-summary' ? Math.max(1, headroomTokens) : policy.maxTokens,
+    summarizerInputPriceFactor: policy.summarizerInputPriceFactor,
+    summarizerContextSafetyTokens: policy.summarizerContextSafetyTokens,
     compactionRetries: policy.compactionRetries,
     maxOverflowRetries: policy.maxOverflowRetries,
   })
@@ -407,6 +415,8 @@ function validatePolicy(
   const retainRatio = config.retainRatio
   const retainTokens = config.retainTokens
   const maxTokens = config.maxTokens
+  const summarizerInputPriceFactor = config.summarizerInputPriceFactor
+  const summarizerContextSafetyTokens = config.summarizerContextSafetyTokens
   const compactionRetries = config.compactionRetries
   const maxOverflowRetries = config.maxOverflowRetries
   if (thresholdRatio !== undefined) assertRatio(`${name}.thresholdRatio`, thresholdRatio)
@@ -417,6 +427,12 @@ function validatePolicy(
     throw new Error(`${name}: retainRatio and retainTokens are mutually exclusive`)
   }
   if (maxTokens !== undefined) assertPositiveInteger(`${name}.maxTokens`, maxTokens)
+  if (summarizerInputPriceFactor !== undefined) {
+    assertPriceFactor(`${name}.summarizerInputPriceFactor`, summarizerInputPriceFactor)
+  }
+  if (summarizerContextSafetyTokens !== undefined) {
+    assertNonNegativeInteger(`${name}.summarizerContextSafetyTokens`, summarizerContextSafetyTokens)
+  }
   if (compactionRetries !== undefined) {
     assertNonNegativeInteger(`${name}.compactionRetries`, compactionRetries)
   }
@@ -486,5 +502,12 @@ function assertNonNegativeInteger(name: string, value: unknown): asserts value i
 function assertRatio(name: string, value: unknown): asserts value is number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > 1) {
     throw new Error(`${name} (${String(value)}) must be a number in (0, 1]`)
+  }
+}
+
+/** Require a finite route price factor that never prices content below the estimate. */
+function assertPriceFactor(name: string, value: unknown): asserts value is number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 1) {
+    throw new Error(`${name} (${String(value)}) must be a finite number >= 1`)
   }
 }

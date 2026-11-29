@@ -320,6 +320,8 @@ describe('compact configuration and defaults', () => {
       summarizationModel: '',
       summarizationFallback: 'latest-route',
       maxTokens: 65_536,
+      summarizerInputPriceFactor: 1,
+      summarizerContextSafetyTokens: 0,
       compactionRetries: 1,
       maxOverflowRetries: 1,
       modelPolicies: [],
