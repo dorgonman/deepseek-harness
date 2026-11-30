@@ -110,17 +110,13 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
     const info = await this.ctx.llm.resolveModelInfo(target.provider, target.model, signal)
     const window = info.context?.contextWindow
     if (window === undefined) {
-      throw new LlmError(
-        `hybrid compaction: no context capacity for ${target.provider}/${target.model}`,
-        'SUMMARY_TARGET_UNVERIFIED',
-      )
+      throw new Error(`hybrid compaction: no context capacity for ${target.provider}/${target.model}`)
     }
     const maxTokens = policy.maxTokens
     const budget = summarizerInputBudget(window, maxTokens, policy)
     if (budget <= 0) {
-      throw new LlmError(
+      throw new Error(
         `hybrid compaction: ${window}-token summarizer window leaves no input budget for a ${maxTokens}-token summary`,
-        'SUMMARY_CAPACITY_EXCEEDED',
       )
     }
     const meter = this.ctx.tokenMeter
@@ -186,14 +182,19 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
   }
 }
 
-/** Sum two provider usage records without losing the reported fields. */
+/** Sum two provider usage records field by field, keeping optional counters absent. */
 function mergeUsage(total: TokenUsage | undefined, next: TokenUsage): TokenUsage {
   if (total === undefined) return next
-  const merged: Record<string, number> = { ...total }
-  for (const [key, value] of Object.entries(next)) {
-    if (typeof value === 'number') merged[key] = (merged[key] ?? 0) + value
+  return {
+    inputTokens: total.inputTokens + next.inputTokens,
+    outputTokens: total.outputTokens + next.outputTokens,
+    ...total.totalTokens === undefined && next.totalTokens === undefined
+      ? {} : { totalTokens: (total.totalTokens ?? 0) + (next.totalTokens ?? 0) },
+    ...total.cacheReadTokens === undefined && next.cacheReadTokens === undefined
+      ? {} : { cacheReadTokens: (total.cacheReadTokens ?? 0) + (next.cacheReadTokens ?? 0) },
+    ...total.cacheWriteTokens === undefined && next.cacheWriteTokens === undefined
+      ? {} : { cacheWriteTokens: (total.cacheWriteTokens ?? 0) + (next.cacheWriteTokens ?? 0) },
   }
-  return merged as TokenUsage
 }
 
 /** The route recorded by the latest assistant message, then the request header, then the agent options. */

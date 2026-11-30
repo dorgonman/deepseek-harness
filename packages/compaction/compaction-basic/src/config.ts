@@ -217,6 +217,8 @@ export function resolveCompactSpec(
     summarizationProvider: policy.summarizationProvider,
     summarizationModel: policy.summarizationModel,
     maxTokens: policy.maxTokens,
+    summarizerInputPriceFactor: policy.summarizerInputPriceFactor,
+    summarizerContextSafetyTokens: policy.summarizerContextSafetyTokens,
     compactionRetries: policy.compactionRetries,
     maxOverflowRetries: policy.maxOverflowRetries,
   })
