@@ -13,6 +13,24 @@
  * turn-aligned chunks that fit the route price, summarizes each chunk with the
  * configured target, and returns the combined checkpoint text.
  *
+ * Error taxonomy used by `dispatchChunks`:
+ * - `context_refusal`  — the route refused the rendered prompt as too large
+ *   (`exceed the configured native context`, `context_exceeded`).  Trigger
+ *   content split and retry.
+ * - `output_truncated` — the response hit the token cap before finishing
+ *   (`MAX_TOKENS` / "truncated at the token cap").  Trigger content split and
+ *   retry (a partial checkpoint is not usable).
+ * - `transport_error`  — the route dropped the connection after generation
+ *   started ("Connection error.").  Re-dispatch the **same** chunk without
+ *   splitting: the content fits the window; only the connection failed.
+ * - `auth_error`       — credentials rejected; propagate without split or
+ *   transport retry.
+ * - `cancelled`        — AbortSignal fired; propagate without split or retry.
+ *
+ * A split depth budget (default 4, so at most 2^4 = 16 leaves per top-level
+ * chunk) bounds the recursion; an irresolvable chunk is rethrown once the
+ * budget is exhausted.
+ *
  * @module @deepseek-ai/dsh-compaction-basic/hybrid
  */
 
@@ -32,12 +50,63 @@ const INSTRUCTION_MESSAGE = deepFreeze({
   content: [{ type: 'text', text: COMPACTION_INSTRUCTION }],
 } as const) as unknown as Message
 
+/**
+ * Maximum split depth per top-level chunk (not per top-level summarize() call).
+ * Each increment halves the chunk, so depth 4 allows at most 2^4 = 16 leaves
+ * before the irresolvable chunk is rethrown.
+ */
+const DEFAULT_SPLIT_DEPTH_BUDGET = 4
+
 /** One dispatched summary chunk, kept for the logger and the checkpoint receipt. */
 export interface HybridSummaryChunk {
   readonly index: number
   readonly messages: number
   readonly estimatedInputTokens: number
   readonly maxTokens: number
+}
+
+/** Classified kind of a chunk dispatch failure. */
+export type ChunkFailureKind =
+  | 'context_refusal'
+  | 'output_truncated'
+  | 'transport_error'
+  | 'auth_error'
+  | 'cancelled'
+  | 'unknown'
+
+/**
+ * Classify a thrown error into one of the five recognized failure categories.
+ *
+ * The classification is intentionally conservative: anything that is not an
+ * explicit match falls through to `unknown` so callers can rethrow it safely.
+ *
+ * @param error - the value caught from a chunk dispatch attempt.
+ * @returns the failure kind for routing decisions.
+ */
+export function classifyChunkFailure(error: unknown): ChunkFailureKind {
+  // AbortSignal cancellation — highest priority, check name and message.
+  if (error instanceof Error) {
+    const name = error.name
+    if (name === 'AbortError') return 'cancelled'
+  }
+  // LlmError carries a typed `code` for structured failures (inherited from HarnessError).
+  if (error instanceof LlmError) {
+    const code = error.code
+    if (code === 'AUTH' || code === 'UNAUTHORIZED' || code === 'FORBIDDEN') return 'auth_error'
+    // MAX_TOKENS is surfaced as a synthetic LlmError by finishError().
+    if (code === 'MAX_TOKENS') return 'output_truncated'
+  }
+  const message = error instanceof Error ? error.message : ''
+  // Output truncation — a partial checkpoint is not usable; split and retry.
+  if (/truncated at the token cap|MAX_TOKENS/i.test(message)) return 'output_truncated'
+  // Context refusal — rendered prompt too large for the route window; split.
+  if (/exceed the configured native context|context_exceeded/i.test(message)) return 'context_refusal'
+  // Transport error — connection dropped after generation started; re-dispatch
+  // the same chunk without splitting (the content fits; only the connection
+  // failed).  Do NOT split: splitting on a transport failure would silently
+  // lose input content when only the first half succeeds before the next drop.
+  if (/connection error/i.test(message)) return 'transport_error'
+  return 'unknown'
 }
 
 /**
@@ -84,8 +153,12 @@ function finishError(assembler: BlockAssembler): Error | undefined {
 export function turnGroups(messages: readonly Message[]): Message[][] {
   const groups: Message[][] = []
   for (const message of messages) {
-    if (message.role === 'user' || groups.length === 0) groups.push([message])
-    else groups.at(-1)!.push(message)
+    if (message.role === 'user' || groups.length === 0) {
+      groups.push([message])
+    } else {
+      const last = groups[groups.length - 1]
+      if (last !== undefined) last.push(message)
+    }
   }
   return groups
 }
@@ -146,7 +219,9 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
         (total, message) => total + meter.estimateMessage(message), 0,
       )
       requested.push({ index, messages: messages.length, estimatedInputTokens: estimate, maxTokens })
-      const dispatched = await this.dispatchChunks(agent, target, messages, maxTokens, signal)
+      const dispatched = await this.dispatchChunks(
+        agent, target, messages, maxTokens, DEFAULT_SPLIT_DEPTH_BUDGET, signal,
+      )
       requested.push(...dispatched.chunks)
       rawOutput.push(...dispatched.blocks)
       if (dispatched.usage !== undefined) usage = mergeUsage(usage, dispatched.usage)
@@ -170,18 +245,27 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
   }
 
   /**
-   * Summarize one priced chunk, splitting it when the native route refuses the
-   * rendered prompt as too large.
+   * Summarize one priced chunk.
    *
-   * The route's render density depends on the content class (measured 1.21x for
-   * English, up to 2.84x for CJK), so a price factor is not an upper bound. On a
-   * context refusal the chunk is halved along its turn boundary and both halves
-   * are retried; a single-message chunk is rethrown because it cannot shrink.
+   * Failure routing:
+   * - `context_refusal` or `output_truncated`: split the chunk and retry each
+   *   half, consuming one unit of `splitDepthBudget`.  When the budget reaches
+   *   zero the chunk is rethrown as irresolvable.
+   * - `transport_error`: re-dispatch the **same** chunk without splitting.
+   *   Transport failures are not content problems; splitting on them would
+   *   silently lose the second half when only the first half succeeds before
+   *   the next drop.  Transport retry is a single attempt; if it fails again the
+   *   error is rethrown.
+   * - `auth_error` or `cancelled`: propagate immediately without retry or
+   *   split.  An authentication failure cannot be resolved by content changes,
+   *   and a cancelled signal must not trigger further dispatches.
+   * - `unknown`: propagate without retry or split.
    *
    * @param agent - agent whose session the auxiliary calls belong to.
    * @param target - configured summarizer route.
    * @param messages - one priced chunk of rendered turns.
    * @param maxTokens - completion cap reserved in the route window.
+   * @param splitDepthBudget - remaining split depth; 0 means no more splits.
    * @param signal - current turn cancellation.
    * @returns the emitted text blocks, summed usage, and the split descendants.
    */
@@ -190,6 +274,7 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
     target: { provider: string; model: string },
     messages: RequestMessage[],
     maxTokens: number,
+    splitDepthBudget: number,
     signal: AbortSignal | undefined,
   ): Promise<{ blocks: ContentBlock[]; usage: TokenUsage | undefined; chunks: HybridSummaryChunk[] }> {
     const attempt = async (part: RequestMessage[]): Promise<{ blocks: ContentBlock[]; usage: TokenUsage | undefined }> => {
@@ -210,31 +295,69 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
       if (error !== undefined) throw error
       return { blocks: assembler.blocks(), usage: assembler.usage }
     }
+
+    let result: { blocks: ContentBlock[]; usage: TokenUsage | undefined }
     try {
-      const result = await attempt(messages)
-      const estimate = messages.reduce((total, message) => total + this.ctx.tokenMeter.estimateMessage(message), 0)
-      return {
-        ...result,
-        chunks: [{ index: 0, messages: messages.length, estimatedInputTokens: estimate, maxTokens }],
-      }
+      result = await attempt(messages)
     } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : ''
-      // A route refusal (rendered prompt too large) and a truncated summary both
-      // mean the chunk is too big for its 1024-token answer: shrink and retry.
-      const retryable = /exceed the configured native context|context_exceeded|truncated at the token cap|MAX_TOKENS|connection error/i.test(message)
-      if (!retryable) throw error
-      const parts = splitChunk(messages)
-      if (parts === undefined) throw error
-      const left = await this.dispatchChunks(agent, target, parts[0], maxTokens, signal)
-      const right = await this.dispatchChunks(agent, target, parts[1], maxTokens, signal)
-      return {
-        blocks: [...left.blocks, ...right.blocks],
-        usage: left.usage === undefined ? right.usage : right.usage === undefined ? left.usage : mergeUsage(left.usage, right.usage),
-        chunks: [
-          ...left.chunks.map(chunk => ({ ...chunk, index: 0 })),
-          ...right.chunks.map(chunk => ({ ...chunk, index: 1 })),
-        ],
+      const kind = classifyChunkFailure(error)
+      switch (kind) {
+        case 'cancelled':
+        case 'auth_error':
+        case 'unknown':
+          // Not a content problem; propagate without retry or split.
+          throw error
+
+        case 'transport_error': {
+          // Connection dropped after generation started.  The content fits the
+          // window; retry the same chunk once without splitting.
+          try {
+            result = await attempt(messages)
+          } catch {
+            // Second attempt also failed; propagate the original error so the
+            // caller sees a consistent picture.
+            throw error
+          }
+          break
+        }
+
+        case 'context_refusal':
+        case 'output_truncated': {
+          // The chunk is too large for the route.  Split and retry each half,
+          // consuming one unit of the split depth budget.
+          if (splitDepthBudget <= 0) {
+            throw new Error(
+              'hybrid compaction: chunk irresolvable after exhausting split depth budget'
+              + ` (${kind}; ${messages.length} message(s))`,
+            )
+          }
+          const parts = splitChunk(messages)
+          if (parts === undefined) throw error
+          const nextBudget = splitDepthBudget - 1
+          const left = await this.dispatchChunks(agent, target, parts[0], maxTokens, nextBudget, signal)
+          const right = await this.dispatchChunks(agent, target, parts[1], maxTokens, nextBudget, signal)
+          return {
+            blocks: [...left.blocks, ...right.blocks],
+            usage: left.usage === undefined
+              ? right.usage
+              : right.usage === undefined
+                ? left.usage
+                : mergeUsage(left.usage, right.usage),
+            chunks: [
+              ...left.chunks.map(chunk => ({ ...chunk, index: 0 })),
+              ...right.chunks.map(chunk => ({ ...chunk, index: 1 })),
+            ],
+          }
+        }
       }
+    }
+
+    const estimate = messages.reduce(
+      (total, message) => total + this.ctx.tokenMeter.estimateMessage(message), 0,
+    )
+    return {
+      ...result,
+      chunks: [{ index: 0, messages: messages.length, estimatedInputTokens: estimate, maxTokens }],
     }
   }
 }
@@ -271,18 +394,18 @@ function splitChunk(messages: RequestMessage[]): [RequestMessage[], RequestMessa
  * @returns a user message whose text is the rendered transcript.
  */
 export function renderTranscript(messages: readonly Message[]): RequestMessage {
-  const lines = ['Session history excerpt:'];
+  const lines = ['Session history excerpt:']
   for (const message of messages) {
-    const parts: string[] = [];
+    const parts: string[] = []
     for (const block of message.content) {
       if (block.type === 'text') parts.push(block.text)
       else if (block.type === 'tool-call') parts.push(`[tool call ${block.name}] ${block.arguments}`)
       else if (block.type === 'reasoning') parts.push('[reasoning omitted]')
       else parts.push(`[${block.type}]`)
     }
-    if (parts.length > 0) lines.push('', '### ' + message.role, parts.join('\n'));
+    if (parts.length > 0) lines.push('', '### ' + message.role, parts.join('\n'))
   }
-  return { role: 'user', content: [{ type: 'text', text: lines.join('\n') }] };
+  return { role: 'user', content: [{ type: 'text', text: lines.join('\n') }] }
 }
 
 /** Sum two provider usage records field by field, keeping optional counters absent. */
