@@ -292,7 +292,6 @@ function createAppendEvent(snapshot: ReturnType<typeof snapshotAppend>, seq: Ses
   const { type, data, surface } = snapshot
   const event = deepFreeze({
     type, seq, time: Date.now(), data, ...surface,
-    ...type === 'request/admission' ? { ignorable: true } : {},
   } as SessionEvent)
   validateSessionEventData(event, `session event "${type}" at seq ${seq}`)
   return event

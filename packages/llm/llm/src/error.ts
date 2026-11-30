@@ -21,7 +21,7 @@ export const LLM_FAILURE_CODES = {
   ACCOUNT_TOKEN_INVALID: {},
   AUTH: {},
   CLIENT_UPGRADE_REQUIRED: {},
-  CONTEXT_ADMISSION_REFUSED: {},
+  CONTENT_REFUSED: {},
   CONTEXT_WINDOW_EXCEEDED: {},
   DISCOVERY_FAILED: {},
   DISCOVERY_UNSUPPORTED: {},
@@ -45,6 +45,9 @@ export const LLM_FAILURE_CODES = {
   INVALID_REPLAY_STATE: {},
   INVALID_REQUEST: {},
   INVALID_RESPONSE: {},
+  // Completed tool-call arguments are invalid JSON or not an object. The attempt fails before
+  // any tool runs; a new request samples fresh output. Protocol violations stay MALFORMED_RESPONSE.
+  INVALID_TOOL_ARGUMENTS: { retryChoice: true },
   MALFORMED_RESPONSE: { retryChoice: true },
   MISSING_CREDENTIAL: {},
   MODEL_SWITCH_COMPACTION_FAILED: {},
@@ -56,19 +59,10 @@ export const LLM_FAILURE_CODES = {
   QUOTA: { retryChoice: true },
   RATE_LIMIT: { retryChoice: true },
   REGISTRATION_DISPOSED: {},
-  REASONING_BUDGET_UNFIT: {},
   REQUEST_EXTENSION: {},
   REQUEST_HEADERS: {},
-  /** A resident refusal after admission: dispatch may have happened, so a retry could duplicate output. */
-  RESIDENT_ACCEPTANCE_AMBIGUOUS: {},
-  /** A resident refusal proven before admission: nothing was dispatched, so a retry cannot duplicate output. */
-  RESIDENT_PRECONDITION_STALE: {},
   SERVER: { retryChoice: true },
   STREAM_CLOSED: { retryChoice: true },
-  SUMMARY_CAPACITY_EXCEEDED: {},
-  SUMMARY_TARGET_NOT_CHAT: {},
-  SUMMARY_TARGET_UNCONFIGURED: {},
-  SUMMARY_TARGET_UNVERIFIED: {},
   TIMEOUT: { retryChoice: true },
   TRANSPORT: { retryChoice: true },
   UNKNOWN: {},
@@ -77,8 +71,6 @@ export const LLM_FAILURE_CODES = {
   UNSUPPORTED_CONTENT: {},
   UNSUPPORTED_OPTION: {},
   UNSUPPORTED_REASONING_EFFORT: {},
-  UNSUPPORTED_RESIDENT_TRANSPORT: {},
-  UNSUPPORTED_TOOLS: {},
 } as const satisfies Readonly<Record<string, { readonly retryChoice?: true }>>
 
 /** A failure code from {@link LLM_FAILURE_CODES}, or an unclassified provider HTTP status. */
@@ -165,11 +157,7 @@ export function isContextWindowExceededError(detail: string): boolean {
  */
 export function isQuotaExceededError(detail: string): boolean {
   return /\binsufficient[\s_-]+(?:quota|balance|credits?)\b/i.test(detail)
-    || new RegExp(
-      String.raw`\b(?:quota|usage|plan|token|credit|budget)[\s_-]+(?:usage[\s_-]+)?limit[\s_-]+`
-      + String.raw`(?:has\s+been\s+|is\s+|was\s+)?(?:exceeded|exhausted|reached)\b`,
-      'i',
-    ).test(detail)
+    || /\b(?:quota|usage[\s_-]+limit)[\s_-]+(?:exceeded|exhausted|reached)\b/i.test(detail)
     || /\bexceed(?:ed|s)?[\s_-]+(?:(?:your|the)[\s_-]+)?(?:current[\s_-]+)?quota\b/i.test(detail)
     || /\b(?:balance|credits?)[\s_-]+(?:exhausted|depleted)\b/i.test(detail)
     || /\bout[\s_-]+of[\s_-]+(?:credits?|budget)\b/i.test(detail)

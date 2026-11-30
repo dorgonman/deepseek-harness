@@ -14,8 +14,6 @@ import type {
   ModelSelection,
   ModelSelectionProjectionState,
   InboxTarget,
-  InboxState,
-  PendingAgentRequest,
   PreStepDecision,
   RequestErrorAction,
 } from '@deepseek-ai/dsh-agent'
@@ -31,27 +29,23 @@ import {
 import { assertNever, deepFreeze } from '@deepseek-ai/dsh-util-values'
 import type { Scope } from '@deepseek-ai/dsh-scope'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import type { EpochHeader, RequestContext, SessionEvent, SessionId, SessionSeq, TurnEndReason, UserMessage } from '@deepseek-ai/dsh-session'
-import { canonicalHeader, headerEquals, Session, ToolCallRecovery } from '@deepseek-ai/dsh-session'
-import type { SessionHandle } from '@deepseek-ai/dsh-session-persistence'
-import { renderContextSections, renderPrompt } from '@deepseek-ai/dsh-system-prompt'
+import type { EpochHeader, RequestContext, Session, SessionId, SessionSeq, TurnEndReason, UserMessage } from '@deepseek-ai/dsh-session'
+import { canonicalHeader, headerEquals, ToolCallRecovery } from '@deepseek-ai/dsh-session'
+import { renderContextSections } from '@deepseek-ai/dsh-system-prompt'
 import type { PromptAssembly } from '@deepseek-ai/dsh-system-prompt'
-import { ToolActivationError, ToolBatchExecutionError } from '@deepseek-ai/dsh-tools'
-import type { ResolvedToolSet } from '@deepseek-ai/dsh-tools'
+import { ToolBatchExecutionError } from '@deepseek-ai/dsh-tools'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import type { Context } from '@deepseek-ai/cordis'
-import { ReactLoopInbox } from './inbox.ts'
+import { ReactLoopInbox, type InboxProjectionState } from './inbox.ts'
 import { RuntimeContextProjection } from './runtime-context.ts'
 import { AssistantStreamAttempt } from './assistant-stream.ts'
-import { REPEATED_MODEL_OUTPUT, StreamRepetition } from './stream-repetition.ts'
-import { SystemPromptProjection } from './runtime-context.ts'
-import type { SystemPromptCommit } from './runtime-context.ts'
 
 /** Projected facts consumed by this driver; registration stays with the factory. */
 interface LoopProjections {
   /** Current model selection, including pending changes. */
   readonly modelSelection: () => ModelSelectionProjectionState
   /** Current queued and claimed input. */
-  readonly inbox: () => InboxState
+  readonly inbox: () => InboxProjectionState
 }
 
 type Phase =
@@ -66,21 +60,6 @@ type Phase =
 
 type StepEndReason = Extract<TurnEndReason, { kind: 'completed' | 'max-tokens' }>
 
-/** Flatten the bound reservation into the envelope-admission payload. */
-function completionFields(prepared: PreparedLlmCall | undefined): {
-  completionMaxTokens?: number
-  completionSource: 'explicit' | 'adapter-default' | 'transport-fallback' | 'unknown'
-} {
-  const completion = prepared?.completion
-  return {
-    ...completion?.maxTokens === undefined ? {} : { completionMaxTokens: completion.maxTokens },
-    completionSource: completion?.source ?? 'unknown',
-  }
-}
-
-/** Bounded preview rebuilds after a committed compaction inside one admission. */
-const MAX_ENVELOPE_REBUILDS = 2
-
 type PreparedStep =
   | { kind: 'reject' }
   | {
@@ -89,17 +68,9 @@ type PreparedStep =
     startsRequestSeries?: true
     assembly: PromptAssembly
     selection: Readonly<ModelSelection>
-    /** Admission shared by the step's declarations and dispatch; the turn disposes it after the step. */
-    toolSet: ResolvedToolSet
+    /** Entries the step declared; its tool batch and program calls execute only these. */
+    toolStep: ToolStep
   }
-
-type EnteredStep = Extract<PreparedStep, { kind: 'enter' }>
-type StepPosition = { turn: number; step: number }
-
-interface StepAdmission {
-  system: SystemPromptCommit[]
-  users: UserMessage[]
-}
 
 /** Remove adapter-derived values before plugins propose the next request config. */
 function requestProposal(header: EpochHeader): LlmCallConfig {
@@ -157,7 +128,6 @@ export class ReactLoopAgent implements Agent {
   /** Process-local revision of assistant frames for this attached Session. */
   private assistantStreamRevision = 0
   private assistantAttemptCounter = 0
-  private readonly systemPrompt: SystemPromptProjection
   /** Identities fully frozen by this loop; weak references do not retain replaced history. */
   private readonly frozenMessages = new WeakSet<Message>()
 
@@ -169,7 +139,6 @@ export class ReactLoopAgent implements Agent {
     projections: LoopProjections,
     lastTurn: number,
     private readonly lifetimeSignal: AbortSignal,
-    private readonly sessionWriter?: SessionHandle,
   ) {
     this.requestSurfaceGeneration = session.surface.contentGeneration
     this.dispatch = agentEvents(loopCtx, this)
@@ -179,7 +148,6 @@ export class ReactLoopAgent implements Agent {
     this.inbox = new ReactLoopInbox(projections.inbox, session, this.dispatch)
     this.phase = { kind: 'idle', lastTurn }
     this.runtimeContext = new RuntimeContextProjection(this.ctx, session)
-    this.systemPrompt = new SystemPromptProjection(session)
   }
 
   get status(): AgentStatus {
@@ -323,38 +291,23 @@ export class ReactLoopAgent implements Agent {
     if (selection === undefined) {
       throw new Error(`agent "${this.id}" has no provider/model: set AgentOptions.provider and AgentOptions.model or record a model selection`)
     }
-    const toolSet = await this.loopCtx.tools.resolve({ agent: this, modelSelection: selection, signal })
-    try {
-      const assembly = await this.loopCtx.systemPrompt.assemble({ ...assembleContextFor(this, signal), modelSelection: selection, toolSet })
-      signal.throwIfAborted()
-      const decision = await this.dispatch.waterfall(
-        'agent/pre-step', { messages: claimed, ...position, signal, modelSelection: selection },
-        (): Promise<PreStepDecision> => {
-          const sections = renderContextSections(assembly)
-          const context = this.runtimeContext.project(sections)
-          return Promise.resolve<PreStepDecision>({
-            kind: 'enter',
-            messages: context === undefined ? claimed : [...claimed, context],
-          })
-        },
-      )
-      signal.throwIfAborted()
-      if (decision.kind === 'reject') {
-        toolSet.dispose()
-        return decision
-      }
-      return { ...decision, assembly, selection, toolSet }
-    } catch (error: unknown) {
-      toolSet.dispose()
-      throw error
-    }
-  }
-
-  /** Whether the assembled tool schemas differ from the logged request header's. */
-  private toolsChanged(tools: PromptAssembly['tools']): boolean {
-    const baseline = this.session.requestHeader()
-    if (baseline === undefined) return false
-    return !headerEquals(baseline, canonicalHeader({ ...baseline, tools: [...tools] }))
+    const toolStep = ToolStep.capture(this.loopCtx.tools, this)
+    const assembly = await this.loopCtx.systemPrompt.assemble({ ...assembleContextFor(this, signal), modelSelection: selection, toolStep })
+    signal.throwIfAborted()
+    const decision = await this.dispatch.waterfall(
+      'agent/pre-step', { messages: claimed, ...position, signal, modelSelection: selection },
+      (): Promise<PreStepDecision> => {
+        const sections = renderContextSections(assembly)
+        const context = this.runtimeContext.project(sections)
+        return Promise.resolve<PreStepDecision>({
+          kind: 'enter',
+          messages: context === undefined ? claimed : [...claimed, context],
+        })
+      },
+    )
+    signal.throwIfAborted()
+    if (decision.kind === 'reject') return decision
+    return { ...decision, assembly, selection, toolStep }
   }
 
   /** Open one turn before claiming its first proposed step. */
@@ -383,47 +336,42 @@ export class ReactLoopAgent implements Agent {
           turnEnds = { kind: 'blocked' }
           return false
         }
+        if (turnEnds && decision.messages.length === 0) break
+        // A removed waking message or an enter decision rewritten to empty
+        // still owns the initial turn boundary, but it spends no model call.
+        if (phase.step === 0 && decision.messages.length === 0) {
+          turnEnds = { kind: 'completed' }
+          return false
+        }
+        signal.throwIfAborted()
+        this.session.append('step/start', { turn, step })
+        phase.step = step
+        const toolRecovery = new ToolCallRecovery()
+        const stopRecovery = this.ctx.on('session/event', (session, event) => {
+          if (session === this.session) toolRecovery.observe(event)
+        })
         try {
-          if (turnEnds && decision.messages.length === 0) break
-          // A removed waking message or an enter decision rewritten to empty
-          // still owns the initial turn boundary, but it spends no model call.
-          if (phase.step === 0 && decision.messages.length === 0) {
-            turnEnds = { kind: 'completed' }
-            return false
-          }
-          signal.throwIfAborted()
-          this.session.append('step/start', { turn, step })
-          phase.step = step
-          const toolRecovery = new ToolCallRecovery()
-          const stopRecovery = this.ctx.on('session/event', (session, event) => {
-            if (session === this.session) toolRecovery.observe(event)
-          })
+          // max-tokens is sticky: once any step hits the ceiling, later steps
+          // that complete normally must not downgrade the turn outcome.
+          const stepEnd = await this.step(decision)
+          // max-tokens stays sticky: a later completed step must not
+          // downgrade the turn outcome.
+          if (turnEnds === null || turnEnds.kind !== 'max-tokens') turnEnds = stepEnd
+        } catch (error: unknown) {
           try {
-            // max-tokens is sticky: once any step hits the ceiling, later steps
-            // that complete normally must not downgrade the turn outcome.
-            const stepEnd = await this.step(decision)
-            // max-tokens stays sticky: a later completed step must not
-            // downgrade the turn outcome.
-            if (turnEnds === null || turnEnds.kind !== 'max-tokens') turnEnds = stepEnd
-          } catch (error: unknown) {
-            try {
-              for (const event of toolRecovery.results()) {
-                this.session.append('tool/result', event.data, {
-                  surfaceOp: 'append',
-                  ...event.sourceEventSeqs === undefined ? {} : { sourceEventSeqs: event.sourceEventSeqs },
-                })
-              }
-            } catch (recoveryError: unknown) {
-              throw new AggregateError([error, recoveryError], 'Step failed and its pending tool results could not be recorded', { cause: error })
+            for (const event of toolRecovery.results()) {
+              this.session.append('tool/result', event.data, {
+                surfaceOp: 'append',
+                ...event.sourceEventSeqs === undefined ? {} : { sourceEventSeqs: event.sourceEventSeqs },
+              })
             }
-            throw error
-          } finally {
-            stopRecovery()
-            this.session.append('step/end', { turn, step })
+          } catch (recoveryError: unknown) {
+            throw new AggregateError([error, recoveryError], 'Step failed and its pending tool results could not be recorded', { cause: error })
           }
+          throw error
         } finally {
-          // Admission closes once the step's tool batch settles or no step opens.
-          decision.toolSet.dispose()
+          stopRecovery()
+          this.session.append('step/end', { turn, step })
         }
         signal.throwIfAborted()
         if (turnEnds && this.inbox.nextStep.length === 0) {
@@ -436,19 +384,24 @@ export class ReactLoopAgent implements Agent {
     } catch (error: unknown) {
       // A cause is present exactly while the signal is aborted.
       const cause = abortedCancelCause(signal)
-      if (cause !== undefined) {
-        turnEnds = { kind: 'aborted', reason: cause }
-        throw error
+      // Every failure is structured: an `LlmError` keeps its facts, and
+      // anything else flattens to `errorChain` text under the `UNKNOWN` code.
+      turnEnds = cause === undefined
+        ? {
+          kind: 'error',
+          error: error instanceof LlmError
+            ? error.failure
+            : { message: errorChain(error), code: 'UNKNOWN' },
+        }
+        : { kind: 'aborted', reason: cause }
+      // Before `turn/end` settles the claim, the inbox returns it unless the queue was cleared.
+      try {
+        this.inbox.returnClaims()
+      } catch (returnError: unknown) {
+        // kick() contains only reported failures; the original error is in `turn/end`.
+        this.throwError(returnError)
       }
-      // Every failure is structured: an `LlmError` keeps its facts, a tool
-      // activation failure keeps its code, and anything else flattens to
-      // `errorChain` text under the `UNKNOWN` code.
-      turnEnds = {
-        kind: 'error',
-        error: error instanceof LlmError
-          ? error.failure
-          : { message: errorChain(error), code: error instanceof ToolActivationError ? error.code : 'UNKNOWN' },
-      }
+      if (cause !== undefined) throw error
       this.throwError(error)
     } finally {
       try {
@@ -466,69 +419,45 @@ export class ReactLoopAgent implements Agent {
     return true
   }
 
-  private async step(decision: EnteredStep): Promise<StepEndReason | null> {
+  private async step(decision: Extract<PreparedStep, { kind: 'enter' }>): Promise<StepEndReason | null> {
     /* v8 ignore next -- private callers establish the running phase before executing a step */
     if (this.phase.kind !== 'running') throw new Error(`agent "${this.id}": step outside running phase`)
     const { turn, step, abort: { signal } } = this.phase
     signal.throwIfAborted()
 
     const { assembly } = decision
-    const renderedPrompt = renderPrompt(assembly)
     let firstAttempt = true
     while (true) {
       const { config, preparedCall } = await this.prepareRequest(turn, step, decision.selection, signal)
-      const startsRequestSeries = firstAttempt && decision.startsRequestSeries === true
-      const header = canonicalHeader({
-        config,
-        ...preparedCall === undefined ? {} : { adapterDefaults: preparedCall.adapterDefaults },
-        ...assembly.tools.length > 0 ? { tools: assembly.tools } : {},
+      const currentContext = this.loopCtx.systemPrompt.refreshContext(assembly, {
+        ...assembleContextFor(this, signal), modelSelection: decision.selection,
       })
-      const position = { turn, step }
-      const plan = (view: Session, shadowed?: readonly SessionSeq[]) => this.planStepAdmission(
-        view, decision, renderedPrompt, preparedCall, firstAttempt, startsRequestSeries, signal, shadowed,
-      )
-      const baseline = this.session.requestHeader()
-      const switching = baseline !== undefined
-        && (baseline.config.provider !== config.provider || baseline.config.model !== config.model)
-      let admitted: StepAdmission
-      try {
-        const admission = switching
-          ? await this.admitSwitch(baseline, header, preparedCall, plan, position, signal)
-          : undefined
-        signal.throwIfAborted()
-        // A switch commits its own priced replacement; every other path prices
-        // the pending envelope here, before the step commits it, so compaction
-        // cannot strand the runtime-context or system-prompt projection behind a
-        // shadow.
-        admitted = switching
-          ? admission ?? plan(this.session)
-          : await this.admitEnvelope(header, preparedCall, plan, position, startsRequestSeries, signal)
-      } catch (error: unknown) {
-        // A refused admission must not consume the input it refused to price.
-        // Only the first attempt owns that claim: a retry already committed it.
-        try {
-          if (firstAttempt) this.restoreClaimedInput(decision.messages)
-        } catch {
-          // A failed restore must not mask why the request was refused.
-        }
-        throw error
+      const sections = renderContextSections(currentContext)
+      const context = this.runtimeContext.project(sections)
+      signal.throwIfAborted()
+      const startsRequestSeries = firstAttempt && decision.startsRequestSeries === true
+      let contextAdmitted = false
+      // A retry writes only the rebuild that an intervening compaction requires.
+      for (const { message, intent } of assembly.systemUpdates(!firstAttempt)) {
+        this.session.append('system/message', { turn, step, message }, intent)
       }
-      this.appendStepAdmission(this.session, admitted, position)
+      if (firstAttempt) {
+        for (const message of decision.messages) {
+          if (message.source.kind === 'runtime-context') {
+            if (context !== undefined && !contextAdmitted) {
+              this.session.append('user/message', context, { surfaceOp: 'append' })
+              contextAdmitted = true
+            }
+          } else {
+            this.session.append('user/message', message, { surfaceOp: 'append' })
+          }
+        }
+      }
+      if (context !== undefined && !contextAdmitted) {
+        this.session.append('user/message', context, { surfaceOp: 'append' })
+      }
       firstAttempt = false
-      const request = this.buildRequest(header, preparedCall, position, startsRequestSeries, signal)
-      const requestGeneration = this.session.surface.contentGeneration
-      const requestNodeCount = this.session.surface.nodes.length
-      const requestHeader = this.session.requestHeader()
-      const requestContext = this.session.requestContext()
-      const assertCurrent = () => {
-        if (this.loopCtx.sessions.get(this.session.id) !== this.session
-          || this.session.surface.contentGeneration !== requestGeneration
-          || this.session.surface.nodes.length !== requestNodeCount
-          || this.session.requestHeader() !== requestHeader
-          || this.session.requestContext() !== requestContext) {
-          throw new LlmError('agent: Session changed before the admitted request could be dispatched', 'CONTEXT_ADMISSION_REFUSED')
-        }
-      }
+      const request = this.buildRequest(config, preparedCall, assembly.tools, { turn, step }, startsRequestSeries, signal)
       const live = new AssistantStreamAttempt(
         this.session.id,
         ++this.assistantAttemptCounter,
@@ -537,29 +466,14 @@ export class ReactLoopAgent implements Agent {
         step,
         (frame) => { this.dispatch.emit('agent/assistant-stream', { frame }) },
       )
-      const repetition = this.loopCtx.agentLoop.config.stopOnRepeatedOutput.get()
-        ? new StreamRepetition() : undefined
       let started = false
       try {
-        const stream = preparedCall?.stream(request, {
-          assertCurrent,
-          ...preparedCall.context === undefined ? {} : {
-            verify: projected => this.verifyEnvelope(header, preparedCall, projected, position, signal),
-          },
-        }) ?? this.loopCtx.llm.stream(request)
+        const stream = preparedCall?.stream(request) ?? this.loopCtx.llm.stream(request)
         signal.throwIfAborted()
         live.start()
         started = true
         for await (const chunk of stream) {
           signal.throwIfAborted()
-          if (chunk.type === 'text-delta' || chunk.type === 'reasoning-delta') {
-            const offset = repetition?.push(chunk)
-            if (offset !== undefined) {
-              live.push({ ...chunk, text: chunk.text.slice(0, offset) })
-              this.cancel({ kind: 'hook', reason: REPEATED_MODEL_OUTPUT }, { keepInbox: true })
-              signal.throwIfAborted()
-            }
-          }
           live.push(chunk)
         }
         signal.throwIfAborted()
@@ -656,7 +570,7 @@ export class ReactLoopAgent implements Agent {
         try {
           const result = await this.loopCtx.tools.execute({
             calls: toolCalls, signal, agent: this, log: { turn, step },
-            maxParallelToolCalls, toolSet: decision.toolSet,
+            maxParallelToolCalls, toolStep: decision.toolStep,
           })
           for (const context of result.additionalContexts) {
             this.inbox.splice('next-step', this.inbox.nextStep.length, 0, [context])
@@ -676,109 +590,6 @@ export class ReactLoopAgent implements Agent {
     }
   }
 
-  private planStepAdmission(
-    view: Session,
-    decision: EnteredStep,
-    renderedPrompt: string,
-    preparedCall: PreparedLlmCall | undefined,
-    firstAttempt: boolean,
-    startsRequestSeries: boolean,
-    signal: AbortSignal,
-    shadowed?: readonly SessionSeq[],
-  ): StepAdmission {
-    const { assembly } = decision
-    const currentContext = this.loopCtx.systemPrompt.refreshContext(assembly, {
-      ...assembleContextFor(this, signal), modelSelection: decision.selection,
-    })
-    const context = this.runtimeContext.project(renderContextSections(currentContext), shadowed)
-    signal.throwIfAborted()
-    const projection = view === this.session ? this.systemPrompt : new SystemPromptProjection(view)
-    const system = projection.project(renderedPrompt, {
-      inHistory: preparedCall?.systemPromptUpdate === 'in-history',
-      startsSeries: startsRequestSeries
-        || this.requestSurfaceGeneration !== view.surface.contentGeneration
-        || (preparedCall?.toolUpdate === undefined && this.toolsChanged(assembly.tools)),
-    })
-    const users: UserMessage[] = []
-    let contextAdmitted = false
-    for (const message of firstAttempt ? decision.messages : []) {
-      if (message.source.kind !== 'runtime-context') users.push(message)
-      else if (context !== undefined && !contextAdmitted) {
-        users.push(context)
-        contextAdmitted = true
-      }
-    }
-    if (context !== undefined && !contextAdmitted) users.push(context)
-    return { system, users }
-  }
-
-  private appendStepAdmission(view: Session, admission: StepAdmission, position: StepPosition): void {
-    for (const { message, intent } of admission.system) {
-      view.append('system/message', { ...position, message }, intent)
-    }
-    for (const message of admission.users) view.append('user/message', message, { surfaceOp: 'append' })
-  }
-
-  /** Price a switch against the same pending admission the live loop will use. */
-  private async admitSwitch(
-    baseline: EpochHeader,
-    header: EpochHeader,
-    preparedCall: PreparedLlmCall | undefined,
-    plan: (view: Session, shadowed?: readonly SessionSeq[]) => StepAdmission,
-    position: StepPosition,
-    signal: AbortSignal,
-  ): Promise<StepAdmission | undefined> {
-    const { session } = this
-    let checked: { admission: StepAdmission; nodes: readonly SessionSeq[]; generation: number } | undefined
-    const contextWindow = preparedCall?.context?.contextWindow
-    const request: PendingAgentRequest = {
-      header,
-      ...contextWindow === undefined ? {} : { contextWindow },
-      completionSource: preparedCall?.completion.source ?? 'unknown',
-      ...preparedCall === undefined ? {} : { projectRequest: preparedCall.projectRequest.bind(preparedCall) },
-      ...preparedCall?.imagePricing === undefined ? {} : { imagePricing: preparedCall.imagePricing },
-      preview: (events, replacement) => {
-        signal.throwIfAborted()
-        if (events.length !== session.seq || session.requestHeader() !== baseline) {
-          throw new Error('agent: Session changed before request admission could be priced')
-        }
-        const view = Session.fromRestore(session.id, events, session.header, session.inheritedEventCount,
-          'shared-frozen', this.loopCtx.sessions.messageProjections)
-        const nodes = [...session.surface.nodes]
-        if (replacement !== undefined) {
-          const { start, end, shadowedSeqs, replacementSeq, message } = replacement
-          const index = nodes.indexOf(start)
-          if (index < 0 || nodes[index + shadowedSeqs.length - 1] !== end
-            || shadowedSeqs.some((seq, offset) => nodes[index + offset] !== seq)) {
-            throw new Error('agent: proposed replacement does not match the current Surface')
-          }
-          nodes.splice(index, shadowedSeqs.length, replacementSeq)
-          view.append('user/message', message, {
-            surfaceOp: { op: 'replace', startSeq: start, endSeq: end },
-            sourceEventSeqs: [...shadowedSeqs],
-          })
-        }
-        const admission = plan(view, replacement?.shadowedSeqs)
-        this.appendStepAdmission(view, admission, position)
-        const { seq } = view.append('request/header', { header, reason: 'change' })
-        this.appendToolDelta(view, baseline, header.tools ?? [], position, seq)
-        checked = {
-          admission, nodes,
-          generation: session.surface.contentGeneration + (replacement === undefined ? 0 : 1),
-        }
-        return view
-      },
-    }
-    await this.dispatch.serial('agent/request-admission', { request, signal })
-    if (checked === undefined) return undefined
-    const { admission, nodes, generation } = checked
-    if (session.requestHeader() !== baseline || session.surface.contentGeneration !== generation
-      || session.surface.nodes.length !== nodes.length || nodes.some((seq, i) => session.surface.nodes[i] !== seq)) {
-      throw new Error('agent: the priced request no longer matches the Session Surface')
-    }
-    return admission
-  }
-
   /** Resolve request config for the step's selection and bind its adapter before admitting model-visible input. */
   private async prepareRequest(
     turn: number,
@@ -788,15 +599,12 @@ export class ReactLoopAgent implements Agent {
   ): Promise<{ config: LlmCallConfig; preparedCall?: PreparedLlmCall }> {
     const { session } = this
 
-    // A fresh loop uses its configured cap or inherits the Session's last explicit cap.
-    // Marked adapter defaults are resolved again for the active profile and route.
-    const previousHeader = session.requestHeader()
-    const persistedCap = previousHeader?.adapterDefaults?.maxTokens === true
-      ? undefined : previousHeader?.config.maxTokens
-    const maxTokens = this.options.maxTokens ?? persistedCap
+    // A loop instance seeds output controls from its options until it logs its
+    // own header; later steps re-resolve marked defaults.
+    const maxTokens = this.options.maxTokens
     const persisted: Partial<LlmCallConfig> = this.requestHeaderLogged
       // oxlint-disable-next-line typescript/no-non-null-assertion -- the instance logged the header it now folds
-      ? requestProposal(previousHeader!)
+      ? requestProposal(session.requestHeader()!)
       : maxTokens === undefined ? {} : { maxTokens }
     const { provider: _provider, model: _model, reasoningEffort: _effort, ...controls } = persisted
     const seedConfig = deepFreeze(structuredClone({ ...controls, ...selection }))
@@ -825,153 +633,58 @@ export class ReactLoopAgent implements Agent {
     return { config, ...preparedCall === undefined ? {} : { preparedCall } }
   }
 
-  /**
-   * Price the pending envelope before the step commits its admission. A listener
-   * may compact the Surface, in which case the admission is recomputed against
-   * the post-compaction Surface and priced again, bounded by
-   * {@link MAX_ENVELOPE_REBUILDS}. A listener that cannot get the preview under
-   * budget throws, so the refused request is never committed or dispatched.
-   * @param header - the resolved envelope for this attempt.
-   * @param preparedCall - registration-bound call supplying window and reservation.
-   * @param plan - recomputes the step admission against the current Surface.
-   * @param position - turn and step owning the admission.
-   * @param startsRequestSeries - whether the step explicitly starts a new series.
-   * @param signal - the current turn's cancellation signal.
-   * @returns the admission to commit for this attempt.
-   */
-  private async admitEnvelope(
-    header: EpochHeader,
-    preparedCall: PreparedLlmCall | undefined,
-    plan: (view: Session, shadowed?: readonly SessionSeq[]) => StepAdmission,
-    position: StepPosition,
-    startsRequestSeries: boolean,
-    signal: AbortSignal,
-  ): Promise<StepAdmission> {
-    let admission = plan(this.session)
-    for (let attempt = 0; ; attempt += 1) {
-      const generation = this.session.surface.contentGeneration
-      // Capture the exact pre-dispatch log once: replaying it is what prices the
-      // preview, and the replay must observe this attempt's events whatever the
-      // listener does to the live Session in between.
-      // oxlint-disable-next-line typescript/no-deprecated -- full-sequence read pending a projection (2026-09-09 note).
-      const events = this.session.snapshotEvents()
-      let view: Session | undefined
-      await this.dispatch.serial('agent/request-envelope', {
-        header,
-        view: () => (view ??= this.previewView(events, admission, header, position, startsRequestSeries)),
-        ...preparedCall === undefined ? {} : { projectRequest: preparedCall.projectRequest.bind(preparedCall) },
-        ...preparedCall?.imagePricing === undefined ? {} : { imagePricing: preparedCall.imagePricing },
-        ...preparedCall?.context === undefined ? {} : { contextWindow: preparedCall.context.contextWindow },
-        ...completionFields(preparedCall),
-        phase: 'preview',
-        signal,
-      })
-      signal.throwIfAborted()
-      if (this.session.surface.contentGeneration === generation) return admission
-      if (attempt >= MAX_ENVELOPE_REBUILDS) {
-        throw new LlmError(
-          'agent: request admission still exceeds the destination budget after bounded compaction',
-          'CONTEXT_ADMISSION_REFUSED',
-        )
-      }
-      admission = plan(this.session)
-    }
-  }
-
-  /** Price the frozen request dispatch is about to send; refusal only. */
-  private async verifyEnvelope(
-    header: EpochHeader,
-    preparedCall: PreparedLlmCall,
-    request: GenerateOptions,
-    position: StepPosition,
-    signal: AbortSignal,
-  ): Promise<void> {
-    await this.dispatch.serial('agent/request-envelope', {
-      header,
-      request,
-      flushReceipt: async () => {
-        const acknowledged = await this.loopCtx.sessions.flush(this.session, this.sessionWriter)
-        if (this.sessionWriter !== undefined && !acknowledged) {
-          throw new LlmError(
-            'agent: Session writer did not acknowledge the admission receipt; reopen the session before sending another request',
-            'CONTEXT_ADMISSION_REFUSED',
-          )
-        }
-      },
-      ...position,
-      ...preparedCall.context === undefined ? {} : { contextWindow: preparedCall.context.contextWindow },
-      ...preparedCall.imagePricing === undefined ? {} : { imagePricing: preparedCall.imagePricing },
-      ...completionFields(preparedCall),
-      phase: 'verify',
-      signal,
-    })
-    signal.throwIfAborted()
-  }
-
-  /** Return a step's claimed user input to the pending Inbox after an admission failure. */
-  private restoreClaimedInput(messages: readonly UserMessage[]): void {
-    const input = messages.filter(message => message.source.kind !== 'runtime-context')
-    if (input.length > 0) this.inbox.splice('next-step', 0, 0, [...input])
-  }
-  /**
-   * Clone the Session with the pending admission committed, for pricing only.
-   * @param events - the exact pre-dispatch log observation to replay.
-   * @param admission - the pending admission to append to the clone.
-   * @param header - the prepared header and tool declarations.
-   * @param position - turn and step owning the admission.
-   * @param startsRequestSeries - whether the step explicitly starts a new series.
-   * @returns the clone a listener prices.
-   */
-  private previewView(
-    events: readonly SessionEvent[],
-    admission: StepAdmission,
-    header: EpochHeader,
-    position: StepPosition,
-    startsRequestSeries: boolean,
-  ): Session {
-    const view = Session.fromRestore(this.session.id, events, this.session.header,
-      this.session.inheritedEventCount, 'shared-frozen', this.loopCtx.sessions.messageProjections)
-    this.appendStepAdmission(view, admission, position)
-    this.appendRequestHeader(view, header, position, startsRequestSeries)
-    return view
-  }
-
-  /** Apply the same request header and tool deltas to preview and live Sessions. */
-  private appendRequestHeader(
-    view: Session,
-    header: EpochHeader,
-    position: StepPosition,
-    startsRequestSeries: boolean,
-  ): void {
-    const baseline = view.requestHeader()
-    const startsSeries = startsRequestSeries || this.requestSurfaceGeneration !== view.surface.contentGeneration
-    const reason = !this.requestHeaderLogged ? (baseline === undefined ? 'initial' : 'resume')
-      : baseline === undefined || !headerEquals(baseline, header) ? 'change'
-        : startsSeries ? 'series' : undefined
-    if (reason === undefined) return
-    const { seq } = view.append('request/header', {
-      header,
-      reason,
-      ...startsSeries && reason !== 'series' ? { startsSeries: true } : {},
-    })
-    if (baseline !== undefined && reason !== 'series') {
-      this.appendToolDelta(view, baseline, header.tools ?? [], position, seq)
-    }
-  }
-
   /** Log the resolved envelope and derive a frozen request from the admitted surface. */
   private buildRequest(
-    header: EpochHeader,
+    config: LlmCallConfig,
     preparedCall: PreparedLlmCall | undefined,
-    position: StepPosition,
+    tools: GenerateOptions['tools'] & object,
+    position: { turn: number; step: number },
     startsRequestSeries: boolean,
     signal: AbortSignal,
   ): GenerateOptions {
     const { session } = this
-    const { config } = header
     const surfaceGeneration = session.surface.contentGeneration
-    this.appendRequestHeader(session, header, position, startsRequestSeries)
-    this.requestHeaderLogged = true
+    const header = canonicalHeader({
+      config,
+      ...preparedCall === undefined ? {} : { adapterDefaults: preparedCall.adapterDefaults },
+      ...tools.length > 0 ? { tools } : {},
+    })
+    const baseline = this.session.requestHeader()
+    const startsSeries = startsRequestSeries
+      || this.requestSurfaceGeneration !== surfaceGeneration
+    let headerSeq: SessionSeq | undefined
+    if (!this.requestHeaderLogged) {
+      // Compaction during the first resumed pre-step must still mark a new series.
+      headerSeq = this.session.append('request/header', {
+        header,
+        reason: baseline === undefined ? 'initial' : 'resume',
+        ...startsSeries ? { startsSeries: true } : {},
+      }).seq
+      this.requestHeaderLogged = true
+    } else if (baseline === undefined || !headerEquals(baseline, header)) {
+      headerSeq = this.session.append('request/header', {
+        header,
+        reason: 'change',
+        ...startsSeries ? { startsSeries: true } : {},
+      }).seq
+    } else if (startsSeries) {
+      this.session.append('request/header', { header, reason: 'series' })
+    }
+    if (baseline !== undefined && headerSeq !== undefined) {
+      const previousNames = new Set(baseline.tools?.map(tool => tool.name))
+      const currentNames = new Set(tools.map(tool => tool.name))
+      const additions = tools.filter(tool => !previousNames.has(tool.name))
+        .map(tool => ({ type: 'tool-addition' as const, toolName: tool.name }))
+      const removals = (baseline.tools ?? []).filter(tool => !currentNames.has(tool.name))
+        .map(tool => ({ type: 'tool-removal' as const, toolName: tool.name }))
+      if (additions.length > 0 || removals.length > 0) {
+        session.append('developer/message', {
+          ...position,
+          message: createDeveloperMessage({ source: { kind: 'tool-registry' }, content: [...additions, ...removals] }),
+          ...additions.length > 0 ? { headerSeq } : {},
+        }, { surfaceOp: 'append' })
+      }
+    }
     this.requestSurfaceGeneration = surfaceGeneration
 
     const contextWindow = preparedCall?.context?.contextWindow
@@ -1009,27 +722,5 @@ export class ReactLoopAgent implements Agent {
       signal,
     }))
     return request
-  }
-
-  private appendToolDelta(
-    view: Session,
-    baseline: EpochHeader,
-    tools: NonNullable<EpochHeader['tools']>,
-    position: StepPosition,
-    headerSeq: SessionSeq,
-  ): void {
-    const previousNames = new Set(baseline.tools?.map(tool => tool.name))
-    const currentNames = new Set(tools.map(tool => tool.name))
-    const additions = tools.filter(tool => !previousNames.has(tool.name))
-      .map(tool => ({ type: 'tool-addition' as const, toolName: tool.name }))
-    const removals = (baseline.tools ?? []).filter(tool => !currentNames.has(tool.name))
-      .map(tool => ({ type: 'tool-removal' as const, toolName: tool.name }))
-    if (additions.length > 0 || removals.length > 0) {
-      view.append('developer/message', {
-        ...position,
-        message: createDeveloperMessage({ source: { kind: 'tool-registry' }, content: [...additions, ...removals] }),
-        ...additions.length > 0 ? { headerSeq } : {},
-      }, { surfaceOp: 'append' })
-    }
   }
 }

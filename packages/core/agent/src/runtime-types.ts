@@ -8,7 +8,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Scoped } from '@deepseek-ai/dsh-scope'
 import type {
-  GenerateOptions, LlmAttemptId, LlmCallConfig, LlmCompletionReservation, LlmFailure, LlmImageRequestPricing,
+  GenerateOptions, LlmAttemptId, LlmCallConfig, LlmFailure, LlmImageRequestPricing,
   MessageId, PreparedLlmCall, ReasoningEffortId, ResolvedRetryPolicy, StreamChunk,
 } from '@deepseek-ai/dsh-llm'
 import type { AgentCancelCause, EpochHeader, Session, SessionEvent, SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
@@ -162,7 +162,7 @@ export interface PendingRequestReplacement {
 export interface PendingAgentRequest {
   readonly header: EpochHeader
   readonly contextWindow?: number
-  readonly completionSource: LlmCompletionReservation['source']
+  readonly completionSource: 'explicit' | 'adapter-default' | 'transport-fallback' | 'unknown'
   /** Synchronous projection bound to the prepared destination. */
   readonly projectRequest?: PreparedLlmCall['projectRequest']
   /** Visual token pricing bound to the prepared destination. */
@@ -401,47 +401,6 @@ declare module '@deepseek-ai/cordis' {
      * @mode waterfall
     */
     'agent/request'(this: Scoped<Agent>, payload: { agent: Agent; turn: number; step: number; signal: AbortSignal }, next: () => Promise<LlmCallConfig>): Promise<LlmCallConfig>
-    /**
-     * Price the request envelope before it is committed or dispatched. The
-     * `preview` phase runs before the step commits its admission, so a listener
-     * may commit a checkpoint (the loop then rebuilds the preview and re-admits);
-     * the `verify` phase runs on the frozen adapter-facing request after
-     * projection when the context window is known. A refusal prevents provider dispatch.
-     * @param payload.agent - the agent whose request is being admitted.
-     * @param payload.header - the resolved envelope logged for this attempt.
-     * @param payload.contextWindow - the destination model's window when known.
-     * @param payload.completionMaxTokens - the output reservation bound to this attempt, when any.
-     * @param payload.completionSource - which layer supplied that reservation.
-     * @param payload.imagePricing - image pricing bound to the adapter registration.
-     * @param payload.phase - `preview` may compact; `verify` may only refuse.
-     * @param payload.view - detached preview Session, materialized on first call.
-     * @param payload.projectRequest - deterministic adapter projection available during preview.
-     * @param payload.request - the exact adapter input during verification.
-     * @param payload.flushReceipt - flush the receipt and require the original writer for a persisted Session.
-     * @param payload.turn - the verified request's owning turn.
-     * @param payload.step - the verified request's owning step.
-     * @param payload.signal - the current turn's cancellation signal.
-     * @mode serial
-     */
-    'agent/request-envelope'(this: Scoped<Agent>, payload: {
-      agent: Agent
-      header: EpochHeader
-      contextWindow?: number
-      completionMaxTokens?: number
-      completionSource: LlmCompletionReservation['source']
-      imagePricing?: LlmImageRequestPricing
-      signal: AbortSignal
-    } & ({
-      phase: 'preview'
-      view: () => Session
-      projectRequest?: PreparedLlmCall['projectRequest']
-    } | {
-      phase: 'verify'
-      request: GenerateOptions
-      flushReceipt: () => Promise<void>
-      turn: number
-      step: number
-    })): Promise<void> | void
     /**
      * Price the pending host request after the destination adapter resolves
      * and before the loop admits the prompt, input, and route. A rejected

@@ -7,15 +7,16 @@
 
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { CompactionId } from '@deepseek-ai/dsh-compaction/types'
 import {
-  CompactionId,
   ManualCompactionError,
   compactCheckpointSource,
   toolPairingBalancedAfter,
   toolPairingBalancedBefore,
 } from '@deepseek-ai/dsh-compaction'
-import type { CompactionFact, CompactionIncrementalCoverage, CompactionResidentSelection, CompactionResult } from '@deepseek-ai/dsh-compaction'
-import type { CommandId } from '@deepseek-ai/dsh-commands/brand'
+import type { CompactionResult } from '@deepseek-ai/dsh-compaction'
+import type { CommandId } from '@deepseek-ai/dsh-commands/types'
 import { createUserMessage, errorChain } from '@deepseek-ai/dsh-llm'
 import type { Message, UserMessage } from '@deepseek-ai/dsh-llm'
 import type { TokenMeasurement, TokenMeter } from '@deepseek-ai/dsh-token-meter'
@@ -25,33 +26,17 @@ import { frameSummary } from './summarizer.ts'
 import type { SummarizationInput, SummaryResult } from './summarizer.ts'
 interface RegionDependencies {
   readonly meter: TokenMeter
-  summarize(input: SummarizationInput, agent: Agent, selection: SurfaceSelection, signal?: AbortSignal): Promise<RegionSummary>
+  summarize(input: SummarizationInput, agent: Agent, signal?: AbortSignal): Promise<SummaryResult>
   recover(error: unknown, agent: Agent, sourceEventSeqs: readonly SessionSeq[], signal?: AbortSignal): boolean
 }
 
 /** One validated inclusive span of current surface positions. */
-export interface SurfaceSelection {
+interface SurfaceSelection {
   readonly start: SessionSeq
   readonly end: SessionSeq
   readonly startIdx: number
   readonly endIdx: number
   readonly shadowedSeqs: readonly SessionSeq[]
-}
-
-/** One durable call in an ordered compaction summary. */
-export type CompactionChunkCall = NonNullable<SessionEvent<'compaction/summary'>['data']['chunkCalls']>[number]
-
-/** Summary output and optional provider requirements for replacement. */
-export type RegionSummary = SummaryResult & (
-  | { chunkCalls?: never; residentSelection?: never }
-  | { chunkCalls: CompactionChunkCall[]; residentSelection?: CompactionResidentSelection }
-) & {
-  /** Incremental RAW coverage committed with this checkpoint. */
-  incremental?: CompactionIncrementalCoverage
-  /** Merged sourced facts committed with this checkpoint. */
-  ledger?: readonly CompactionFact[]
-  /** Optional provider-owned guard evaluated synchronously before replacement. */
-  validateCommit?: (checkpoint: UserMessage) => void
 }
 
 /** A selection with its priced snapshot and the replay input built from it. */
@@ -64,7 +49,7 @@ interface PreparedCompaction extends SurfaceSelection {
   readonly input: SummarizationInput
 }
 
-type SummarizedCompaction = PreparedCompaction & RegionSummary & {
+type SummarizedCompaction = PreparedCompaction & SummaryResult & {
   readonly checkpointMessage: UserMessage
 }
 
@@ -217,7 +202,7 @@ export async function compactSurfaceRegion(
     owner = entryState.openTurn
   }
 
-  const compactionId = CompactionId(randomUUID())
+  const compactionId = brandString<CompactionId>(randomUUID())
   const lifecycle = {
     compactionId,
     ...options.sourceCommandId === undefined ? {} : { sourceCommandId: options.sourceCommandId },
@@ -228,7 +213,7 @@ export async function compactSurfaceRegion(
     ? assertWholeSurfaceUnchanged
     : assertSelectedSpanStable
   let failure: TransactionFailure | undefined
-  let flushFailure: { error: unknown } | undefined
+  let flushFailure: unknown
   let result: CompactionResult | undefined
   let closed = false
   let closing = false
@@ -247,7 +232,6 @@ export async function compactSurfaceRegion(
     )
     if (options.owner === null) signal?.throwIfAborted()
     assertStable(dependencies, session, summarized)
-    summarized.validateCommit?.(summarized.checkpointMessage)
     stage = 'commit'
     const pending = commitCompactionBody(session, startEvent, summarized)
     closing = true
@@ -271,23 +255,20 @@ export async function compactSurfaceRegion(
     try {
       await options.flush()
     } catch (error: unknown) {
-      flushFailure = { error }
+      flushFailure = error
     }
   }
 
   if (options.owner === null) signal?.throwIfAborted()
   if (failure !== undefined) {
     if (options.owner === null) throwManualFailure(failure)
-    if (options.flush !== undefined && failure.stage === 'commit') {
-      throw new ManualCompactionError('commit', 'compaction did not commit cleanly', { cause: failure.error })
-    }
-    if (flushFailure === undefined) throw failure.error
+    throw failure.error
   }
   if (flushFailure !== undefined) {
     throw new ManualCompactionError(
       'persistence',
-      options.owner === null ? 'manual compaction durability checkpoint failed' : 'compaction durability checkpoint failed',
-      { cause: flushFailure.error },
+      'manual compaction durability checkpoint failed',
+      { cause: flushFailure },
     )
   }
   /* v8 ignore next -- every path without a result records and throws a failure above. */
@@ -365,6 +346,11 @@ function validateSurfaceRegion(session: Session, start: SessionSeq, end: Session
       `compactRegion: start seq ${start} (position ${startIdx}) is after end seq ${end} (position ${endIdx}) on the surface`,
     )
   }
+  // The validated start and end guarantee a nonempty surface.
+  // oxlint-disable-next-line typescript/no-non-null-assertion
+  if (startIdx === 0 && systemHead(session, nodes[0]!) !== undefined) {
+    throw new Error('compactRegion: the selected range includes the protected initial system message')
+  }
   // oxlint-disable-next-line typescript/no-non-null-assertion
   if (!toolPairingBalancedBefore(session, nodes[startIdx]!)) {
     throw new Error(`compactRegion: start seq ${start} is not a balanced boundary (would split a step's tool-call/result pair)`)
@@ -413,11 +399,11 @@ async function summarizeCompaction(
   assertStable: StabilityCheck,
   signal?: AbortSignal,
 ): Promise<SummarizedCompaction> {
-  let summaryResult: RegionSummary
+  let summaryResult: SummaryResult
   for (;;) {
     signal?.throwIfAborted()
     try {
-      summaryResult = await dependencies.summarize(prepared.input, agent, prepared, signal)
+      summaryResult = await dependencies.summarize(prepared.input, agent, signal)
       break
     } catch (error: unknown) {
       if (signal?.aborted === true) throw error
@@ -504,16 +490,10 @@ function commitCompactionBody(
     maxTokens,
     usage,
     checkpointMessage,
-    ledger,
   } = summarized
-  const callRecord = summarized.chunkCalls !== undefined
-    ? {
-      chunkCalls: summarized.chunkCalls,
-      ...summarized.residentSelection === undefined ? {} : { residentSelection: summarized.residentSelection },
-    }
-    : summarized.llmStreamCall === true
-      ? { rawOutput: summarized.rawOutput, llmStreamCall: true as const }
-      : summarized.rawOutput === undefined ? {} : { rawOutput: summarized.rawOutput }
+  const callRecord = summarized.llmStreamCall === true
+    ? { rawOutput: summarized.rawOutput, llmStreamCall: true as const }
+    : summarized.rawOutput === undefined ? {} : { rawOutput: summarized.rawOutput }
   const summaryEvent = session.append('compaction/summary', {
     compactionId: startEvent.data.compactionId,
     ...startEvent.data.sourceCommandId === undefined
@@ -527,10 +507,7 @@ function commitCompactionBody(
     provider,
     model,
     ...maxTokens === undefined ? {} : { maxTokens },
-    ...summarized.requestProjection === undefined ? {} : { requestProjection: summarized.requestProjection },
     ...usage === undefined ? {} : { usage },
-    ...summarized.incremental === undefined ? {} : { incremental: summarized.incremental },
-    ...ledger === undefined ? {} : { ledger },
   })
   session.append('user/message', checkpointMessage, {
     surfaceOp: { op: 'replace', startSeq: start, endSeq: end },
