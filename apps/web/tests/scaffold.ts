@@ -1690,7 +1690,9 @@ const ARIA_AGE =
 export function normalizeAria(snapshot: string, workspaceCwd: string, age: boolean): string {
   // The session heading renders the workspace's basename, not the full
   // path, so both spellings must collapse to the token.
-  const base = workspaceCwd.split('/').pop()!
+  // Use path-agnostic basename extraction: Windows paths may contain forward
+  // slashes from POSIX fixtures, and POSIX paths from Windows fixtures.
+  const base = workspaceCwd.split(/[\\/]/).filter(Boolean).pop() ?? workspaceCwd
   return (age ? snapshot.replace(ARIA_AGE, '{{age}}') : snapshot)
     .split(workspaceCwd).join('{{cwd}}')
     .split(base).join('{{workspace}}')
