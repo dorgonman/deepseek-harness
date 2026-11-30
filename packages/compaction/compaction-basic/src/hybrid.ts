@@ -146,30 +146,17 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
         (total, message) => total + meter.estimateMessage(message), 0,
       )
       requested.push({ index, messages: messages.length, estimatedInputTokens: estimate, maxTokens })
-      const options: GenerateOptions = {
-        provider: target.provider,
-        model: target.model,
-        messages: [...messages, INSTRUCTION_MESSAGE],
-        // Tools and tool history stay off the auxiliary request: a resident
-        // native route accepts message roles only, and the summary is text.
-        maxTokens,
-        sessionId: agent.session.id,
-        purpose: 'compaction',
-        ...signal === undefined ? {} : { signal },
-      }
-      const assembler = new BlockAssembler()
-      for await (const chunk of this.ctx.llm.stream(options)) assembler.push(chunk)
-      const error = finishError(assembler)
-      if (error !== undefined) throw error
-      rawOutput.push(...assembler.blocks())
-      if (assembler.usage !== undefined) usage = mergeUsage(usage, assembler.usage)
+      const dispatched = await this.dispatchChunks(agent, target, messages, maxTokens, signal)
+      requested.push(...dispatched.chunks)
+      rawOutput.push(...dispatched.blocks)
+      if (dispatched.usage !== undefined) usage = mergeUsage(usage, dispatched.usage)
     }
     const summary = rawOutput.filter((block): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')
       .map(block => ({ ...block }))
     if (!summary.some(block => block.text.trim().length > 0)) {
-      throw new Error('hybrid compaction: summarizer produced no text summary content')
+      throw new Error('hybrid compaction: summarizer produced no summary text')
     }
-    this.ctx.logger.info(`compaction: hybrid summarized ${chunks.length} chunk(s) `
+    this.ctx.logger.info(`compaction: hybrid summarized ${requested.length} chunk(s) `
       + JSON.stringify(requested))
     return {
       summary,
@@ -181,6 +168,99 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
       ...usage === undefined ? {} : { usage },
     }
   }
+
+  /**
+   * Summarize one priced chunk, splitting it when the native route refuses the
+   * rendered prompt as too large.
+   *
+   * The route's render density depends on the content class (measured 1.21x for
+   * English, up to 2.84x for CJK), so a price factor is not an upper bound. On a
+   * context refusal the chunk is halved along its turn boundary and both halves
+   * are retried; a single-message chunk is rethrown because it cannot shrink.
+   *
+   * @param agent - agent whose session the auxiliary calls belong to.
+   * @param target - configured summarizer route.
+   * @param messages - one priced chunk of rendered turns.
+   * @param maxTokens - completion cap reserved in the route window.
+   * @param signal - current turn cancellation.
+   * @returns the emitted text blocks, summed usage, and the split descendants.
+   */
+  private async dispatchChunks(
+    agent: Agent,
+    target: { provider: string; model: string },
+    messages: RequestMessage[],
+    maxTokens: number,
+    signal: AbortSignal | undefined,
+  ): Promise<{ blocks: ContentBlock[]; usage: TokenUsage | undefined; chunks: HybridSummaryChunk[] }> {
+    const attempt = async (part: RequestMessage[]): Promise<{ blocks: ContentBlock[]; usage: TokenUsage | undefined }> => {
+      const options: GenerateOptions = {
+        provider: target.provider,
+        model: target.model,
+        messages: [...part, INSTRUCTION_MESSAGE],
+        // Tools and tool history stay off the auxiliary request: a resident
+        // native route accepts message roles only, and the summary is text.
+        maxTokens,
+        sessionId: agent.session.id,
+        purpose: 'compaction',
+        ...signal === undefined ? {} : { signal },
+      }
+      const assembler = new BlockAssembler()
+      for await (const chunk of this.ctx.llm.stream(options)) assembler.push(chunk)
+      const error = finishError(assembler)
+      if (error !== undefined) throw error
+      return { blocks: assembler.blocks(), usage: assembler.usage }
+    }
+    try {
+      const result = await attempt(messages)
+      const estimate = messages.reduce((total, message) => total + this.ctx.tokenMeter.estimateMessage(message), 0)
+      return {
+        ...result,
+        chunks: [{ index: 0, messages: messages.length, estimatedInputTokens: estimate, maxTokens }],
+      }
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : ''
+      // A route refusal (rendered prompt too large) and a truncated summary both
+      // mean the chunk is too big for its 1024-token answer: shrink and retry.
+      const retryable = /exceed the configured native context|context_exceeded|truncated at the token cap|MAX_TOKENS/i.test(message)
+      if (!retryable) throw error
+      const parts = splitChunk(messages)
+      if (parts === undefined) throw error
+      const left = await this.dispatchChunks(agent, target, parts[0], maxTokens, signal)
+      const right = await this.dispatchChunks(agent, target, parts[1], maxTokens, signal)
+      return {
+        blocks: [...left.blocks, ...right.blocks],
+        usage: left.usage === undefined ? right.usage : right.usage === undefined ? left.usage : mergeUsage(left.usage, right.usage),
+        chunks: [
+          ...left.chunks.map(chunk => ({ ...chunk, index: 0 })),
+          ...right.chunks.map(chunk => ({ ...chunk, index: 1 })),
+        ],
+      }
+    }
+  }
+}
+
+/**
+ * Split one chunk into two smaller chunks for a retry.
+ * Prefers a message boundary; a single oversized transcript is split on a line
+ * boundary so a long turn can still be summarized in pieces.
+ * @param messages - the chunk that a route refused or truncated.
+ * @returns two smaller chunks, or undefined when no split is possible.
+ */
+function splitChunk(messages: RequestMessage[]): [RequestMessage[], RequestMessage[]] | undefined {
+  if (messages.length >= 2) {
+    const half = Math.ceil(messages.length / 2)
+    return [messages.slice(0, half), messages.slice(half)]
+  }
+  const only = messages[0]
+  if (only === undefined || only.content.length !== 1 || only.content[0]?.type !== 'text') return undefined
+  const text = only.content[0].text
+  if (text.length < 2_000) return undefined
+  const cut = text.lastIndexOf('\n', Math.floor(text.length / 2))
+  const at = cut > text.length / 4 ? cut : Math.floor(text.length / 2)
+  return [
+    [{ role: 'user', content: [{ type: 'text', text: text.slice(0, at) }] }],
+    [{ role: 'user', content: [{ type: 'text', text: text.slice(at) }] }],
+  ]
 }
 
 /**
