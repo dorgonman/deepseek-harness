@@ -13,7 +13,6 @@
  */
 
 import { builtinProviders, getAllBuiltinModels, getBuiltinModels } from '@earendil-works/pi-ai/providers/all'
-import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import type { BuiltinProvider } from '@earendil-works/pi-ai/providers/all'
 import type {
   AnthropicMessagesCompat,
@@ -601,30 +600,10 @@ function assertOfferedCompatFields(
   }
 }
 
-/** One selectable model entry with catalog and request-routing overrides. */
+/** One configured model entry: an id plus the catalog fields it overrides. */
 export interface PiAiModelProfile {
-  /** Model selector accepted by {@link GenerateOptions.model} and retained in Session metadata. */
+  /** Model id sent to the provider and accepted by {@link GenerateOptions.model}. */
   id: string
-  /** Provider model id sent on requests; omission sends the selector id unchanged. */
-  requestModel?: string
-  /** Explicit native request adaptation; omission uses the configured pi-ai protocol unchanged. */
-  requestProtocol?: 'kinf-decision-v1'
-  /** Native tool support for this model; omission preserves normal admission, while false disables declarations and execution. */
-  nativeTools?: boolean
-  /**
-   * Declares that this model's endpoint serves KINF's resident-only connected
-   * contract on the dedicated resident path; a call carrying a resident
-   * dispatch binding is then sent there and validated against the binding.
-   * Omission keeps the transport's refusal: a resident binding is rejected
-   * before any HTTP request.
-   */
-  residentTransport?: boolean
-  /** HTTP(S) endpoint for this model, overriding the provider route's endpoint. */
-  baseURL?: string
-  /** Request headers overriding provider headers by case-insensitive name; Harness attribution still wins. */
-  headers?: Record<string, string>
-  /** Positive finite stream-read idle interval in milliseconds, at most MAX_TIMER_DELAY_MS; omission inherits the provider interval. */
-  streamIdleTimeoutMs?: number
   /** Display name for selectors; defaults to the catalog name, then the id. */
   name?: string
   /** Maximum combined request and response context in tokens. */
@@ -865,23 +844,6 @@ export interface RouteCatalog {
    * picked, so only an explicit configuration lands here.
    */
   configuredMaxTokens: ReadonlyMap<string, number>
-  /** Explicit wire model ids keyed by the unchanged selector id. */
-  requestModels: ReadonlyMap<string, string>
-  /** Native request adapters keyed by selector id. */
-  requestProtocols: ReadonlyMap<string, 'kinf-decision-v1'>
-  /** Explicit native tool support keyed by selector id; absent entries retain normal admission. */
-  nativeTools: ReadonlyMap<string, boolean>
-  /** Resident-only connected-transport declarations keyed by selector id; absent entries are not resident-capable. */
-  residentTransports: ReadonlyMap<string, boolean>
-  /** Explicit model request headers keyed by selector id and layered above provider headers. */
-  modelHeaders: ReadonlyMap<string, Readonly<Record<string, string>>>
-  /** Explicit stream-read idle intervals keyed by selector id; absent entries inherit the provider interval. */
-  modelStreamIdleTimeouts: ReadonlyMap<string, number>
-  /**
-   * Models whose endpoint override has a different origin or no provider origin to compare.
-   * These models cannot inherit provider credentials.
-   */
-  crossOriginModels: ReadonlySet<string>
 }
 
 /**
@@ -947,13 +909,6 @@ export function resolveRouteModels(
   assertOfferedCompatFields(provider, 'route', request.compat)
   const seen = new Set<string>()
   const configuredMaxTokens = new Map<string, number>()
-  const requestModels = new Map<string, string>()
-  const requestProtocols = new Map<string, 'kinf-decision-v1'>()
-  const nativeTools = new Map<string, boolean>()
-  const residentTransports = new Map<string, boolean>()
-  const modelHeaders = new Map<string, Readonly<Record<string, string>>>()
-  const modelStreamIdleTimeouts = new Map<string, number>()
-  const crossOriginModels = new Set<string>()
   const resolveEntry = (entry: PiAiModelProfile): Model<Api> => {
     assertOfferedCompatFields(provider, `model "${entry.id}"`, entry.compat)
     if (entry.id.length === 0) invalid(provider, 'has a model with an empty id')
@@ -965,47 +920,7 @@ export function resolveRouteModels(
       invalid(provider, `model "${entry.id}" needs an api; the installed catalog does not describe it, so set the`
         + ' route\'s api to the wire protocol its endpoint speaks')
     }
-    if (entry.requestModel !== undefined && entry.requestModel.length === 0) {
-      invalid(provider, `model "${entry.id}" requestModel must be non-empty`)
-    }
-    if (entry.nativeTools !== undefined && typeof entry.nativeTools !== 'boolean') {
-      invalid(provider, `model "${entry.id}" nativeTools must be a boolean`)
-    }
-    if (entry.residentTransport !== undefined && typeof entry.residentTransport !== 'boolean') {
-      invalid(provider, `model "${entry.id}" residentTransport must be a boolean`)
-    }
-    if (entry.streamIdleTimeoutMs !== undefined && (!Number.isFinite(entry.streamIdleTimeoutMs)
-      || entry.streamIdleTimeoutMs <= 0 || entry.streamIdleTimeoutMs > MAX_TIMER_DELAY_MS)) {
-      invalid(provider, `model "${entry.id}" streamIdleTimeoutMs must be a positive finite number no greater than ${MAX_TIMER_DELAY_MS}`)
-    }
-    if (entry.requestProtocol === 'kinf-decision-v1' && entry.nativeTools === true) {
-      invalid(provider, `model "${entry.id}" kinf-decision-v1 cannot enable nativeTools`)
-    }
-    if (entry.requestProtocol === 'kinf-decision-v1'
-      && (api !== 'openai-completions' || entry.maxTokens !== 1
-        || declaredInput(entry.input)?.join(',') !== 'text' || entry.reasoningEfforts !== false)) {
-      invalid(provider, `model "${entry.id}" kinf-decision-v1 requires openai-completions, maxTokens: 1, input: [text], and reasoningEfforts: false`)
-    }
-    if (entry.baseURL !== undefined) {
-      let endpoint: URL
-      try { endpoint = new URL(entry.baseURL) }
-      catch { invalid(provider, `model "${entry.id}" baseURL must be an absolute HTTP(S) URL without credentials`) }
-      if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.username !== '' || endpoint.password !== '') {
-        invalid(provider, `model "${entry.id}" baseURL must be an absolute HTTP(S) URL without credentials`)
-      }
-      const baseline = request.baseURL ?? base?.baseUrl ?? providerBaseUrl
-      let baselineOrigin: string | undefined
-      if (baseline !== undefined) {
-        try { baselineOrigin = new URL(baseline).origin }
-        catch { invalid(provider, `model "${entry.id}" needs an absolute provider baseURL before its endpoint can be compared`) }
-      }
-      if (endpoint.origin !== baselineOrigin) crossOriginModels.add(entry.id)
-    }
-    for (const [name, value] of Object.entries(entry.headers ?? {})) {
-      try { new Headers([[name, value]]) }
-      catch { invalid(provider, `model "${entry.id}" header "${name}" is not valid for Fetch; use a valid HTTP field name and a single-line byte value`) }
-    }
-    const baseUrl = entry.baseURL ?? request.baseURL ?? base?.baseUrl ?? providerBaseUrl
+    const baseUrl = request.baseURL ?? base?.baseUrl ?? providerBaseUrl
     if (baseUrl === undefined) {
       invalid(provider, `model "${entry.id}" needs a baseURL; the installed catalog does not describe this route`)
     }
@@ -1024,12 +939,6 @@ export function resolveRouteModels(
     // Only a value the profile named is a deployment choice; the catalog's is
     // the model's capability and stays out of request defaults.
     if (entry.maxTokens !== undefined) configuredMaxTokens.set(entry.id, entry.maxTokens)
-    if (entry.requestModel !== undefined) requestModels.set(entry.id, entry.requestModel)
-    if (entry.requestProtocol !== undefined) requestProtocols.set(entry.id, entry.requestProtocol)
-    if (entry.nativeTools !== undefined) nativeTools.set(entry.id, entry.nativeTools)
-    if (entry.residentTransport !== undefined) residentTransports.set(entry.id, entry.residentTransport)
-    if (entry.headers !== undefined) modelHeaders.set(entry.id, { ...entry.headers })
-    if (entry.streamIdleTimeoutMs !== undefined) modelStreamIdleTimeouts.set(entry.id, entry.streamIdleTimeoutMs)
     return {
       // The installed entry lays the floor, and the fields below override it.
       // Enumerating instead would silently drop every `Model` field this
@@ -1074,8 +983,5 @@ export function resolveRouteModels(
     invalid(provider, `sets compat "${field}", but no model on the route speaks a protocol that takes it;`
       + ` it exists on ${takers.join(', ')}`)
   }
-  return {
-    models: serviceableModels, configuredMaxTokens, requestModels, requestProtocols,
-    nativeTools, residentTransports, modelHeaders, modelStreamIdleTimeouts, crossOriginModels, modelErrors,
-  }
+  return { models: serviceableModels, configuredMaxTokens, modelErrors }
 }

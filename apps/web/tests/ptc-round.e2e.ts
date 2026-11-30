@@ -9,7 +9,6 @@ import { chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it, onTestFailed } from 'vitest'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import {
-  ADMISSION_WORKSPACE_PATH_LENGTH,
   acknowledgeReloadConnectionLoss, captureExpandedTurnProcessAria, captureStableAria, compareOrRefreshGolden, fixtureUserPrompts,
   launchWebScaffold, recordFixture, selectedSessionFixture, watchConsole, webSnapshotMode, type WebScaffold,
 } from './scaffold.ts'
@@ -47,8 +46,6 @@ describe.each(VARIANTS)('web e2e: PTC mode round renders nested sub-calls ($exec
       // per-call programs are async function bodies; persistent-in-memory programs are scoped REPL statements.
       ptcExecutionMode: executionMode,
       compareReplaySession: true,
-      workspacePathLength: ADMISSION_WORKSPACE_PATH_LENGTH,
-      pinAdmissionSourceRoot: true,
       ...(MODE === 'record' ? {} : { replayFixture: FIXTURE, paceMs: 15 }),
     })
     scaffold.ctx.on('session/event', (_session, event: SessionEvent) => { sessionEvents.push(event) })

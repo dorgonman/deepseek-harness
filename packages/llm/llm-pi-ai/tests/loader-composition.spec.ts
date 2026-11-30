@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import Include from '@deepseek-ai/cordis-plugin-include'
@@ -12,8 +12,6 @@ import LlmRuntime, { createMessage, createUserMessage, userAgent } from '@deepse
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import AuthorizationService from '@deepseek-ai/dsh-authorization'
 import LocalCredentialProvider from '@deepseek-ai/dsh-credentials-local'
-import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
-import { defineContentToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import { profileComposition } from '../../../settings/settings/tests/profile-composition.ts'
 import * as LlmPiAi from '@deepseek-ai/dsh-llm-pi-ai'
 import { recordKeyFor } from '../src/auth.ts'
@@ -35,7 +33,6 @@ let root: string | undefined
 let context: Context | undefined
 
 afterEach(async () => {
-  vi.useRealTimers()
   await context?.fiber.dispose()
   context = undefined
   if (root !== undefined) await rm(root, { recursive: true, force: true })
@@ -44,13 +41,8 @@ afterEach(async () => {
   vi.unstubAllEnvs()
 })
 
-/** Mount real AgentLoop services through the composition's LLM module slot. */
-async function agentLoopServices(ctx: Context): Promise<void> {
-  await mountAgentLoopTestDependencies(ctx)
-}
-
-/** Boot the dormant composition, optionally with real AgentLoop dependencies. */
-async function loadComposition(options: { agentLoop?: boolean } = {}): Promise<{ ctx: Context; settingsPath: string }> {
+/** Boot the dormant composition: a bare `llm-pi-ai` row with no config at all. */
+async function loadComposition(): Promise<{ ctx: Context; settingsPath: string }> {
   root = await mkdtemp(join(tmpdir(), 'dsh-pi-composition-'))
   await writeFile(join(root, '.credentials.yaml'), 'version: 1\nrefs:\n  PI_COMPOSITION_KEY: key-from-store\n', { mode: 0o600 })
 
@@ -76,7 +68,7 @@ async function loadComposition(options: { agentLoop?: boolean } = {}): Promise<{
   await ctx.plugin(Loader)
   ctx.loader.builtins.include = Include
   const modules = new Map<string, unknown>([
-    ['test-llm-service', options.agentLoop === true ? agentLoopServices : LlmRuntime],
+    ['test-llm-service', LlmRuntime],
     ['@deepseek-ai/dsh-credentials-local', LocalCredentialProvider],
     ['@deepseek-ai/dsh-authorization', AuthorizationService],
     ['@deepseek-ai/dsh-llm-pi-ai', LlmPiAi],
@@ -87,105 +79,6 @@ async function loadComposition(options: { agentLoop?: boolean } = {}): Promise<{
 }
 
 describe('llm-pi-ai real dormant composition', () => {
-  it('loads an ordinary no-tools Chat row and suppresses global tools in the real agent loop', async () => {
-    const server = await mockServer([{ events: textEvents }])
-    const { ctx, settingsPath } = await loadComposition({ agentLoop: true })
-    const loop = await mountAgentLoopTestHarness(ctx)
-    let executions = 0
-    ctx.effect(() => ctx.tools.register(defineContentToolFixture({
-      name: 'echo', description: 'Echo.', parameters: {},
-      async execute() { executions++; return [{ type: 'text', text: 'echoed' }] },
-    })))
-    await writeFile(settingsPath, [
-      '- id: llm-pi-ai', '  config:', '    providers:', '      gateway:',
-      '        api: openai-completions', `        baseURL: ${server.url}`,
-      '        headers:', '          Authorization: Bearer fixture-key',
-      '        models:', '          - id: chat', '            nativeTools: false',
-      '          - id: ordinary', '',
-    ].join('\n'))
-    await vi.waitFor(async () => {
-      expect(await ctx.llm.resolveModelInfo('gateway', 'chat')).toMatchObject({ nativeTools: false })
-    }, { timeout: 5000 })
-    const agent = await loop.create(SessionId('loader-no-tools-chat'), { provider: 'gateway', model: 'chat' })
-    const signal = new AbortController().signal
-    const ordinary = await ctx.tools.resolve({ agent, signal, modelSelection: { provider: 'gateway', model: 'ordinary' } })
-    expect(ordinary).not.toHaveProperty('nativeTools')
-    expect(ctx.tools.schemas(agent, ordinary).map(tool => tool.name)).toEqual(['echo'])
-    ordinary.dispose()
-    const idle = new Promise<void>((resolve) => {
-      const dispose = ctx.on('agent/status', ({ agent: subject, status }) => {
-        if (subject === agent && status === 'idle') { dispose(); resolve() }
-      })
-    })
-    agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Say hello.' }] }))
-    await idle
-    expect(server.requests).toHaveLength(1)
-    expect(server.requests[0]).toMatchObject({ model: 'chat', stream: true })
-    expect(server.requests[0]).not.toHaveProperty('tools')
-    expect(server.requests[0]).not.toHaveProperty('kinf_decision')
-    expect(executions).toBe(0)
-  })
-
-  it('applies a model stream idle timeout from live profile settings and preserves its sibling default', async () => {
-    const selectedServer = await mockServer([{ holdOpen: true }])
-    const siblingServer = await mockServer([{ holdOpen: true }])
-    const { ctx, settingsPath } = await loadComposition()
-    await writeFile(settingsPath, [
-      '- id: llm-pi-ai', '  config:', '    providers:', '      gateway:',
-      '        api: openai-completions',
-      '        headers:', '          Authorization: Bearer fixture-key',
-      '        streamIdleTimeoutMs: 20',
-      '        models:',
-      '          - id: selected', '            name: Selected timeout',
-      `            baseURL: ${selectedServer.url}`, '            streamIdleTimeoutMs: 80',
-      '          - id: sibling', '            name: Inherited timeout',
-      `            baseURL: ${siblingServer.url}`, '',
-    ].join('\n'))
-    await vi.waitFor(async () => {
-      expect(await ctx.llm.resolveModelInfo('gateway', 'selected')).toMatchObject({ name: 'Selected timeout' })
-      expect(await ctx.llm.resolveModelInfo('gateway', 'sibling')).toMatchObject({ name: 'Inherited timeout' })
-    }, { timeout: 5000 })
-
-    const caller = new AbortController()
-    const pending: ReturnType<typeof assemble>[] = []
-    const cleanup = async (): Promise<void> => {
-      caller.abort()
-      vi.useRealTimers()
-      await Promise.allSettled(pending)
-      await Promise.all([selectedServer, siblingServer]
-        .filter(server => server.requests.length > 0)
-        .map(server => server.responseClosed))
-    }
-    onTestFinished(cleanup)
-    let selectedSettled = false
-    try {
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-      const selected = assemble(ctx, { provider: 'gateway', model: 'selected', messages: [], signal: caller.signal })
-        .finally(() => { selectedSettled = true })
-      const sibling = assemble(ctx, { provider: 'gateway', model: 'sibling', messages: [], signal: caller.signal })
-      pending.push(selected, sibling)
-      await Promise.all([selectedServer.requestReceived, siblingServer.requestReceived])
-
-      await vi.advanceTimersByTimeAsync(20)
-      expect((await sibling).finish).toMatchObject({ kind: 'error', failure: { code: 'TIMEOUT', message: 'pi-ai stream idle timeout after 20ms' } })
-      await siblingServer.responseClosed
-      expect(selectedSettled).toBe(false)
-      expect(selectedServer.closedResponses).toBe(0)
-
-      await vi.advanceTimersByTimeAsync(59)
-      expect(selectedSettled).toBe(false)
-      await vi.advanceTimersByTimeAsync(1)
-      expect((await selected).finish).toMatchObject({ kind: 'error', failure: { code: 'TIMEOUT', message: 'pi-ai stream idle timeout after 80ms' } })
-      await selectedServer.responseClosed
-      expect(selectedServer.requests).toEqual([expect.objectContaining({ model: 'selected' })])
-      expect(siblingServer.requests).toEqual([expect.objectContaining({ model: 'sibling' })])
-      expect(selectedServer.closedResponses).toBe(1)
-      expect(siblingServer.closedResponses).toBe(1)
-    } finally {
-      await cleanup()
-    }
-  })
-
   it('dispatches header contributors through the Loader-mounted adapter', async () => {
     const server = await mockServer([{ events: textEvents }])
     const { ctx, settingsPath } = await loadComposition()
@@ -237,52 +130,6 @@ describe('llm-pi-ai real dormant composition', () => {
     const result = await assemble(ctx, { provider: 'deepseek', model: 'deepseek-flash', messages: [] })
     expect(result.message.content).toEqual([{ type: 'text', text: 'hello' }])
     expect(server.headers[0]?.authorization).toBe('Bearer key-from-store')
-  })
-
-  it('loads model endpoint aliases from settings and dispatches their exact bindings', async () => {
-    vi.stubEnv('PI_COMPOSITION_KEY', '')
-    const first = await mockServer([{ events: textEvents }])
-    const second = await mockServer([{ events: textEvents }])
-    const { ctx, settingsPath } = await loadComposition()
-    await writeFile(settingsPath, [
-      '- id: llm-pi-ai',
-      '  config:',
-      '    providers:',
-      '      gateway:',
-      '        api: openai-completions',
-      '        headers:',
-      '          Authorization: Bearer kinf-local-placeholder',
-      '        models:',
-      '          - id: native@local',
-      '            requestModel: native',
-      `            baseURL: ${first.url}`,
-      '            headers:',
-      '              X-Kinf-Mode: service',
-      '              X-Kinf-Instance: native',
-      '              X-Kinf-Service: native',
-      '          - id: native@tailscale',
-      '            requestModel: native',
-      `            baseURL: ${second.url}`,
-      '            headers:',
-      '              X-Kinf-Mode: service',
-      '              X-Kinf-Instance: native',
-      '              X-Kinf-Service: native',
-      '',
-    ].join('\n'))
-    await vi.waitFor(() => {
-      expect(ctx.llm.listProviders().map(provider => provider.id)).toEqual(['gateway'])
-    }, { timeout: 5000 })
-    expect((await ctx.llm.listModels('gateway')).map(model => model.id)).toEqual(['native@local', 'native@tailscale'])
-    const local = await assemble(ctx, { provider: 'gateway', model: 'native@local', messages: [] })
-    const tailnet = await assemble(ctx, { provider: 'gateway', model: 'native@tailscale', messages: [] })
-    expect(local.message.source).toMatchObject({ model: 'native@local', replayState: { response: { model: 'native@local' } } })
-    expect(tailnet.message.source).toMatchObject({ model: 'native@tailscale' })
-    for (const server of [first, second]) {
-      expect(server.requests[0]).toMatchObject({ model: 'native' })
-      expect(server.headers[0]).toMatchObject({
-        'x-kinf-mode': 'service', 'x-kinf-instance': 'native', 'x-kinf-service': 'native', authorization: 'Bearer kinf-local-placeholder',
-      })
-    }
   })
 
   it('offers OpenAI sign-in by API key only, while other subscription logins stay', async () => {

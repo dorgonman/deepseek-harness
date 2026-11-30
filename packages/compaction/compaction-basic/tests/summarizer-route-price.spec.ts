@@ -49,8 +49,8 @@ describe('hybrid summarizer chunk planning', () => {
   it('keeps every turn whole when grouping the replayed surface', () => {
     const messages = [
       createUserMessage({ content: [{ type: 'text', text: 'one' }], source: { kind: 'user' } }),
-      createAssistantMessage({ content: [{ type: 'text', text: 'two' }] }),
-      createAssistantMessage({ content: [{ type: 'text', text: 'three' }] }),
+      createAssistantMessage({ content: [{ type: 'text', text: 'two' }], source: { provider: 'fixture', model: 'fixture' } }),
+      createAssistantMessage({ content: [{ type: 'text', text: 'three' }], source: { provider: 'fixture', model: 'fixture' } }),
       createUserMessage({ content: [{ type: 'text', text: 'four' }], source: { kind: 'user' } }),
     ]
     expect(turnGroups(messages).map(group => group.length)).toEqual([3, 1])

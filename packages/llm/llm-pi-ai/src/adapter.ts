@@ -35,10 +35,8 @@ import type {
   ModelThinkingLevel,
   MutableModels,
   SimpleStreamOptions,
-  ThinkingBudgets,
   ThinkingLevel,
 } from '@earendil-works/pi-ai'
-import { MIN_ANSWER_TOKENS, thinkingBudgetForLevel } from '@earendil-works/pi-ai/api/simple-options'
 import {
   attributionHeaders,
   contentHasImage,
@@ -61,12 +59,9 @@ import type { AttachmentStore, ImageAttachmentRef } from '@deepseek-ai/dsh-attac
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'
 import type { ResolvedPiAiProviderProfile } from './config.ts'
-import { decisionChunks } from './decision.ts'
-import { catalogProvider } from './catalog.ts'
 import { requestImageTarget, toPiContext } from './context.ts'
 import { resolveImageRequestBudget } from './image-policy.ts'
 import { conversationUpdates, createModels, getSupportedThinkingLevels } from './models.ts'
-import { streamKinfResident } from './resident.ts'
 import { toStreamChunks } from './stream.ts'
 import { bindThinkingToPrefix } from './prefix-binding.ts'
 import type { PrefixDigests } from './prefix-binding.ts'
@@ -152,30 +147,6 @@ export interface PiAiAuthInjection {
 }
 
 /** Copy profile stream knobs into pi-ai's common option vocabulary. */
-/**
- * Base output cap for a manual (budget-based) Anthropic thinking request.
- * pi-ai adds the thinking budget to the base cap before sending `max_tokens`,
- * so a prepared cap must be treated as the total ceiling: the base handed to
- * the provider is the ceiling minus the budget, and a cap that cannot hold the
- * budget plus the minimum answer room is refused instead of silently expanded.
- */
-function thinkingCeilingBase(
-  ceiling: number,
-  level: ThinkingLevel,
-  budgets: ThinkingBudgets | undefined,
-  modelId: string,
-): number {
-  const budget = thinkingBudgetForLevel(level, budgets)
-  const base = ceiling - budget
-  if (base < MIN_ANSWER_TOKENS) {
-    throw new LlmError(
-      `pi-ai model "${modelId}" reasoning effort "${level}" reserves ${budget} thinking tokens, `
-      + `which does not fit inside a ${ceiling}-token completion cap; lower the effort or raise maxTokens`,
-      'REASONING_BUDGET_UNFIT',
-    )
-  }
-  return base
-}
 function profileOptions(
   profile: ResolvedPiAiProviderProfile,
   reasoning: ModelThinkingLevel | undefined,
@@ -278,17 +249,14 @@ function requestHeaderDiagnostic(error: unknown): string {
 /** Prepare request-owned headers without allowing contributors to replace attribution. */
 function requestHeaders(
   configured: Readonly<Record<string, string>> | undefined,
-  modelHeaders: Readonly<Record<string, string>> | undefined,
   options: GenerateOptions<string>,
   baseURL: string,
   prepare: PiAiAdapterOptions['prepareHeaders'],
 ): Record<string, string> {
   try {
     const initial = new Headers()
-    // Model headers override provider headers; Headers.set applies names case-insensitively.
-    for (const layer of [configured, modelHeaders]) {
-      for (const [name, value] of Object.entries(layer ?? {})) initial.set(name, value)
-    }
+    // Profile aliases overwrite case-insensitively; the Headers constructor appends them.
+    for (const [name, value] of Object.entries(configured ?? {})) initial.set(name, value)
     const request: PiAiRequestHeaderContext = Object.freeze({
       provider: options.provider,
       model: options.model,
@@ -305,48 +273,6 @@ function requestHeaders(
       'REQUEST_HEADERS', { cause: error },
     )
   }
-}
-
-/**
- * Project one request into the resident contract's plain-text message shape.
- * The contract carries no tool declarations and no projected content, so a
- * request that needs either is refused rather than silently narrowed.
- * @param options - the assembled request.
- * @returns plain-text system, user, and assistant messages.
- * @throws LlmError when the request carries tools, a non-chat role, or non-text content.
- */
-function residentMessages(options: GenerateOptions): { role: 'system' | 'user' | 'assistant'; content: string }[] {
-  if ((options.tools?.length ?? 0) > 0) {
-    throw new LlmError('KINF resident requests do not support native tools.', 'UNSUPPORTED_TOOLS')
-  }
-  const result: { role: 'system' | 'user' | 'assistant'; content: string }[] = []
-  if (options.system !== undefined) result.push({ role: 'system', content: options.system })
-  for (const message of options.messages) {
-    if (message.role !== 'system' && message.role !== 'user' && message.role !== 'assistant') {
-      throw new LlmError('KINF resident requests require plain text system, user, or assistant history.', 'UNSUPPORTED_CONTENT')
-    }
-    const text: string[] = []
-    for (const block of message.content) {
-      if (block.type !== 'text') {
-        throw new LlmError('KINF resident requests require plain text history.', 'UNSUPPORTED_CONTENT')
-      }
-      text.push(block.text)
-    }
-    result.push({ role: message.role, content: text.join('') })
-  }
-  if (result.length === 0) throw new LlmError('KINF resident requests require a message.', 'INVALID_REQUEST')
-  return result
-}
-
-/**
- * Release one native request generator after its consumer stopped. `return()`
- * resumes a suspended generator at its yield, and neither native generator
- * throws from that path (their cleanup failures are already absorbed), so the
- * promise is detached rather than chained to a handler that could never run.
- * @param iterator - the native request generator to release.
- */
-function releaseNative(iterator: AsyncGenerator<StreamChunk>): void {
-  void iterator.return(undefined)
 }
 
 /**
@@ -453,12 +379,8 @@ export class PiAiAdapter extends LlmAdapter {
     const resolvedModel = this.modelOf(snapshot, provider, model)
     const defaultLevel = describableReasoningLevel(resolvedModel, profile.reasoning)
     // Only a cap the deployment configured is a request default; the
-    // catalog's `maxTokens` sizes the model and stops there. The transport still
-    // asks for that capability when a request omits a cap, so it is reported
-    // separately as the fallback admission must reserve.
+    // catalog's `maxTokens` sizes the model and stops there.
     const configuredMaxTokens = profile.configuredMaxTokens.get(model)
-    const requestProtocol = profile.requestProtocols.get(model)
-    const nativeTools = requestProtocol === 'kinf-decision-v1' ? false : profile.nativeTools.get(model)
     return {
       provider,
       id: model,
@@ -466,12 +388,6 @@ export class PiAiAdapter extends LlmAdapter {
       inputModalities: [...resolvedModel.input],
       context: { contextWindow: resolvedModel.contextWindow },
       ...configuredMaxTokens === undefined ? {} : { defaultMaxTokens: configuredMaxTokens },
-      transportMaxTokens: resolvedModel.maxTokens,
-      ...nativeTools === undefined ? {} : { nativeTools },
-      ...requestProtocol === 'kinf-decision-v1' ? {
-        requestProtocol,
-        inputProjectionPolicy: 'reject' as const,
-      } : {},
       ...reasoningInfo(resolvedModel, defaultLevel),
       ...conversationUpdates(resolvedModel),
     }
@@ -493,18 +409,6 @@ export class PiAiAdapter extends LlmAdapter {
     options: GenerateOptions,
     snapshot: PiAiSnapshot,
   ): AsyncIterable<StreamChunk> {
-    if (options.residentBinding !== undefined) {
-      // A resident selection must be enforced by the transport that owns the
-      // deployment; a row that has not declared the connected contract keeps
-      // refusing it, and a declared row dispatches through the contract below.
-      const residentProfile = this.profileOf(snapshot, options.provider)
-      if (residentProfile.residentTransports.get(options.model) !== true) {
-        throw new LlmError(
-          'llm-pi-ai: resident dispatch binding is unsupported by this transport',
-          'UNSUPPORTED_RESIDENT_TRANSPORT',
-        )
-      }
-    }
     if (options.stop !== undefined) {
       throw new LlmError('llm-pi-ai does not support GenerateOptions.stop', 'UNSUPPORTED_OPTION')
     }
@@ -515,11 +419,6 @@ export class PiAiAdapter extends LlmAdapter {
     // the one it started with and the next call picks up the new one.
     const profile = this.profileOf(snapshot, options.provider)
     const model = this.modelOf(snapshot, options.provider, options.model)
-    const isResident = options.residentBinding !== undefined
-    const observedOrigin = options.residentBinding?.observedOrigin
-    if (observedOrigin !== undefined && new URL(model.baseUrl).origin !== observedOrigin) {
-      throw new LlmError('KINF model endpoint differs from the resident observation', 'INVALID_CONFIG')
-    }
     const updates = conversationUpdates(model)
     // pi-ai collapses Anthropic tool updates without an initially active declaration.
     const tools = options.tools ?? []
@@ -530,81 +429,20 @@ export class PiAiAdapter extends LlmAdapter {
     const request = needsPlaceholder
       ? { ...options, tools: [ANTHROPIC_TOOL_UPDATE_PLACEHOLDER, ...tools] }
       : options
-    const isDecision = profile.requestProtocols.get(options.model) === 'kinf-decision-v1'
     const reasoning = resolveReasoningLevel(
       model,
-      options.reasoningEffort ?? (isDecision || isResident ? undefined : profile.reasoning),
+      options.reasoningEffort ?? profile.reasoning,
     )
     const apiKey = await this.config.resolveApiKey(options.provider, profile)
-    if (profile.crossOriginModels.has(options.model)
-      && (apiKey !== undefined || profile.apiKeyEnv !== undefined || catalogProvider(options.provider) !== undefined)) {
-      throw new LlmError(
-        `pi-ai model "${options.model}" cannot send provider credentials to a different endpoint origin;`
-        + ' use a separate provider for authenticated endpoints or a custom keyless route with explicit trusted headers',
-        'INVALID_CONFIG',
-      )
-    }
 
     const consumer = new AbortController()
     const upstream = options.signal === undefined
       ? consumer.signal
       : AbortSignal.any([options.signal, consumer.signal])
-    const streamIdleTimeoutMs = profile.modelStreamIdleTimeouts.get(options.model) ?? profile.streamIdleTimeoutMs
+    const streamIdleTimeoutMs = profile.streamIdleTimeoutMs
     using watchdog = idleWatchdog(upstream, streamIdleTimeoutMs, 'LLM_STREAM_IDLE_TIMEOUT')
 
     try {
-      if (options.residentBinding !== undefined) {
-        if (options.temperature !== undefined && options.temperature !== 0) {
-          throw new LlmError('KINF resident requests only accept temperature 0', 'UNSUPPORTED_OPTION')
-        }
-        const headers = new Headers(requestHeaders(
-          profile.headers, profile.modelHeaders.get(options.model), options, model.baseUrl, this.config.prepareHeaders,
-        ))
-        if (apiKey !== undefined && !headers.has('authorization')) headers.set('authorization', 'Bearer ' + apiKey)
-        const iterator = streamKinfResident({
-          baseURL: model.baseUrl,
-          headers: Object.fromEntries(headers),
-          requestModel: profile.requestModels.get(options.model) ?? model.id,
-          messages: residentMessages(options),
-          ...options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens },
-          ...options.temperature === undefined ? {} : { temperature: 0 },
-          binding: options.residentBinding,
-          signal: watchdog.signal,
-        })
-        try {
-          for (;;) {
-            const result = await watchdog.next(iterator)
-            if (result.done) return
-            yield result.value
-          }
-        } finally {
-          consumer.abort('KINF resident consumer stopped')
-          releaseNative(iterator)
-        }
-      }
-      if (isDecision) {
-        const iterator = decisionChunks({
-          options,
-          model: profile.requestModels.get(options.model) ?? model.id,
-          baseURL: model.baseUrl,
-          headers: requestHeaders(
-            profile.headers, profile.modelHeaders.get(options.model), options, model.baseUrl, this.config.prepareHeaders,
-          ),
-          ...apiKey === undefined ? {} : { apiKey },
-          ...profile.timeoutMs === undefined ? {} : { timeoutMs: profile.timeoutMs },
-          signal: watchdog.signal,
-        })
-        try {
-          for (;;) {
-            const result = await watchdog.next(iterator)
-            if (result.done) return
-            yield result.value
-          }
-        } finally {
-          consumer.abort('KINF Decision consumer stopped')
-          releaseNative(iterator)
-        }
-      }
       const containsImage = options.messages.some(message => contentHasImage(message.content))
       if (containsImage && !model.input.includes('image')) {
         throw new LlmError(`pi-ai model "${model.id}" does not support image input`, 'UNSUPPORTED_CONTENT')
@@ -629,39 +467,16 @@ export class PiAiAdapter extends LlmAdapter {
         }, onReplayDegrade, updates.systemPromptUpdate === 'in-history', prefixDigests)
       const manualThinking = model.reasoning && reasoning !== undefined && reasoning !== 'off'
         && (model as Model<'anthropic-messages'>).compat?.forceAdaptiveThinking !== true
-      // A prepared cap is the total completion ceiling. On the manual Anthropic
-      // thinking path pi-ai adds the budget to the cap it is given, so hand it the
-      // remainder; refuse when the budget cannot fit instead of expanding the wire.
-      const wireMaxTokens = model.api === 'anthropic-messages' && options.maxTokens !== undefined
-        && reasoning !== undefined && reasoning !== 'off'
-        && (model as Model<'anthropic-messages'>).compat?.forceAdaptiveThinking !== true
-        ? thinkingCeilingBase(options.maxTokens, reasoning, profile.thinkingBudgets, model.id)
-        : options.maxTokens
       const { context, digest } = bindThinkingToPrefix(converted, model.api, prefixDigests, manualThinking, (count) => {
         this.config.onThinkingOmitted?.({ provider: options.provider, model: options.model, count })
       })
-      const requestModel = profile.requestModels.get(options.model)
-      const wireModel = requestModel === undefined ? model : { ...model, id: requestModel }
-      const wireContext = requestModel === undefined ? context : {
-        ...context,
-        messages: context.messages.map((message) => {
-          if (message.role !== 'assistant' || message.provider !== options.provider || message.model !== options.model) return message
-          return { ...message, model: requestModel }
-        }),
-      }
-      const events = snapshot.models.streamSimple(wireModel, wireContext, {
+      const events = snapshot.models.streamSimple(model, context, {
         ...profileOptions(profile, reasoning, apiKey),
         ...options.temperature === undefined ? {} : { temperature: options.temperature },
-        ...wireMaxTokens === undefined ? {} : { maxTokens: wireMaxTokens },
+        ...options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens },
         ...options.sessionId === undefined ? {} : { sessionId: String(options.sessionId) },
         signal: watchdog.signal,
-        headers: requestHeaders(
-          profile.headers,
-          profile.modelHeaders.get(options.model),
-          options,
-          model.baseUrl,
-          this.config.prepareHeaders,
-        ),
+        headers: requestHeaders(profile.headers, options, model.baseUrl, this.config.prepareHeaders),
       })
       const iterator = toStreamChunks(events, model.contextWindow, options.signal, model.id, digest)[Symbol.asyncIterator]()
       let exhausted = false

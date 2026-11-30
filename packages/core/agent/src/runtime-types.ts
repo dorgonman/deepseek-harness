@@ -8,8 +8,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Scoped } from '@deepseek-ai/dsh-scope'
 import type {
-  GenerateOptions, LlmAttemptId, LlmCallConfig, LlmFailure, LlmImageRequestPricing,
-  MessageId, PreparedLlmCall, ReasoningEffortId, ResolvedRetryPolicy, StreamChunk,
+  LlmAttemptId, LlmCallConfig, LlmFailure, LlmImageRequestPricing,
+  MessageId, ReasoningEffortId, ResolvedRetryPolicy, StreamChunk,
 } from '@deepseek-ai/dsh-llm'
 import type { AgentCancelCause, EpochHeader, Session, SessionEvent, SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
 export type { AgentCancelCause } from '@deepseek-ai/dsh-session'
@@ -163,8 +163,6 @@ export interface PendingAgentRequest {
   readonly header: EpochHeader
   readonly contextWindow?: number
   readonly completionSource: 'explicit' | 'adapter-default' | 'transport-fallback' | 'unknown'
-  /** Synchronous projection bound to the prepared destination. */
-  readonly projectRequest?: PreparedLlmCall['projectRequest']
   /** Visual token pricing bound to the prepared destination. */
   readonly imagePricing?: LlmImageRequestPricing
   /**

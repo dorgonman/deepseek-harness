@@ -14,7 +14,7 @@ import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import { afterAll, beforeAll, describe, expect, it, onTestFailed } from 'vitest'
 import {
   assertFixtureInventory, captureStableAria, compareOrRefreshGolden,
-  launchWebScaffold, readPersistedEvents, seedSession, watchConsole, webSnapshotMode, type WebScaffold,
+  launchWebScaffold, seedSession, watchConsole, webSnapshotMode, type WebScaffold,
 } from './scaffold.ts'
 import { newEnglishPage, saveFailureShot } from './support.ts'
 
@@ -46,7 +46,6 @@ function buildSeed(turns: number): string {
   }
   for (let turn = 1; turn <= turns; turn++) {
     at({ type: 'turn/start', data: { turn } })
-    const stepStartTime = time
     at({ type: 'step/start', data: { turn, step: 1 } })
     if (turn === 1) {
       at({
@@ -65,14 +64,10 @@ function buildSeed(turns: number): string {
       },
       surfaceOp: 'append',
     })
-    if (turn === 1) time = stepStartTime + 35_002
     at({
       type: 'assistant/message',
       data: {
-        stream: turn === 1
-          ? [{ type: 'text-chunks', time0: stepStartTime + 35_000, index: 0, dt: [], texts: [`r${turn}`] }]
-          : [],
-        ...(turn === 1 ? { usage: { inputTokens: 0, outputTokens: 351 } } : {}),
+        stream: [],
         turn,
         step: 1,
         message: {
@@ -99,13 +94,7 @@ describe('web e2e: whole-session stats survive history paging', () => {
   beforeAll(async () => {
     if (MODE === 'record') throw new Error('stats-paged-history is a keyless assembled snapshot')
     scaffold = await launchWebScaffold({})
-    const seededId = await seedSession(scaffold, buildSeed(TURNS), SEED_ID, undefined, { timing: 'recorded' })
-    const persisted = await readPersistedEvents(scaffold, seededId)
-    const start = persisted.find(event => event.type === 'step/start' && event.data.turn === 1)
-    const message = persisted.find(event => event.type === 'assistant/message' && event.data.turn === 1)
-    if (start?.type !== 'step/start' || message?.type !== 'assistant/message') throw new Error('buffered seed is missing its first model phase')
-    expect(message.time - start.time).toBe(35_002)
-    expect(message.data.stream[0]).toMatchObject({ time0: start.time + 35_000 })
+    await seedSession(scaffold, buildSeed(TURNS), SEED_ID)
     browser = await chromium.launch()
     page = await newEnglishPage(browser)
     tripwire = watchConsole(page)
@@ -133,8 +122,6 @@ describe('web e2e: whole-session stats survive history paging', () => {
     // the sessionStats projection, not the window fold.
     expect(await page.getByText('m1', { exact: true }).count()).toBe(0)
     await expect.poll(() => page.getByText(FULL_COUNTS, { exact: false }).count(), { timeout: 10_000 }).toBe(1)
-    await expect.poll(async () => (await page.locator('[data-composer-stat="activity"]').innerText())
-      .match(/\d+(?:\.\d+)? tok\/s/u)?.[0]).toBe('10 tok/s')
     const strip = page.getByText(FULL_COUNTS, { exact: false }).locator('..')
     const stripBeforePaging = await strip.textContent()
 
@@ -163,14 +150,6 @@ describe('web e2e: whole-session stats survive history paging', () => {
     const snapshot = (await captureStableAria(page, '[class*="centerCol"]', scaffold.workspaceCwd))
       .split(SEED_ID).join('{{seededId}}')
     await compareOrRefreshGolden(UI_EXPECTED, snapshot, MODE)
-  })
-
-  it('keeps the buffered response rate after reload', async () => {
-    onTestFailed(() => saveFailureShot(page, 'web-e2e-stats-paged-reload'))
-    await page.reload({ waitUntil: 'load' })
-    await expect.poll(() => page.getByText(`r${TURNS}`, { exact: true }).count(), { timeout: 15_000 }).toBe(1)
-    await expect.poll(async () => (await page.locator('[data-composer-stat="activity"]').innerText())
-      .match(/\d+(?:\.\d+)? tok\/s/u)?.[0]).toBe('10 tok/s')
   })
 
   it('issued zero model calls and stayed clean', async () => {
