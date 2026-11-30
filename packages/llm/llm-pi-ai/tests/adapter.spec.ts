@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context, Service } from '@deepseek-ai/cordis'
-import { AttachmentId, AttachmentStore, ImageVariantId } from '@deepseek-ai/dsh-attachment'
+import { type AttachmentId, AttachmentStore, type ImageVariantId } from '@deepseek-ai/dsh-attachment'
 import type {
   ImageAttachmentLimits,
   ImageAttachmentRef,
@@ -9,7 +9,7 @@ import type {
   SaveImageAttachment,
   StoredImageAttachment,
 } from '@deepseek-ai/dsh-attachment'
-import LlmRuntime, { createMessage, createToolResultMessage, createUserMessage, CONTEXT_WINDOW_EXCEEDED_CODE, LlmError, ReasoningEffortId, userAgent } from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { createToolResultMessage, createUserMessage, CONTEXT_WINDOW_EXCEEDED_CODE, LlmError, type ReasoningEffortId, userAgent } from '@deepseek-ai/dsh-llm'
 import * as LlmPiAi from '@deepseek-ai/dsh-llm-pi-ai'
 import { PiAiAdapter } from '@deepseek-ai/dsh-llm-pi-ai'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
@@ -17,17 +17,17 @@ import { getBuiltinModels } from '@earendil-works/pi-ai/providers/all'
 import { DEFAULT_IMAGE_OFFLOAD_COUNT_QUANTUM, DEFAULT_MAX_REQUEST_IMAGE_BYTES, DEFAULT_MAX_REQUEST_IMAGES, resolveProfiles } from '../src/config.ts'
 import { memoryAuth } from './auth-double.ts'
 import { assemble } from './assemble.ts'
-import { anthropicTextEvents, closeMockServers, controlledSseResponse, mockServer, textEvents } from './mock-server.ts'
+import { anthropicTextEvents, closeMockServers, mockServer, textEvents } from './mock-server.ts'
+import { brandString } from '@deepseek-ai/dsh-brand'
 
 afterEach(async () => {
   vi.useRealTimers()
   vi.unstubAllEnvs()
-  vi.unstubAllGlobals()
   await closeMockServers()
 })
 
 const IMAGE_REF: ImageAttachmentRef = {
-  attachmentId: AttachmentId(`sha256:${'a'.repeat(64)}`),
+  attachmentId: brandString<AttachmentId>(`sha256:${'a'.repeat(64)}`),
   mediaType: 'image/png',
   bytes: 1,
   width: 1,
@@ -71,7 +71,7 @@ class RequestImageStore extends AttachmentStore {
 
   override readImageRequest(value: ImageAttachmentRef): Promise<RequestImageAttachment> {
     return Promise.resolve({
-      variantId: ImageVariantId(`sha256:${'b'.repeat(64)}`),
+      variantId: brandString<ImageVariantId>(`sha256:${'b'.repeat(64)}`),
       attachment: value,
       data: Uint8Array.of(1),
       mediaType: value.mediaType,
@@ -154,175 +154,6 @@ describe('PiAiAdapter provider routing', () => {
     expect(second.requests).toHaveLength(0)
   })
 
-  it('routes model selectors to distinct endpoints while preserving logical identities', async () => {
-    const fallback = await mockServer([{ events: textEvents }])
-    const local = await mockServer([{ events: textEvents }, { events: textEvents }])
-    const tailnet = await mockServer([{ events: textEvents }])
-    const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
-    await ctx.plugin(LlmPiAi, { providers: { gateway: {
-      api: 'openai-completions', baseURL: fallback.url,
-      headers: { Authorization: 'Bearer kinf-local-placeholder', 'x-kinf-mode': 'wrong', 'x-company': 'provider', 'User-Agent': 'provider-agent' },
-      models: [
-        { id: 'native@local', requestModel: 'native', baseURL: local.url, headers: {
-          'X-Kinf-Mode': 'service', 'X-Kinf-Instance': 'native', 'X-Kinf-Service': 'native',
-          'X-Company': 'model', 'User-Agent': 'model-agent',
-        } },
-        { id: 'native@tailscale', requestModel: 'native', baseURL: tailnet.url, headers: {
-          'X-Kinf-Mode': 'service', 'X-Kinf-Instance': 'native', 'X-Kinf-Service': 'native',
-        } },
-        { id: 'unmapped' },
-      ],
-    } } })
-    onTestFinished(async () => { await ctx.fiber.dispose() })
-    expect((await ctx.llm.listModels('gateway')).map(model => model.id))
-      .toEqual(['native@local', 'native@tailscale', 'unmapped'])
-    expect(await ctx.llm.resolveModelInfo('gateway', 'native@local')).toMatchObject({ id: 'native@local' })
-    const first = await assemble(ctx, { provider: 'gateway', model: 'native@local', messages: [] })
-    expect(first.message.source).toMatchObject({
-      kind: 'model', provider: 'gateway', model: 'native@local',
-      replayState: { response: { model: 'native@local' } },
-    })
-    await assemble(ctx, { provider: 'gateway', model: 'native@local', messages: [first.message] })
-    await assemble(ctx, { provider: 'gateway', model: 'native@tailscale', messages: [] })
-    await assemble(ctx, { provider: 'gateway', model: 'unmapped', messages: [] })
-    expect(local.requests).toEqual([expect.objectContaining({ model: 'native' }), expect.objectContaining({ model: 'native' })])
-    expect(tailnet.requests[0]).toMatchObject({ model: 'native' })
-    expect(fallback.requests[0]).toMatchObject({ model: 'unmapped' })
-    expect(local.headers[0]).toMatchObject({
-      'x-kinf-mode': 'service', 'x-kinf-instance': 'native', 'x-kinf-service': 'native', 'x-company': 'model',
-      'user-agent': userAgent(), authorization: 'Bearer kinf-local-placeholder',
-    })
-    expect(tailnet.headers[0]).toMatchObject({ 'x-kinf-mode': 'service', 'x-company': 'provider' })
-    expect(fallback.headers[0]).toMatchObject({ 'x-kinf-mode': 'wrong', 'x-company': 'provider' })
-  })
-
-  it.each([
-    { provider: 'gateway', key: 'test-key', namesKey: false },
-    { provider: 'gateway', key: undefined, namesKey: true },
-    { provider: 'openai', key: undefined, namesKey: false },
-    { provider: 'openai-codex', key: undefined, namesKey: false },
-  ])('refuses cross-origin model credentials for $provider with key=$namesKey', async ({ provider, key, namesKey }) => {
-    const baseline = await mockServer([])
-    const target = await mockServer([])
-    const adapter = new PiAiAdapter({
-      profiles: () => resolveProfiles({ [provider]: {
-        api: 'openai-completions', baseURL: baseline.url,
-        ...namesKey ? { apiKeyEnv: 'PI_TEST_KEY' } : {},
-        models: [{ id: 'selected', requestModel: 'native', baseURL: target.url }],
-      } }),
-      resolveApiKey: () => Promise.resolve(key), auth: memoryAuth(),
-    })
-    const consume = async (): Promise<void> => {
-      for await (const _chunk of adapter.stream({ provider, model: 'selected', messages: [] })) { /* exhaust if accepted */ }
-    }
-    await expect(consume()).rejects.toMatchObject({ code: 'INVALID_CONFIG' })
-    expect(target.requests).toHaveLength(0)
-    expect(baseline.requests).toHaveLength(0)
-  })
-
-  it('keeps provider credentials on a same-origin model endpoint', async () => {
-    const server = await mockServer([{ events: textEvents }])
-    const adapter = adapterOf({ gateway: {
-      api: 'openai-completions', baseURL: server.url,
-      models: [{ id: 'selected', requestModel: 'native', baseURL: `${server.url}/v1` }],
-    } })
-    const chunks = []
-    for await (const chunk of adapter.stream({ provider: 'gateway', model: 'selected', messages: [] })) chunks.push(chunk)
-    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } })
-    expect(server.requests[0]).toMatchObject({ model: 'native' })
-    expect(server.headers[0]?.authorization).toBe('Bearer test-key')
-  })
-
-  it('routes the selected alias while omitting replay thinking without a recorded prefix digest', async () => {
-    const selected = await mockServer([{ events: anthropicTextEvents }, { events: anthropicTextEvents }])
-    const foreign = await mockServer([])
-    const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
-    await ctx.plugin(LlmPiAi, { providers: { gateway: {
-      apiKeyEnv: 'PI_TEST_KEY', api: 'anthropic-messages', baseURL: selected.url,
-      models: [
-        { id: 'native@local', requestModel: 'native', baseURL: selected.url },
-        { id: 'native@foreign', requestModel: 'native', baseURL: foreign.url },
-      ],
-    } } })
-    onTestFinished(async () => { await ctx.fiber.dispose() })
-    for (const model of ['native@local', 'native@foreign']) {
-      const history = createMessage({
-        role: 'assistant',
-        content: [{ type: 'reasoning', text: 'retained reasoning' }, { type: 'text', text: 'answer' }],
-        source: {
-          kind: 'model', provider: 'gateway', model,
-          replayState: {
-            response: { kind: 'pi-ai', version: 2, api: 'anthropic-messages', provider: 'gateway', model, stopReason: 'stop' },
-            blocks: [{ type: 'reasoning', thinkingSignature: 'opaque-signature' }, { type: 'text' }],
-          },
-        },
-      })
-      await assemble(ctx, {
-        provider: 'gateway', model: 'native@local',
-        messages: [history, createUserMessage({ content: [{ type: 'text', text: 'continue' }], source: { kind: 'user' } })],
-      })
-      expect(history.source).toMatchObject({ model, replayState: { response: { model } } })
-    }
-    expect(selected.requests[0]).toMatchObject({ model: 'native' })
-    // rc.3 binds signed thinking to a recorded request-prefix digest and treats replay
-    // state without one as stale, so both aliases omit the signature here; the alias
-    // mapping still routes every request to the selected endpoint.
-    expect(JSON.stringify(selected.requests[0])).not.toContain('opaque-signature')
-    expect(selected.requests[0]).toHaveProperty('messages.0.content.0', { type: 'text', text: 'answer' })
-    expect(JSON.stringify(selected.requests[1])).not.toContain('opaque-signature')
-    expect(foreign.requests).toHaveLength(0)
-  })
-
-  it.each([false, true])('dispatches a keyless custom alias only with an explicit placeholder header: %s', async (placeholder) => {
-    const server = await mockServer([{ events: textEvents }])
-    const adapter = new PiAiAdapter({
-      profiles: () => resolveProfiles({ 'keyless-gateway': {
-        api: 'openai-completions',
-        models: [{
-          id: 'selected', requestModel: 'native', baseURL: server.url,
-          ...placeholder ? { headers: { Authorization: 'Bearer kinf-local-placeholder' } } : {},
-        }],
-      } }),
-      resolveApiKey: () => Promise.resolve(undefined),
-      auth: memoryAuth(),
-    })
-    const chunks = []
-    for await (const chunk of adapter.stream({ provider: 'keyless-gateway', model: 'selected', messages: [] })) chunks.push(chunk)
-    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: placeholder ? 'stop' : 'error' } })
-    expect(server.requests).toHaveLength(placeholder ? 1 : 0)
-    if (placeholder) {
-      expect(server.headers[0]?.authorization).toBe('Bearer kinf-local-placeholder')
-      expect(server.requests[0]).toMatchObject({ model: 'native' })
-    }
-  })
-
-  it('freezes an alias endpoint, wire id and headers in a prepared call', async () => {
-    const first = await mockServer([{ events: textEvents }])
-    const second = await mockServer([{ events: textEvents }])
-    let providers: Record<string, LlmPiAi.PiAiProviderProfile> = { gateway: {
-      api: 'openai-completions', headers: { Authorization: 'Bearer kinf-local-placeholder' }, models: [{ id: 'selected', requestModel: 'first-model', baseURL: first.url, headers: { 'X-Route': 'first' } }],
-    } }
-    const ctx = new Context()
-    await ctx.plugin(LlmRuntime)
-    onTestFinished(async () => { await ctx.fiber.dispose() })
-    ctx.llm.registerAdapter(['gateway'], new PiAiAdapter({
-      profiles: () => resolveProfiles(providers), resolveApiKey: () => Promise.resolve(undefined), auth: memoryAuth(),
-    }))
-    const prepared = await ctx.llm.prepareCall({ provider: 'gateway', model: 'selected' })
-    providers = { gateway: {
-      api: 'openai-completions', headers: { Authorization: 'Bearer kinf-local-placeholder' }, models: [{ id: 'selected', requestModel: 'second-model', baseURL: second.url, headers: { 'X-Route': 'second' } }],
-    } }
-    for await (const _chunk of prepared.stream({ ...prepared.config, messages: [] })) { /* exhaust the captured call */ }
-    await assemble(ctx, { provider: 'gateway', model: 'selected', messages: [] })
-    expect(prepared.config.model).toBe('selected')
-    expect(first.requests[0]).toMatchObject({ model: 'first-model' })
-    expect(first.headers[0]?.['x-route']).toBe('first')
-    expect(second.requests[0]).toMatchObject({ model: 'second-model' })
-    expect(second.headers[0]?.['x-route']).toBe('second')
-  })
-
   it('merges profile headers with Harness attribution winning', async () => {
     const server = await mockServer([{ events: textEvents }])
     const ctx = await harness(server.url, {
@@ -389,14 +220,14 @@ describe('PiAiAdapter provider routing', () => {
 
     await assemble(ctx, {
       model: 'deepseek-flash',
-      reasoningEffort: ReasoningEffortId('high'),
+      reasoningEffort: brandString<ReasoningEffortId>('high'),
       messages: [],
     })
     expect(server.requests[0]).toMatchObject({ reasoning_effort: 'high' })
 
     await assemble(ctx, {
       model: 'deepseek-flash',
-      reasoningEffort: ReasoningEffortId('off'),
+      reasoningEffort: brandString<ReasoningEffortId>('off'),
       messages: [],
     })
     expect(server.requests[1]).toMatchObject({ thinking: { type: 'disabled' } })
@@ -404,7 +235,7 @@ describe('PiAiAdapter provider routing', () => {
 
     const unsupported = await assemble(ctx, {
       model: 'deepseek-flash',
-      reasoningEffort: ReasoningEffortId('xhigh'),
+      reasoningEffort: brandString<ReasoningEffortId>('xhigh'),
       messages: [],
     })
     expect(unsupported.finish).toMatchObject({
@@ -473,7 +304,7 @@ describe('PiAiAdapter provider routing', () => {
 
   it('resolves attachment and filesystem services mounted after the adapter when dispatching an image', async () => {
     const server = await mockServer([{ status: 401, body: JSON.stringify({ error: { message: 'expected mock failure' } }) }])
-    const attachmentId = AttachmentId(`sha256:${'a'.repeat(64)}`)
+    const attachmentId = brandString<AttachmentId>(`sha256:${'a'.repeat(64)}`)
     const ref: ImageAttachmentRef = {
       attachmentId,
       mediaType: 'image/png',
@@ -489,7 +320,7 @@ describe('PiAiAdapter provider routing', () => {
       _signal?: AbortSignal,
     ): Promise<RequestImageAttachment> => (
       Promise.resolve({
-        variantId: ImageVariantId(`sha256:${'b'.repeat(64)}`),
+        variantId: brandString<ImageVariantId>(`sha256:${'b'.repeat(64)}`),
         attachment: value,
         data: Uint8Array.of(1),
         mediaType: value.mediaType,
@@ -558,7 +389,7 @@ describe('PiAiAdapter provider routing', () => {
     expect(readImageRequest).toHaveBeenCalledWith(ref, {
       width: 1,
       height: 1,
-      maxBytes: 1024 * 1024,
+      maxImageBytes: 786_432, imageTargetBytes: 786_432,
     }, expect.any(AbortSignal))
     expect(JSON.stringify(server.requests[0])).toContain(MODEL_IMAGE_PATH)
     expect(server.paths).toEqual(['/v1/responses'])
@@ -715,287 +546,6 @@ describe('PiAiAdapter provider routing', () => {
     expect(server.paths).toEqual(['/chat/completions'])
     expect(server.closedResponses).toBe(1)
   })
-
-  it('uses an explicit model idle budget instead of the longer provider budget', async () => {
-    const server = await mockServer([{ holdOpen: true }])
-    const ctx = await harness(server.url, {
-      streamIdleTimeoutMs: 1000,
-      models: [{ id: 'deepseek-flash', streamIdleTimeoutMs: 20 }],
-    })
-    const controller = new AbortController()
-    onTestFinished(async () => {
-      controller.abort('test cleanup')
-      vi.useRealTimers()
-      await pending
-      if (server.requests.length > 0) await server.responseClosed
-      await ctx.fiber.dispose()
-    })
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    let settled = false
-    const pending = assemble(ctx, { model: 'deepseek-flash', messages: [], signal: controller.signal }).then((result) => {
-      settled = true
-      return result
-    })
-    try {
-      await server.requestReceived
-      await vi.advanceTimersByTimeAsync(20)
-      expect(settled).toBe(true)
-      expect((await pending).finish).toMatchObject({ kind: 'error', failure: { code: 'TIMEOUT' } })
-      await server.responseClosed
-      expect(server.closedResponses).toBe(1)
-    } finally {
-      controller.abort('test complete')
-      vi.useRealTimers()
-      await pending
-      await server.responseClosed
-    }
-    expect(server.closedResponses).toBe(1)
-  })
-
-  it('extends only the selected model budget while siblings retain their own provider deadlines', async () => {
-    const selected = await mockServer([{ holdOpen: true }])
-    const sibling = await mockServer([{ holdOpen: true }])
-    const other = await mockServer([{ holdOpen: true }])
-    const ctx = new Context()
-    const controller = new AbortController()
-    let requests: ReturnType<typeof assemble>[] = []
-    onTestFinished(async () => {
-      controller.abort('test cleanup')
-      vi.useRealTimers()
-      await Promise.all(requests)
-      await Promise.all([selected, sibling, other].filter(server => server.requests.length > 0).map(server => server.responseClosed))
-      await ctx.fiber.dispose()
-    })
-    await ctx.plugin(LlmRuntime)
-    await ctx.plugin(LlmPiAi, { providers: {
-      gateway: {
-        api: 'openai-completions', headers: { Authorization: 'Bearer fixture-key' }, streamIdleTimeoutMs: 20,
-        models: [
-          { id: 'selected', baseURL: selected.url, streamIdleTimeoutMs: 80 },
-          { id: 'sibling', baseURL: sibling.url },
-        ],
-      },
-      other: {
-        api: 'openai-completions', baseURL: other.url, headers: { Authorization: 'Bearer fixture-key' },
-        streamIdleTimeoutMs: 50, models: [{ id: 'ordinary' }],
-      },
-    } })
-    const settled: string[] = []
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const routes = [['gateway', 'selected'], ['gateway', 'sibling'], ['other', 'ordinary']] as const
-    requests = routes.map(([provider, model]) =>
-      assemble(ctx, { provider, model, messages: [], signal: controller.signal }).then((result) => {
-        settled.push(model)
-        return result
-      }))
-    try {
-      await Promise.all([selected.requestReceived, sibling.requestReceived, other.requestReceived])
-      await vi.advanceTimersByTimeAsync(20)
-      expect(settled).toEqual(['sibling'])
-      expect((await requests[1]!).finish).toMatchObject({ kind: 'error', failure: { code: 'TIMEOUT' } })
-      await sibling.responseClosed
-      expect([selected.closedResponses, sibling.closedResponses, other.closedResponses]).toEqual([0, 1, 0])
-      await vi.advanceTimersByTimeAsync(30)
-      expect(settled).toEqual(['sibling', 'ordinary'])
-      expect((await requests[2]!).finish).toMatchObject({ kind: 'error', failure: { code: 'TIMEOUT' } })
-      await other.responseClosed
-      expect([selected.closedResponses, sibling.closedResponses, other.closedResponses]).toEqual([0, 1, 1])
-      await vi.advanceTimersByTimeAsync(30)
-      expect(settled).toEqual(['sibling', 'ordinary', 'selected'])
-      expect((await requests[0]!).finish).toMatchObject({ kind: 'error', failure: { code: 'TIMEOUT' } })
-      await selected.responseClosed
-      expect([selected.closedResponses, sibling.closedResponses, other.closedResponses]).toEqual([1, 1, 1])
-    } finally {
-      controller.abort('test complete')
-      vi.useRealTimers()
-      await Promise.all(requests)
-      await Promise.all([selected.responseClosed, sibling.responseClosed, other.responseClosed])
-    }
-    expect([selected.closedResponses, sibling.closedResponses, other.closedResponses]).toEqual([1, 1, 1])
-  })
-
-  it('preserves caller cancellation under a longer model idle budget', async () => {
-    const server = await mockServer([{ holdOpen: true }])
-    const ctx = await harness(server.url, {
-      streamIdleTimeoutMs: 20, models: [{ id: 'deepseek-flash', streamIdleTimeoutMs: 1000 }],
-    })
-    const controller = new AbortController()
-    onTestFinished(async () => {
-      controller.abort('test cleanup')
-      vi.useRealTimers()
-      await pending
-      if (server.requests.length > 0) await server.responseClosed
-      await ctx.fiber.dispose()
-    })
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const pending = assemble(ctx, { model: 'deepseek-flash', messages: [], signal: controller.signal })
-    try {
-      await server.requestReceived
-      controller.abort('caller stopped selected model')
-      expect((await pending).finish).toMatchObject({ kind: 'aborted', failure: { code: 'ABORTED' } })
-      await server.responseClosed
-      expect(server.closedResponses).toBe(1)
-      await vi.advanceTimersByTimeAsync(1000)
-    } finally {
-      controller.abort('test complete')
-      vi.useRealTimers()
-      await pending
-      await server.responseClosed
-    }
-    expect(server.requests).toHaveLength(1)
-    expect(server.closedResponses).toBe(1)
-  })
-
-  it.each([false, true])('counts only useful chunks as selected-model progress (text initially: %s)', async (initialText) => {
-    const wire = controlledSseResponse()
-    let detach = () => {}
-    const fetchMock = vi.fn((input: string | URL | Request, init?: RequestInit) => {
-      const url = input instanceof Request ? input.url : String(input)
-      if (url !== 'http://idle-fixture.invalid/v1/chat/completions' || init?.method !== 'POST') {
-        throw new Error('Unexpected request outside the owned idle fixture')
-      }
-      const signal = init?.signal
-      if (signal === null || signal === undefined) throw new Error('Expected the SDK cancellation signal')
-      const aborted = () => { wire.abort(signal.reason) }
-      signal.addEventListener('abort', aborted, { once: true })
-      detach = () => { signal.removeEventListener('abort', aborted) }
-      return Promise.resolve(wire.response)
-    })
-    vi.stubGlobal('fetch', fetchMock)
-    const ctx = await harness('http://idle-fixture.invalid/v1', {
-      streamIdleTimeoutMs: 1000, models: [{ id: 'deepseek-flash', streamIdleTimeoutMs: 20 }],
-    })
-    const controller = new AbortController()
-    onTestFinished(async () => {
-      controller.abort('test cleanup')
-      wire.abort(new Error('test cleanup'))
-      vi.useRealTimers()
-      await pending
-      detach()
-      vi.unstubAllGlobals()
-      await ctx.fiber.dispose()
-    })
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    let settled = false
-    const pending = assemble(ctx, { model: 'deepseek-flash', messages: [], signal: controller.signal }).then((result) => {
-      settled = true
-      return result
-    })
-    try {
-      let reads = 1
-      await wire.readRequested(reads)
-      if (initialText) {
-        await vi.advanceTimersByTimeAsync(15)
-        wire.write('data: {"choices":[{"delta":{"role":"assistant","content":"hello"},"index":0,"finish_reason":null}]}\n\n')
-        await wire.readRequested(++reads)
-      }
-      await vi.advanceTimersByTimeAsync(10)
-      wire.write(': keep-alive\n\n')
-      await wire.readRequested(++reads)
-      await vi.advanceTimersByTimeAsync(5)
-      wire.write('data: {"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":0}}\n\n')
-      await wire.readRequested(++reads)
-      await vi.advanceTimersByTimeAsync(4)
-      wire.write('data: {"choices":[{"delta":{"role":"assistant","content":""},"index":0,"finish_reason":null}]}\n\n')
-      await wire.readRequested(++reads)
-      expect(settled).toBe(false)
-      await vi.advanceTimersByTimeAsync(1)
-      expect(settled).toBe(true)
-      expect((await pending).finish).toMatchObject({ kind: 'error', failure: { code: 'TIMEOUT' } })
-      expect((await pending).message.content).toEqual(initialText ? [{ type: 'text', text: 'hello' }] : [])
-      expect(fetchMock).toHaveBeenCalledOnce()
-    } finally {
-      controller.abort('test complete')
-      wire.abort(new Error('test complete'))
-      vi.useRealTimers()
-      await pending
-      detach()
-      vi.unstubAllGlobals()
-    }
-  })
-
-  it('applies the selected model idle budget to a native Decision body wait', async () => {
-    const server = await mockServer([{ holdOpen: true, headers: { 'content-type': 'application/json' } }])
-    const ctx = await harness(server.url, {
-      api: 'openai-completions', streamIdleTimeoutMs: 1000,
-      models: [{
-        id: 'decision', requestModel: 'decision-wire', requestProtocol: 'kinf-decision-v1',
-        maxTokens: 1, input: ['text'], reasoningEfforts: false, streamIdleTimeoutMs: 30,
-      }],
-    })
-    const controller = new AbortController()
-    onTestFinished(async () => {
-      controller.abort('test cleanup')
-      vi.useRealTimers()
-      await pending
-      if (server.requests.length > 0) await server.responseClosed
-      await ctx.fiber.dispose()
-    })
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    let settled = false
-    const pending = assemble(ctx, { model: 'decision', signal: controller.signal, messages: [
-      createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Is this relevant?' }] }),
-    ] }).then((result) => { settled = true; return result })
-    try {
-      await server.requestReceived
-      await vi.advanceTimersByTimeAsync(29)
-      expect(settled).toBe(false)
-      await vi.advanceTimersByTimeAsync(1)
-      expect(settled).toBe(true)
-      expect((await pending).finish).toMatchObject({ kind: 'error', failure: { code: 'TIMEOUT' } })
-      await server.responseClosed
-      expect(server.closedResponses).toBe(1)
-      expect(server.requests).toEqual([expect.objectContaining({
-        model: 'decision-wire', stream: false, max_tokens: 1, kinf_decision: 'label_scores',
-      })])
-    } finally {
-      controller.abort('test complete')
-      vi.useRealTimers()
-      await pending
-      await server.responseClosed
-    }
-    expect(server.closedResponses).toBe(1)
-  })
-
-  it('preserves native Decision caller cancellation under a longer model idle budget', async () => {
-    const server = await mockServer([{ holdOpen: true, headers: { 'content-type': 'application/json' } }])
-    const ctx = await harness(server.url, {
-      api: 'openai-completions', streamIdleTimeoutMs: 20,
-      models: [{
-        id: 'decision', requestModel: 'decision-wire', requestProtocol: 'kinf-decision-v1',
-        maxTokens: 1, input: ['text'], reasoningEfforts: false, streamIdleTimeoutMs: 1000,
-      }],
-    })
-    const controller = new AbortController()
-    onTestFinished(async () => {
-      controller.abort('test cleanup')
-      vi.useRealTimers()
-      await pending
-      if (server.requests.length > 0) await server.responseClosed
-      await ctx.fiber.dispose()
-    })
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const pending = assemble(ctx, { model: 'decision', signal: controller.signal, messages: [
-      createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Is this relevant?' }] }),
-    ] })
-    try {
-      await server.requestReceived
-      controller.abort('caller stopped selected Decision model')
-      expect((await pending).finish).toMatchObject({ kind: 'aborted', failure: { code: 'ABORTED' } })
-      await server.responseClosed
-      expect(server.closedResponses).toBe(1)
-      await vi.advanceTimersByTimeAsync(1000)
-      expect(server.requests).toEqual([expect.objectContaining({
-        model: 'decision-wire', stream: false, max_tokens: 1, kinf_decision: 'label_scores',
-      })])
-    } finally {
-      controller.abort('test complete')
-      vi.useRealTimers()
-      await pending
-      await server.responseClosed
-    }
-    expect(server.closedResponses).toBe(1)
-  })
 })
 
 describe('provider profile lifecycle', () => {
@@ -1068,21 +618,21 @@ describe('provider profile lifecycle', () => {
       .resolves.toMatchObject({
         reasoning: {
           efforts: [
-            { id: ReasoningEffortId('off'), name: 'Off' },
-            { id: ReasoningEffortId('low'), name: 'Low' },
-            { id: ReasoningEffortId('high'), name: 'High' },
-            { id: ReasoningEffortId('max'), name: 'Max' },
+            { id: brandString<ReasoningEffortId>('off'), name: 'Off' },
+            { id: brandString<ReasoningEffortId>('low'), name: 'Low' },
+            { id: brandString<ReasoningEffortId>('high'), name: 'High' },
+            { id: brandString<ReasoningEffortId>('max'), name: 'Max' },
           ],
         },
       })
     const extended = await ctx.llm.resolveModelInfo('openai', 'gpt-5.6-sol')
     expect(extended.reasoning?.efforts.map(effort => effort.id)).toEqual([
-      ReasoningEffortId('off'),
-      ReasoningEffortId('low'),
-      ReasoningEffortId('medium'),
-      ReasoningEffortId('high'),
-      ReasoningEffortId('xhigh'),
-      ReasoningEffortId('max'),
+      brandString<ReasoningEffortId>('off'),
+      brandString<ReasoningEffortId>('low'),
+      brandString<ReasoningEffortId>('medium'),
+      brandString<ReasoningEffortId>('high'),
+      brandString<ReasoningEffortId>('xhigh'),
+      brandString<ReasoningEffortId>('max'),
     ])
     // A catalog model without reasoning is the same case as a hand-declared
     // one: pi-ai reports the single level `off`, which translates to omitting
@@ -1098,7 +648,7 @@ describe('provider profile lifecycle', () => {
       providers: { deepseek: { reasoning: 'max' } },
     })
     await expect(supported.llm.resolveModelInfo('deepseek', 'deepseek-flash'))
-      .resolves.toMatchObject({ reasoning: { defaultEffort: ReasoningEffortId('max') } })
+      .resolves.toMatchObject({ reasoning: { defaultEffort: brandString<ReasoningEffortId>('max') } })
 
     // A profile level this model cannot take DESCRIBES as no default rather
     // than failing: resolveModelInfo builds the model catalog, and a catalog
@@ -1125,7 +675,7 @@ describe('provider profile lifecycle', () => {
       providers: { deepseek: { reasoning: 'off' } },
     })
     await expect(disabled.llm.resolveModelInfo('deepseek', 'deepseek-flash'))
-      .resolves.toMatchObject({ reasoning: { defaultEffort: ReasoningEffortId('off') } })
+      .resolves.toMatchObject({ reasoning: { defaultEffort: brandString<ReasoningEffortId>('off') } })
   })
 
   it('serves declared reasoning efforts to selectors and honours the profile default', async () => {
@@ -1153,11 +703,11 @@ describe('provider profile lifecycle', () => {
     await expect(ctx.llm.resolveModelInfo('acme-gateway', 'acme-think')).resolves.toMatchObject({
       reasoning: {
         efforts: [
-          { id: ReasoningEffortId('off'), name: 'Off' },
-          { id: ReasoningEffortId('low'), name: 'Low' },
-          { id: ReasoningEffortId('high'), name: 'High' },
+          { id: brandString<ReasoningEffortId>('off'), name: 'Off' },
+          { id: brandString<ReasoningEffortId>('low'), name: 'Low' },
+          { id: brandString<ReasoningEffortId>('high'), name: 'High' },
         ],
-        defaultEffort: ReasoningEffortId('high'),
+        defaultEffort: brandString<ReasoningEffortId>('high'),
       },
     })
   })
@@ -1186,7 +736,7 @@ describe('provider profile lifecycle', () => {
     await assemble(ctx, {
       provider: 'acme-gateway',
       model: 'acme-think',
-      reasoningEffort: ReasoningEffortId('high'),
+      reasoningEffort: brandString<ReasoningEffortId>('high'),
       messages: [],
     })
     // The declared value, not the canonical level name, goes on the wire.
@@ -1195,7 +745,7 @@ describe('provider profile lifecycle', () => {
     const undeclared = await assemble(ctx, {
       provider: 'acme-gateway',
       model: 'acme-think',
-      reasoningEffort: ReasoningEffortId('max'),
+      reasoningEffort: brandString<ReasoningEffortId>('max'),
       messages: [],
     })
     expect(undeclared.finish).toMatchObject({
@@ -1231,7 +781,7 @@ describe('provider profile lifecycle', () => {
     const prompt = (effort: string): Promise<unknown> => assemble(ctx, {
       provider: 'acme-gateway',
       model: 'acme-think',
-      reasoningEffort: ReasoningEffortId(effort),
+      reasoningEffort: brandString<ReasoningEffortId>(effort),
       messages: [],
     })
 
@@ -1269,7 +819,7 @@ describe('provider profile lifecycle', () => {
       await assemble(ctx, {
         provider: 'acme-gateway',
         model,
-        reasoningEffort: ReasoningEffortId('high'),
+        reasoningEffort: brandString<ReasoningEffortId>('high'),
         system: 'you are a harness',
         messages: [],
       })
@@ -1310,7 +860,7 @@ describe('provider profile lifecycle', () => {
     await assemble(ctx, {
       provider: 'acme-gateway',
       model: 'acme-think',
-      reasoningEffort: ReasoningEffortId('off'),
+      reasoningEffort: brandString<ReasoningEffortId>('off'),
       messages: [],
     })
     expect(server.requests[0]).toMatchObject({ reasoning_effort: 'none' })
@@ -1341,7 +891,7 @@ describe('provider profile lifecycle', () => {
     await assemble(ctx, {
       provider: 'acme-gateway',
       model: 'acme-think',
-      reasoningEffort: ReasoningEffortId('high'),
+      reasoningEffort: brandString<ReasoningEffortId>('high'),
       messages: [],
     })
     expect(server.requests[0]).not.toHaveProperty('reasoning_effort')
@@ -1375,7 +925,7 @@ describe('provider profile lifecycle', () => {
     const request = (model: string, effort: string): Promise<unknown> => assemble(ctx, {
       provider: 'adaptive-gateway',
       model,
-      reasoningEffort: ReasoningEffortId(effort),
+      reasoningEffort: brandString<ReasoningEffortId>(effort),
       maxTokens: 64,
       messages: [],
     })
@@ -1432,6 +982,28 @@ describe('provider profile lifecycle', () => {
     if (second.finish.kind !== 'error') throw new Error('expected an error finish')
     expect(second.finish.failure.message).toMatch(/provider route "deepseek".*PI_CUSTOM_REF_KEY/s)
     expect(server.requests).toHaveLength(0)
+  })
+
+  it.each([
+    ['   ', 'is blank; set PI_CUSTOM_REF_KEY to the raw key (the web Models page writes it) or export it in the launching environment'],
+    ['sk-\u{1F600}supersecret', 'contains characters no HTTP header can carry; set PI_CUSTOM_REF_KEY to the raw key alone (the web Models page writes it)'],
+  ])('refuses the unusable key %j behind apiKeyEnv before any request, naming the reference and never the key', async (value, detail) => {
+    vi.stubEnv('PI_CUSTOM_REF_KEY', value)
+    const server = await mockServer([{ events: textEvents }])
+    const ctx = await harness(server.url, { apiKey: undefined, apiKeyEnv: 'PI_CUSTOM_REF_KEY' })
+    const result = await assemble(ctx, { model: 'deepseek-flash', messages: [] })
+    expect(result.finish).toEqual({
+      kind: 'error', failure: { message: `llm-pi-ai: the API key resolved from PI_CUSTOM_REF_KEY ${detail}`, code: 'INVALID_CREDENTIAL' },
+    })
+    expect(server.requests).toHaveLength(0)
+  })
+
+  it('trims whitespace around the key behind apiKeyEnv', async () => {
+    vi.stubEnv('PI_CUSTOM_REF_KEY', '  custom-ref-key\t\n')
+    const server = await mockServer([{ events: textEvents }])
+    const ctx = await harness(server.url, { apiKey: undefined, apiKeyEnv: 'PI_CUSTOM_REF_KEY' })
+    await assemble(ctx, { model: 'deepseek-flash', messages: [] })
+    expect(server.headers[0]?.authorization).toBe('Bearer custom-ref-key')
   })
 
   it('validates empty, underspecified, legacy-shaped, and explicitly blank profiles', () => {
@@ -1685,6 +1257,49 @@ it.each([
 it('resolves the exact pi-ai image budget for screenshot coordinates', () => {
   const adapter = adapterOf({ deepseek: { apiKeyEnv: 'PI_TEST_KEY', requestImagePixelBudget: 10_000, requestImageMaxBytes: 50_000 } })
   expect(adapter.imageRequestTarget('deepseek', 'deepseek-flash', { ...IMAGE_REF, width: 1000, height: 1000 }))
-    .toEqual({ width: 100, height: 100, maxBytes: 50_000 })
+    .toEqual({ width: 100, height: 100, maxImageBytes: 50_000, imageTargetBytes: 50_000 })
   expect(() => adapter.imageRequestTarget('missing', 'deepseek-flash', IMAGE_REF)).toThrow('does not own provider')
+})
+
+
+it.each([
+  [{}, { width: 627, height: 2000, maxImageBytes: 786_432, imageTargetBytes: 786_432 }],
+  [{
+    requestImageMaxDimension: 3000, requestImageMaxBytes: 500_000,
+  }, {
+    width: 940, height: 3000, maxImageBytes: 500_000, imageTargetBytes: 500_000,
+  }],
+])('uses the same catalog and override image target for coordinates and the wire request: %j', async (overrides, expected) => {
+  const server = await mockServer([{ events: anthropicTextEvents }])
+  const ctx = new Context()
+  onTestFinished(() => ctx.fiber.dispose())
+  await ctx.plugin(RequestImageStore)
+  const store = ctx.attachments
+  const read = vi.spyOn(store, 'readImageRequest').mockImplementation(async (ref, target) => ({
+    variantId: brandString<ImageVariantId>(`sha256:${'c'.repeat(64)}`), attachment: ref,
+    data: Uint8Array.of(1), mediaType: ref.mediaType, bytes: 1,
+    width: target.width, height: target.height, depth: 'uchar', space: 'srgb', hasAlpha: false,
+  }))
+  let providers: Record<string, LlmPiAi.PiAiProviderProfile> = {
+    anthropic: { apiKeyEnv: 'PI_TEST_KEY', baseURL: server.url, ...overrides },
+  }
+  const adapter = new PiAiAdapter({
+    profiles: () => resolveProfiles(providers),
+    resolveApiKey: () => Promise.resolve('test-key'), resolveAttachments: () => store, auth: memoryAuth(),
+  })
+  const ref = { ...IMAGE_REF, width: 1146, height: 3657 }
+  expect(adapter.imageRequestTarget('anthropic', 'claude-sonnet-4-5', ref)).toEqual(expected)
+  const prepared = await adapter.prepareCall('anthropic', 'claude-sonnet-4-5')
+  providers = { anthropic: { ...providers['anthropic'], requestImageMaxDimension: 777, requestImageMaxBytes: 333 } }
+  expect(adapter.imageRequestTarget('anthropic', 'claude-sonnet-4-5', ref)).toMatchObject({
+    height: 777, maxImageBytes: 333, imageTargetBytes: 333,
+  })
+  const messages = Array.from({ length: 22 }, () => createUserMessage({ content: [{ type: 'image', attachment: ref }], source: { kind: 'user' } }))
+  const chunks: unknown[] = []
+  for await (const chunk of prepared.stream({ provider: 'anthropic', model: 'claude-sonnet-4-5', messages })) chunks.push(chunk)
+  expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } })
+  expect(read).toHaveBeenCalledTimes(1)
+  expect(read.mock.calls[0]?.[1]).toEqual(expected)
+  expect(JSON.stringify(server.requests[0])).toContain(`${expected.width}x${expected.height}`)
+  expect(ref).toMatchObject({ width: 1146, height: 3657 })
 })

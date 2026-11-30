@@ -26,15 +26,14 @@ import { existsSync, readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join, posix, resolve, win32 } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { Page } from 'playwright'
 import { expect } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { DSH_LAUNCH_ENVIRONMENT_KEY, type LaunchEnvironmentSnapshot } from '@deepseek-ai/dsh-launch-environment'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
-import { entryListSchema, type PatchOptions } from '@deepseek-ai/cordis-plugin-include'
-import yaml from 'js-yaml'
+import { stringifyEntryYaml, type PatchOptions } from '@deepseek-ai/cordis-plugin-include'
 import {
   captureExpectedWorkspaceSnapshot,
   captureWorkspaceSnapshot,
@@ -59,7 +58,6 @@ import {
   type NormalizeContext,
 } from '@deepseek-ai/dsh-session-snapshot'
 import type { Profile, ProfileContext } from '@deepseek-ai/dsh-app-boot'
-import type { PresetDefinition } from '@deepseek-ai/dsh-agent-preset-registry'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { LlmAdapter } from '@deepseek-ai/dsh-llm'
 import type {
@@ -75,19 +73,20 @@ import type { SessionFormatEvent } from '@deepseek-ai/dsh-session-format'
 import { sessionFormatCatalog } from '@deepseek-ai/dsh-session-format-catalog'
 import {
   SESSION_FORMAT_VERSION,
-  SessionId,
+  type SessionId,
   type Session,
   type SessionEvent,
   type SessionHeader,
 } from '@deepseek-ai/dsh-session'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
-// Empty type imports carry the webServer, agent, and prompt Context merges.
-import type {} from '@deepseek-ai/dsh-host-webserver'
+import type { WebEntryUrl } from '@deepseek-ai/dsh-host-webserver'
+// Empty type imports carry the webApp/agents Context merges.
+import type {} from '@deepseek-ai/dsh-web-app'
 import type {} from '@deepseek-ai/dsh-agent'
-import type {} from '@deepseek-ai/dsh-system-prompt'
 import { provideCmdline } from '@deepseek-ai/dsh-cmdline'
 import { startPrefixProxy, type PrefixProxy } from './prefix-proxy.ts'
-import { REPO_ROOT, requireBuilt, requireDist } from './support.ts'
+import { expandProgramCalls, REPO_ROOT, requireBuilt, requireDist } from './support.ts'
+import { brandString } from '@deepseek-ai/dsh-brand'
 
 type AppBoot = typeof import('@deepseek-ai/dsh-app-boot')
 let builtAppBoot: AppBoot | undefined
@@ -305,21 +304,18 @@ export interface WebScaffold {
   close(): Promise<void>
 }
 
-/** Quoted path length shared by fixtures that compare admission token estimates. */
-export const ADMISSION_WORKSPACE_PATH_LENGTH = 192
-
 /** Options for {@link launchWebScaffold}. */
 export interface LaunchOptions {
   /** Override the developer-tools preference; omitted uses the shipped default. */
   developerTools?: boolean
   /** Enable the real Open In rows with deterministic launch-environment facts. */
   openInAppEnvironment?: LaunchEnvironmentSnapshot
+  /** Keep the shipped personalized recommendation rows, whose two card skills enter the model-visible skill catalog. */
+  actionCards?: true
   /** Compare the replayed root Session; `read-only` also forbids refresh writes to a borrowed fixture. */
   compareReplaySession?: boolean | 'read-only'
-  /** Fixed JSON-quoted workspace path length for token estimates; omitted values use the ordinary prefix. */
+  /** Fixed JSON-quoted workspace path length for compaction estimates; omitted values use the ordinary prefix. */
   workspacePathLength?: number
-  /** Give the real checkout a fixed-length alias in replayed Web runtime context. */
-  pinAdmissionSourceRoot?: boolean
   /**
    * Optional product overlay applied after the shipped Web surface and before
    * the scaffold's hermetic test patches, matching the launcher's `--patch`
@@ -422,6 +418,8 @@ export interface LaunchOptions {
     /** Credential reference of both sections. */
     apiKeyEnv: string
   }
+  /** Node PTC execution mode for recordings whose programs use another syntax than the provider default. */
+  ptcExecutionMode?: 'per-call' | 'persistent-in-memory' | 'vm-script'
   /** Preset selection default and additional declarative definitions for this scenario. */
   agentPresets?: {
     default: string
@@ -456,10 +454,11 @@ export interface LaunchOptions {
   harnessHome?: string
 }
 
-/** Dispose the booted tree and remove both owned temp roots, reporting every independent cleanup failure. */
-async function cleanupScaffoldWorld(ctx: Context, workspaceCwd: string, persistenceRoot: string): Promise<unknown[]> {
+/** Dispose the booted tree and remove the owned temp roots and overlay file, reporting every independent cleanup failure. */
+async function cleanupScaffoldWorld(ctx: Context, workspaceCwd: string, persistenceRoot: string, overlayPath: string): Promise<unknown[]> {
   const failures: unknown[] = []
   await Promise.resolve(ctx.fiber.dispose()).catch((error: unknown) => failures.push(error))
+  await rm(overlayPath, { force: true }).catch((error: unknown) => failures.push(error))
   await rm(workspaceCwd, { recursive: true, force: true }).catch((error: unknown) => failures.push(error))
   await rm(persistenceRoot, { recursive: true, force: true }).catch((error: unknown) => failures.push(error))
   return failures
@@ -532,6 +531,8 @@ export async function launchWebScaffold(options: LaunchOptions = {}): Promise<We
   // paths at load, and an in-process boot must NEVER touch the developer's
   // real ~/.dsh document or credential file.
   const harnessHome = options.harnessHome ?? join(workspaceCwd, '.dsh-home')
+  // Scaffolds sharing a harness home each watch their own process overlay file.
+  const overlayPath = join(harnessHome, 'profiles', 'scaffold', `${basename(workspaceCwd)}.overlay.patch.yml`)
   // Skill discovery is model-visible input, and its roots now resolve inside a
   // PRESET — a subtree this lane's include patches cannot reach, because the
   // roster mounts it directly per session rather than as a row of the booted
@@ -656,11 +657,11 @@ export async function launchWebScaffold(options: LaunchOptions = {}): Promise<We
       },
     },
     // The bundle's web-runtime row resolves the same built dist under test
-    // (apps/web IS @deepseek-ai/dsh-web-frontend); native browser opening and the
-    // URL line are disabled because this scaffold owns its Playwright browser.
+    // (apps/web IS @deepseek-ai/dsh-web-frontend). Collect Token entries through
+    // WebApp's event without printing credentials; Playwright owns browser opening.
     // Preserve the composed surface-context choice because a patch replaces
     // the row's complete config.
-    { id: 'web-runtime', config: { openBrowser: false, printUrl: false, surfaceContext } },
+    { id: 'web-runtime', config: { surfaceContext, openBrowser: false, printUrl: false } },
     ...publicHost === undefined && options.remoteAuthority === undefined
       ? []
       : [{
@@ -688,6 +689,10 @@ export async function launchWebScaffold(options: LaunchOptions = {}): Promise<We
     // Open In scenario supplies launch facts that suppress every native probe.
     { id: 'open-in-app', disabled: options.openInAppEnvironment === undefined },
     { id: 'ui-open-in-app', disabled: options.openInAppEnvironment === undefined },
+    ...options.ptcExecutionMode === undefined ? [] : [{ id: 'ptc-runtime', config: { executionMode: options.ptcExecutionMode } }],
+    // Ordinary scenarios exclude the card skills, so their requests omit two catalog entries that shipped Standard requests carry.
+    ...['action-cards', 'client-ui-action-cards', 'creation-recommendations', 'client-ui-creation-recommendations',
+      'plugin-recommendations', 'client-ui-plugin-recommendations'].map(id => ({ id, disabled: options.actionCards !== true })),
     ...options.agentPresets === undefined ? [] : [
       { id: 'agent-preset-registry', config: { default: options.agentPresets.default } },
       { insert: (options.agentPresets.definitions ?? []).map(config => ({ id: `preset-${config.id}`, name: '@deepseek-ai/dsh-agent-preset', config })) },
@@ -713,20 +718,6 @@ export async function launchWebScaffold(options: LaunchOptions = {}): Promise<We
     }],
     { id: 'llm-deepseek', disabled: mode !== 'record' && !maskDeepSeekCredential },
   ]
-
-  // Recorded standard sessions pin the optional patch tool in their request headers.
-  if (options.replayFixture !== undefined || options.compareReplaySession === true) {
-    const config = composedRows.find(row => row.id === 'preset-standard')!.config as PresetDefinition
-    overlayPatches.push({
-      id: 'preset-standard',
-      config: {
-        ...config,
-        plugins: config.plugins.map(plugin => plugin.id === 'tool-fs'
-          ? { ...plugin, config: { ...plugin.config, applyPatch: true } }
-          : plugin),
-      },
-    })
-  }
 
   // Live fields use a shared deployment layer; process-specific ports and roots stay in CLI overlays.
   const formEntries = new Set(['agent-default-model', 'agent-preset-registry', 'llm-deepseek', 'llm-pi-ai',
@@ -758,30 +749,6 @@ export async function launchWebScaffold(options: LaunchOptions = {}): Promise<We
   let publicProxy: PrefixProxy | undefined
   let replayHandle: ReplayHandle | undefined
   try {
-    if (options.workspacePathLength !== undefined && JSON.stringify(workspaceCwd).length !== options.workspacePathLength) {
-      throw new Error('Web replay workspace path does not have the expected JSON-quoted length')
-    }
-    if (mode !== 'record' && options.pinAdmissionSourceRoot === true && surfaceContext) {
-      const aliasPrefix = join(await realpath(persistenceRoot), 'checkout-')
-      const padding = ADMISSION_WORKSPACE_PATH_LENGTH - JSON.stringify(aliasPrefix).length
-      if (padding < 0) throw new Error('Web replay checkout alias exceeds its fixed path length')
-      const alias = aliasPrefix + '-'.repeat(padding)
-      await symlink(REPO_ROOT, alias, 'junction')
-      if (JSON.stringify(alias).length !== ADMISSION_WORKSPACE_PATH_LENGTH
-        || await realpath(alias) !== await realpath(REPO_ROOT)) {
-        throw new Error('Web replay checkout alias does not identify the checkout at the expected path length')
-      }
-      // Agent scope shadows the global checkout context before the agent can use it.
-      ctx.on('agent/created', ({ agent }) => {
-        const prompt = agent.ctx.systemPrompt
-        prompt.context({
-          name: 'harness:source',
-          order: prompt.getContextOrder('HARNESS_SOURCE'),
-          interpolate: false,
-          text: `Current DeepSeek Harness implementation checkout: ${JSON.stringify(alias)}.`,
-        })
-      })
-    }
     // The proxy takes its browser-facing port before the boot so the mount URL
     // is final by the time any row reads it; its target follows the listener.
     if (publicHost !== undefined && publicPrefix !== undefined) {
@@ -837,10 +804,12 @@ export async function launchWebScaffold(options: LaunchOptions = {}): Promise<We
       const fixtureDir = join(profileDir, 'node_modules', SCAFFOLD_DEFAULTS_BUNDLE)
       await mkdir(fixtureDir, { recursive: true })
       await writeFile(join(fixtureDir, 'package.json'), JSON.stringify({ name: SCAFFOLD_DEFAULTS_BUNDLE, version: '1.0.0', dsh: { bundle: { patch: 'cordis.patch.yml' } } }))
-      await writeFile(join(fixtureDir, 'cordis.patch.yml'), yaml.dump(formDefaults, { schema: entryListSchema }))
+      await writeFile(join(fixtureDir, 'cordis.patch.yml'), stringifyEntryYaml(formDefaults))
       bundles.push(SCAFFOLD_DEFAULTS_BUNDLE)
       dependencies[SCAFFOLD_DEFAULTS_BUNDLE] = `file:${fixtureDir}`
       initProfile(profileDir, bundles)
+      // Process-specific rows load like a `--patch` file, so profile reads see the launcher's overlay layer.
+      await writeFile(overlayPath, stringifyEntryYaml(processOverlays))
       const manifest = readProfileManifest('dsh', profileDir)
       manifest.dependencies = dependencies
       await writeFile(join(profileDir, 'package.json'), JSON.stringify(manifest, null, 2) + '\n')
@@ -849,7 +818,7 @@ export async function launchWebScaffold(options: LaunchOptions = {}): Promise<We
         ...options.profile?.packageManager === undefined ? {} : { packageManager: options.profile.packageManager },
         cwd: workspaceCwd, home: harnessHome,
         startedBundles: loadProfileDirectory('dsh', profileDir, INSTALL_ANCHOR).layers.map(layer => layer.packageName),
-        overlays: processOverlays, telemetryDisabledEnv: undefined,
+        overlayPaths: [overlayPath], telemetryDisabledEnv: undefined,
       }
       // HMR gates file-driven reloads on application readiness, which the
       // launcher commits after boot; this direct harness is ready at once.
@@ -868,7 +837,11 @@ export async function launchWebScaffold(options: LaunchOptions = {}): Promise<We
         throw new Error(`web e2e scaffold: the web app requested exit ${String(code)} with no arguments to reject`)
       },
     })
-    const resolution = await createRuntimeResolution(resolutionOptions)
+    // Like the launcher, resolve the dependencies of every selected bundle, not only the extra install anchors.
+    const selectedLayers = loadProfileDirectory('dsh', profileDir, INSTALL_ANCHOR).layers
+    const resolution = await createRuntimeResolution({
+      ...resolutionOptions, profile: { ...profile, layers: [...profile.layers, ...selectedLayers] },
+    })
     await ctx.plugin(PluginPackages, {
       resolution,
     })
@@ -876,6 +849,18 @@ export async function launchWebScaffold(options: LaunchOptions = {}): Promise<We
     await mountRootInclude(ctx, rootConfig, readProfilePatches('dsh', profileContext))
     await ctx.loader.await()
     await auditStartupEntries(ctx, 'web e2e scaffold')
+    const advertised = new URL(ctx.webApp.getAdvertisedUrl())
+    const entries: WebEntryUrl[] = []
+    ctx.emit(ctx.webServer, 'webserver/entry-url', advertised.href, entries)
+    const tokenEntries = entries.filter((entry) => {
+      const url = new URL(entry.url)
+      return url.origin === advertised.origin && url.pathname === advertised.pathname
+        && url.searchParams.getAll('token').length === 1 && Boolean(url.searchParams.get('token'))
+    })
+    if (tokenEntries.length !== 1) {
+      throw new Error('web e2e scaffold: expected one Token provider login URL for this application')
+    }
+    const startupLoginUrl = new URL(tokenEntries[0]!.url)
     if (options.developerTools !== undefined) {
       await ctx.settings.update('ui-settings', { enabled: options.developerTools })
     }
@@ -959,7 +944,9 @@ export async function launchWebScaffold(options: LaunchOptions = {}): Promise<We
       publicProxy.setTarget(port)
       baseUrl = `http://${publicHost}:${String(publicProxy.port)}${publicPrefix}`
     }
-    authenticatedUrl = ctx.connection.authenticatedUrl(baseUrl)
+    const browserLoginUrl = new URL(baseUrl)
+    browserLoginUrl.search = startupLoginUrl.search
+    authenticatedUrl = browserLoginUrl.href
     // Chromium resolves *.localhost itself; Node may not. Both scaffold
     // listeners bind loopback, including the optional prefix proxy.
     const loginUrl = new URL(authenticatedUrl)
@@ -975,7 +962,7 @@ export async function launchWebScaffold(options: LaunchOptions = {}): Promise<We
     }
   } catch (error) {
     if (process.cwd() !== originalCwd) process.chdir(originalCwd)
-    const cleanupFailures = await cleanupScaffoldWorld(ctx, workspaceCwd, persistenceRoot)
+    const cleanupFailures = await cleanupScaffoldWorld(ctx, workspaceCwd, persistenceRoot, overlayPath)
     if (publicProxy !== undefined) {
       await publicProxy.close().catch((closeError: unknown) => cleanupFailures.push(closeError))
     }
@@ -1051,7 +1038,7 @@ export async function launchWebScaffold(options: LaunchOptions = {}): Promise<We
       }
       try {
         stopObservingSessions()
-        failures.push(...await cleanupScaffoldWorld(ctx, workspaceCwd, persistenceRoot))
+        failures.push(...await cleanupScaffoldWorld(ctx, workspaceCwd, persistenceRoot, overlayPath))
         if (publicProxy !== undefined) {
           try {
             await publicProxy.close()
@@ -1182,14 +1169,22 @@ function replaceWebCwd(value: string, cwd: string): string {
 /**
  * Normalize Web-only volatile strings while preserving JSON structure and row framing.
  * @param log - raw Session JSONL.
- * @param workspaceCwd - optional scaffold parent used before a live Session selects its cwd.
+ * @param workspaceCwd - non-empty `{{cwd}}` root required in `workspace` mode; optional fallback
+ *   before a live Session selects its cwd in `session` mode.
+ * @param cwdToken - `workspace` keeps a Session directory below `workspaceCwd` relative to `{{cwd}}`;
+ *   `session` tokenizes the Session's own cwd.
  * @returns compact JSONL with run-local strings tokenized.
+ * @throws Error when `workspace` mode has no non-empty `workspaceCwd`.
  */
-export function normalizeWebSessionVolatiles(log: string, workspaceCwd?: string): string {
+export function normalizeWebSessionVolatiles(log: string, workspaceCwd?: string, cwdToken: 'session' | 'workspace' = 'session'): string {
+  if (cwdToken === 'workspace' && (workspaceCwd === undefined || workspaceCwd.length === 0)) {
+    throw new Error('workspace cwd normalization requires a non-empty workspaceCwd')
+  }
   const headerLine = log.split(/\r?\n/).find(line => line.trim().length > 0)
   const header = headerLine === undefined ? undefined : JSON.parse(headerLine) as { cwd?: unknown }
   const sessionCwd = typeof header?.cwd === 'string' && header.cwd.length > 0 ? header.cwd : undefined
-  const cwdSpellings = [...new Set([sessionCwd ?? workspaceCwd]
+  const tokenizedCwd = cwdToken === 'workspace' ? workspaceCwd : sessionCwd ?? workspaceCwd
+  const cwdSpellings = [...new Set([tokenizedCwd]
     .filter((value): value is string => typeof value === 'string' && value.length > 0)
     .flatMap((value) => {
       const forward = value.replaceAll('\\', '/')
@@ -1217,81 +1212,6 @@ export function normalizeWebSessionVolatiles(log: string, workspaceCwd?: string)
   }).join('\n')
 }
 
-const attachmentFixtureRoot = '{{harnessHome}}/attachments/'
-
-function mapAttachmentFields(log: string, mapPath: (path: string) => string): string {
-  const reads = new Set<string>()
-  const mapArguments = (args: string) =>
-    args.replace(/("file_path"\s*:\s*)("(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9A-Fa-f]{4}))*")/gu,
-      (original, field: string, encoded: string) => {
-        const path = JSON.parse(encoded) as string
-        const mapped = mapPath(path)
-        return mapped === path ? original : field + JSON.stringify(mapped)
-      })
-  const mapReadBlock = (block: SessionEvent<'assistant/message'>['data']['message']['content'][number]) =>
-    block.type === 'tool-call' && block.name === 'read' ? { ...block, arguments: mapArguments(block.arguments) } : block
-
-  return log.split(/\r?\n/u).map((line) => {
-    if (line.trim() === '') return line
-    const event = JSON.parse(line) as SessionEvent
-    if (event.type === 'assistant/message') {
-      const { message, stream } = event.data
-      const content = message.content.map(mapReadBlock)
-      const mappedStream = stream.map(record => record.type === 'chunk' && record.chunk.type === 'block-end'
-        && record.chunk.block.type === 'tool-call' && record.chunk.block.name === 'read'
-        ? { ...record, chunk: { ...record.chunk, block: mapReadBlock(record.chunk.block) } }
-        : record)
-      return JSON.stringify({ ...event, data: { ...event.data, message: { ...message, content }, stream: mappedStream } })
-    }
-    if (event.type === 'tool/call' && event.data.name === 'read') {
-      reads.add(event.data.callId)
-      return JSON.stringify({ ...event, data: { ...event.data, arguments: mapArguments(event.data.arguments) } })
-    }
-    if (event.type === 'tool/result' && reads.delete(event.data.message.toolCallId)) {
-      const { message, meta } = event.data
-      const content = message.content.map((block, index) => index === 0 && block.type === 'text'
-        ? { ...block, text: block.text.replace(/^<path>([^<\r\n]+)<\/path>/u, (_original, path: string) => '<path>' + mapPath(path) + '</path>') }
-        : block)
-      const mappedMeta = meta !== null && typeof meta === 'object' && !Array.isArray(meta) && typeof meta.path === 'string'
-        ? { ...meta, path: mapPath(meta.path) }
-        : meta
-      return JSON.stringify({ ...event, data: { ...event.data, message: { ...message, content }, meta: mappedMeta } })
-    }
-    return line
-  }).join('\n')
-}
-
-/**
- * Bind only the owned attachment paths in the expected fixture to this Web run.
- * Nested read arguments retain their recorded JSON framing.
- * @param log - Expected Session fixture with a harness-home binding.
- * @param harnessHome - Absolute home of the isolated Web scaffold.
- * @returns The expected Session with native attachment paths.
- */
-export function bindWebFixtureAttachmentHome(log: string, harnessHome: string): string {
-  if (!log.includes(attachmentFixtureRoot)) return log
-  const path = /^(?:[A-Za-z]:[\\/]|\\\\)/u.test(harnessHome) ? win32 : posix
-  return mapAttachmentFields(log, value => value.startsWith(attachmentFixtureRoot)
-    ? path.join(harnessHome, 'attachments', value.slice(attachmentFixtureRoot.length))
-    : value)
-}
-
-/**
- * Capture only attachment paths rooted in this isolated Web run's home.
- * @param log - Actual Session captured for an owned fixture.
- * @param harnessHome - Absolute home of the isolated Web scaffold.
- * @returns The fixture with stable attachment home references.
- */
-export function captureWebFixtureAttachmentHome(log: string, harnessHome: string): string {
-  const root = harnessHome.replaceAll('\\', '/') + '/attachments/'
-  return mapAttachmentFields(log, (value) => {
-    const forward = value.replaceAll('\\', '/')
-    return forward.startsWith(root)
-      ? attachmentFixtureRoot + forward.slice(root.length)
-      : value
-  })
-}
-
 function stableSessionFixture(
   session: Session,
   existing: string,
@@ -1299,7 +1219,7 @@ function stableSessionFixture(
   harnessHome: string,
 ): string {
   const prepared = prepareSessionSnapshotFixtureForComparison(
-    normalizeWebSessionVolatiles(captureWebFixtureAttachmentHome(rawSessionLog(session), harnessHome), workspaceCwd),
+    normalizeWebSessionVolatiles(rawSessionLog(session), workspaceCwd),
   )
   const stabilized = existing === ''
     ? prepared
@@ -1358,9 +1278,7 @@ async function assertReplaySession(
   }
   const actualSnapshot = normalizeSessionSnapshots([normalizeWebSessionVolatiles(actual)], actualContext)[0]
     ?.split(harnessHome).join('{{harnessHome}}')
-  const expectedSnapshot = normalizeSessionSnapshots(
-    [normalizeWebSessionVolatiles(bindWebFixtureAttachmentHome(expected, harnessHome))], expectedContext,
-  )[0]
+  const expectedSnapshot = normalizeSessionSnapshots([normalizeWebSessionVolatiles(expected)], expectedContext)[0]
     ?.split(harnessHome).join('{{harnessHome}}')
   expect(actualSnapshot, `${fixturePath}: persisted replay`).toBe(expectedSnapshot)
 
@@ -1490,10 +1408,9 @@ function spreadMigratedSeedStream(
  * Parse a committed web seed fixture through the replay reader.
  * Embedded streams retain their recorded timing; V0/V1 chunk streams receive positive relative intervals.
  * @param fixtureText - session JSONL fixture contents.
- * @param options - recorded timing requires complete event envelopes and preserves migrated stream times.
  * @returns the current header line, parsed header, and logical events.
  */
-export function parseSeedFixture(fixtureText: string, options: { readonly timing?: 'recorded' } = {}): {
+export function parseSeedFixture(fixtureText: string): {
   headerLine: string
   header: Record<string, unknown>
   events: SessionEvent[]
@@ -1502,21 +1419,12 @@ export function parseSeedFixture(fixtureText: string, options: { readonly timing
   if (sourceHeaderLine === undefined) throw new Error('seed fixture has no session header')
   const sourceHeader = JSON.parse(sourceHeaderLine) as { version?: unknown }
   const current = prepareSessionSnapshotFixtureForComparison(fixtureText)
-  if (options.timing === 'recorded') {
-    for (const line of fixtureText.split(/\r?\n/).filter(line => line.trim().length > 0).slice(1)) {
-      const row = JSON.parse(line) as Record<string, unknown>
-      const packed = ['text-chunks', 'reasoning-chunks', 'tool-call-chunks'].includes(String(row.type))
-      if (!Object.hasOwn(row, packed ? 'seq0' : 'seq') || !Object.hasOwn(row, packed ? 'time0' : 'time')) {
-        throw new Error('recorded seed timing requires complete event envelopes')
-      }
-    }
-  }
   const headerLine = current.split(/\r?\n/).find(line => line.trim().length > 0)
   if (headerLine === undefined) throw new Error('seed fixture has no session header')
   const header = JSON.parse(headerLine) as Record<string, unknown>
   if (header.type !== 'session') throw new Error('seed fixture must start with a session header')
   const events = parseSessionLog(current).map((event) => {
-    if (options.timing === 'recorded' || (sourceHeader.version !== 0 && sourceHeader.version !== 1)) return event
+    if (sourceHeader.version !== 0 && sourceHeader.version !== 1) return event
     if (event.type === 'assistant/message') {
       return { ...event, data: { ...event.data, stream: spreadMigratedSeedStream(event.data.stream) } }
     }
@@ -1580,8 +1488,7 @@ function seedStreamEnd(
  * @param fixtureText - raw recorded session.jsonl contents.
  * @param id - the seeded session id.
  * @param agentPreset - preset recorded by scenarios that assert resumed composition.
- * @param options - deterministic metadata overrides; `timing: 'recorded'` preserves complete event and stream timestamps
- * instead of compressing event gaps.
+ * @param options - deterministic metadata overrides for ordering-sensitive scenarios.
  * @returns the seeded id.
  */
 export async function seedSession(
@@ -1589,9 +1496,9 @@ export async function seedSession(
   fixtureText: string,
   id: string,
   agentPreset?: string,
-  options: { readonly createdAt?: number; readonly timing?: 'recorded' } = {},
+  options: { readonly createdAt?: number } = {},
 ): Promise<SessionId> {
-  const decoded = parseSeedFixture(realizeSeedFixture(scaffold, fixtureText, id), options)
+  const decoded = parseSeedFixture(realizeSeedFixture(scaffold, fixtureText, id))
   const events = decoded.events
   if (events.length === 0) throw new Error('seed fixture has no events')
   const last = events[events.length - 1]!
@@ -1601,7 +1508,7 @@ export async function seedSession(
   const createdAt = options.createdAt ?? Date.now() - 60_000
   const meta: SessionHeader = {
     version: SESSION_FORMAT_VERSION,
-    id: SessionId(id),
+    id: brandString<SessionId>(id),
     createdAt,
     isSeeded: false,
     cwd: scaffold.workspaceCwd,
@@ -1614,7 +1521,7 @@ export async function seedSession(
   }
   const timeAnchor = fixtureCreatedAt === 0 ? createdAt : fixtureCreatedAt
   let nextTime = timeAnchor
-  const materializedEvents: SessionEvent[] = options.timing === 'recorded' ? events : events.map((event) => {
+  const materializedEvents: SessionEvent[] = events.map((event) => {
     const time = nextTime
     if (event.type === 'assistant/message') {
       const stream = rebaseSeedStream(event.data.stream, time)
@@ -1703,17 +1610,10 @@ export async function readPersistedEvents(scaffold: WebScaffold, id: SessionId):
 const ARIA_AGE =
   /(?:now|\d+min|\d+h|\d+d|\d+mo|\d+y|刚刚|\d+分钟|\d+小时|\d+天|\d+个月|\d+年)(?=")/g
 
-/**
- * Normalize one captured aria tree across fixture paths, identities, and runtime readings.
- * @param snapshot - captured aria tree.
- * @param workspaceCwd - platform-native workspace path.
- * @param age - whether relative-age labels belong to this capture's normalization.
- * @returns stable aria text for golden comparison.
- */
-export function normalizeAria(snapshot: string, workspaceCwd: string, age: boolean): string {
+function normalizeAria(snapshot: string, workspaceCwd: string, age: boolean): string {
   // The session heading renders the workspace's basename, not the full
   // path, so both spellings must collapse to the token.
-  const base = workspaceCwd.split(/[\\/]/u).pop()!
+  const base = workspaceCwd.split('/').pop()!
   return (age ? snapshot.replace(ARIA_AGE, '{{age}}') : snapshot)
     .split(workspaceCwd).join('{{cwd}}')
     .split(base).join('{{workspace}}')
@@ -1746,18 +1646,13 @@ export function normalizeAria(snapshot: string, workspaceCwd: string, age: boole
 /**
  * Capture the region's aria snapshot at a settled milestone: poll until two
  * consecutive normalized captures are equal — a single-shot capture races the
- * last React commits. A foreground shell command is a job while it runs, and
- * its removal reaches the browser one coalesced roster frame after the tool
- * result, so by default the capture first waits for the session header's
- * running-job control to leave; a scenario whose milestone is a running job
- * keeps it with `runningJobs: 'keep'`.
+ * last React commits.
  * @param page - the page under test.
  * @param selector - the region locator selector.
  * @param workspaceCwd - normalization input.
  * @param options - `normalizeAge` collapses relative-time buckets to `{{age}}`
  *   for a region whose rows are dated from live wall-clock state;
- *   `replacements` tokenizes scenario-owned values before generic normalization;
- *   `runningJobs` is `'settle'` (default: wait for no running-job control) or `'keep'`.
+ *   `replacements` tokenizes scenario-owned values before generic normalization.
  * @returns the stable normalized snapshot.
  */
 export async function captureStableAria(
@@ -1767,13 +1662,8 @@ export async function captureStableAria(
   options: {
     normalizeAge?: boolean
     replacements?: readonly (readonly [value: string, token: string])[]
-    runningJobs?: 'settle' | 'keep'
   } = {},
 ): Promise<string> {
-  if ((options.runningJobs ?? 'settle') === 'settle') {
-    await page.getByRole('button', { name: /background jobs? running/ })
-      .waitFor({ state: 'detached', timeout: 10_000 })
-  }
   const region = page.locator(selector).first()
   const age = options.normalizeAge === true
   const normalize = (snapshot: string): string => {
@@ -1817,6 +1707,7 @@ export async function captureExpandedTurnProcessAria(
     await control.click()
     opened.push(index)
   }
+  await expandProgramCalls(page)
   try {
     if (options.scrollToBottom === true) {
       const backToBottom = page.getByRole('button', { name: 'Back to bottom', exact: true })

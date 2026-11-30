@@ -9,8 +9,8 @@
   en: add59e0d04eb964d
   zh: d5224b61ea4e9413
 /deepseek-ai-dsh-repeat-tool-reminder/summary:
-  en: b26ccf1044505cb0
-  zh: e16d55142bbaa3aa
+  en: 36ac7ba52bc4fee0
+  zh: 39894a1c067754c4
 /deepseek-ai-dsh-repeat-tool-reminder/table-of-contents:
   en: d152484eb41ac6b4
   zh: 09388d293f9be9cb
@@ -21,23 +21,23 @@
   en: c6b47c1f0034c021
   zh: 5a2097425754d8b0
 /deepseek-ai-dsh-repeat-tool-reminder/use-this-package/setting-the-thresholds-and-scope:
-  en: d9e2b7d6f6565e02
-  zh: 19247ec9eaf57ded
+  en: 7607aba97759fabd
+  zh: 890f055255699beb
 /deepseek-ai-dsh-repeat-tool-reminder/use-this-package/what-you-get:
-  en: c13778c81e704d7b
-  zh: 5187bc6f8243575e
+  en: fbae1e5d16a701ec
+  zh: 3a82a7b204cd503e
 /deepseek-ai-dsh-repeat-tool-reminder/understand-the-implementation:
   en: dd6d7a1571af5a9a
   zh: eba00095dfc1c92a
 /deepseek-ai-dsh-repeat-tool-reminder/understand-the-implementation/design-philosophy:
-  en: 9a7af79087efd4d1
-  zh: a96cca374bb9e013
+  en: 7bca56e3cba01338
+  zh: 530fda764d226f39
 /deepseek-ai-dsh-repeat-tool-reminder/understand-the-implementation/detection-the-repeat-chain:
-  en: b76a432aad14aa90
-  zh: b0cd916f7897fb42
+  en: fb766150c393345e
+  zh: 973e5ba9d49fbfc9
 /deepseek-ai-dsh-repeat-tool-reminder/understand-the-implementation/reminder-delivery:
-  en: a677ee8d1e360d1a
-  zh: 7cbd90d032554bd5
+  en: e11bb31ae82954cd
+  zh: 14f9c32ca93e7096
 /deepseek-ai-dsh-repeat-tool-reminder/understand-the-implementation/source-map:
   en: ba2eb423e165510d
   zh: db5155503a8504cb
@@ -77,24 +77,9 @@
 /deepseek-ai-dsh-repeat-tool-reminder/model-experience/later-threshold-context-message/kv-cache-effect:
   en: f5d5f97a153f7c70
   zh: 51155536aab03002
-/deepseek-ai-dsh-repeat-tool-reminder/model-experience/blocked-repeat:
-  en: 8938c688cc3d6d3a
-  zh: 5d52ea97cd5bdac0
-/deepseek-ai-dsh-repeat-tool-reminder/model-experience/blocked-repeat/what-the-model-sees:
-  en: 7254b8d43e0005a4
-  zh: 79cf995663f0de9a
-/deepseek-ai-dsh-repeat-tool-reminder/model-experience/blocked-repeat/what-the-model-sees/block-feedback:
-  en: b18e3c7ef8ec9cc2
-  zh: b4f650320e8cd451
-/deepseek-ai-dsh-repeat-tool-reminder/model-experience/blocked-repeat/token-effect:
-  en: 725acaeca1fa5e6c
-  zh: 905349f968aea405
-/deepseek-ai-dsh-repeat-tool-reminder/model-experience/blocked-repeat/kv-cache-effect:
-  en: f5d5f97a153f7c70
-  zh: 51155536aab03002
 /deepseek-ai-dsh-repeat-tool-reminder/known-limitations-and-deferred-work:
-  en: d58de4d7764ff719
-  zh: 4645a53bc7054ad5
+  en: 7c2b26d3e9e22ba4
+  zh: 0c540e6f07cc1c41
 /deepseek-ai-dsh-repeat-tool-reminder/known-limitations-and-deferred-work/dev-note:
   en: ef308dcf213685c7
   zh: 5830b6bbeea9863f

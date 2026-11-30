@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-此 guard 跟踪以相同参数连续调用同一工具的情况，并提醒模型检查上一次结果、改变方法或结束任务。每个 agent 独立计数，收到新的用户消息时重置。`dsh` 基础组合包将提醒阈值设为 3、5、8。独立的阻止阈值可配置，默认为 8，达到阈值时，包含纠正提示的工具错误会取代工具结果和提醒。
+本包帮助模型跳出以相同参数反复调用同一工具却没有进展的循环。达到配置的重复次数时，它会要求模型检查上一次结果并改变方法或结束任务。提醒只是建议，绝不会阻止或延迟合理的重复调用。每个 agent 的重复分别跟踪，新的用户消息会清除计数。`dsh` 基础组合包默认启用本包，并在重复 3、5、8 次时提醒。
 
 ## 目录
 
@@ -41,7 +41,7 @@ kind: "package-reference"
     thresholds: [3, 5, 8]        # remind at 3, 5, and 8 consecutive repeats
     include: []                  # track every tool; list patterns to track only some
     exclude: [todo_write]        # never track these tools
-    blockAfter: 8                # block the call at 8 consecutive repeats; 0 stays advisory
+    restartCountAfter: [wait_agent] # these calls restart the count without counting
     argumentsPreviewChars: 500   # cap on arguments shown in the detailed reminder
 ```
 
@@ -50,14 +50,14 @@ kind: "package-reference"
 | `thresholds` | `[3, 5, 8]` | 触发提醒的重复次数 |
 | `include` | `[]` | 只跟踪这些工具；空表示所有工具 |
 | `exclude` | `[]` | 绝不跟踪这些工具；对它们的调用既不计数也不重置 |
-| `blockAfter` | `8` | 在该连续重复次数上阻止调用而不是执行；`0` 表示仅提供建议 |
+| `restartCountAfter` | `[]` | 对这些工具的成功调用会结束当前计数且自身不计数，失败的调用照常计数；`dsh` 基础组合包列出 `wait_agent`、`job_output` 和 `ask_user_question`，因此等待 subagent、后台任务或用户回答不会收到提醒 |
 | `argumentsPreviewChars` | `500` | 详细提醒中显示多少字符的重复参数 |
 
-无效配置会在启动时以清晰错误失败——空的 `thresholds` 列表、小于 2 的重复次数、重复值，或既不是 `0` 也不是大于等于 2 的整数的 `blockAfter`——绝不会静默改变行为。生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-repeat-tool-reminder)记录每个受支持的值。
+无效配置会在启动时以清晰错误失败——空的 `thresholds` 列表、小于 2 的重复次数或重复值——绝不会静默改变行为。生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-repeat-tool-reminder)记录每个受支持的值。
 
 ### 你会得到什么
 
-按默认值，以相同参数重复同一调用的模型会在第三次重复时收到简短提醒——先分析上一次结果再调用——并在第五次和第八次收到详细提醒，列出工具与重复参数，使其决定改变方法、收集更多证据还是结束任务。第八次重复同时会被阻止：调用不再执行，工具结果携带阻止原因，让模型知道为什么。新的用户消息会清零计数，因此全新指令绝不会被当作循环。提醒出现在重复调用的结果之后、归属于插件，模型像阅读任何其他消息一样阅读它。
+按默认值，以相同参数重复同一调用的模型会在第三次重复时收到简短提醒——先分析上一次结果再调用——并在第五次和第八次收到详细提醒，列出工具与重复参数，使其决定改变方法、收集更多证据还是结束任务。只统计模型直接发起的调用，包括 `run_code`；PTC 程序内部的调用既不递增也不重置计数。新的用户消息会清零计数，因此全新指令绝不会被当作循环。`dsh` 基础组合包还把 `wait_agent`、`job_output` 和 `ask_user_question` 列入 `restartCountAfter`，因此反复等待 subagent、后台任务或用户回答不会收到提醒；并把 `todo_write`、`team_task_update` 和 `update_goal` 列入 `exclude`，因此穿插在重复调用之间的这些更新不会掩盖循环。提醒出现在重复调用的结果之后、归属于插件，模型像阅读任何其他消息一样阅读它。
 
 -----
 
@@ -73,26 +73,25 @@ kind: "package-reference"
 
 guard 建立在四项承诺之上：
 
-- **在 `blockAfter` 之前仅建议，之后阻止。** guard 用模型上下文丰富 post-execute 决策；在 `blockAfter` 之前它从不阻止或改写调用，因此 `PostToolDecision` 阻止仍是后续监听器的事。到 `blockAfter` 时，它把这次重复调用换成阻止决策，其反馈列出工具、连续次数与参数。
+- **仅建议，不否决。** guard 用模型上下文丰富 post-execute 决策；它从不阻止或改写调用，因此 `PostToolDecision` 阻止仍是后续监听器的事。
 - **在 post-execute 中计数。** 检测运行在 `tools/post-execute` 上，被拒绝的调用同样会经过它；在那里计数让一个监听器即可覆盖所有尝试，无需跨事件状态。
 - **精确匹配规范化。** 参数以循环的 `JSON.parse` 输出（或畸形参数 JSON 的原始字符串回退）到达 guard，因此 JSON 的值域就是全部输入域，深度键排序加 `JSON.stringify` 是完整、确定性的同一性判定——不存在 bigint、循环引用或 `undefined` 处理，因为没有输入路径能产生它们。
-- **加载时快速失败。** `thresholds`、`blockAfter` 与 `argumentsPreviewChars` 在 `apply` 中校验并抛出错误，绝不回退到默认值。
+- **加载时快速失败。** `thresholds` 与 `argumentsPreviewChars` 在 `apply` 中校验并抛出错误，绝不回退到默认值。
 
 ### 检测：重复链
 
 每个 agent 的链以「`(tool name, canonical arguments)`」为键——同一工具且规范化后参数相同（忽略属性顺序）的两次调用计为连续，换成另一条受跟踪调用则把计数重置为 1。链保存在 `WeakMap<Agent, Chain>` 中。
 
+- **`restartCountAfter` 调用会结束链。** 匹配 `restartCountAfter` 的成功调用会在 `include`／`exclude` 生效前删除该 agent 的链，且自身从不计数，因此 `list_agents → wait_agent → list_agents` 在每次等待后重新计数。失败或被拒绝的调用照常进入链，因此反复读取不存在的 job id 仍会收到提醒。
 - **不受跟踪的调用对链透明。** 被 `include`／`exclude` 排除的调用既不递增也不重置计数器，因此 `grep X → todo_write → grep X` 在 `todo_write` 被排除时仍算作连续两次 `grep X`——穿插进循环的记录类工具不能掩盖循环。
 - **被拒绝的调用也计数。** 检测位于 `tools/post-execute`，被 `tools/pre-execute` 监听器拒绝的调用同样会经过它；模型反复尝试被拒绝的调用，恰恰是需要打破的循环。
-- **忽略没有 agent 的调用。** 直接调用 `ctx.tools.execute()` 的调用方没有需要提醒的模型，也没有可作为键的活跃 agent 对象。
+- **忽略内部子调用和没有 agent 的调用。** 带有 `exec.parent` 的调用既不递增也不重置链；没有 agent 的调用没有需要提醒的模型，也没有可作为键的活跃 agent 对象。
 - **按 agent 分键，用户提示词时重置。** 一个 agent 的重复绝不会触发另一个 agent 的提醒；用户提示词（`agent/pre-step`）会删除提交该提示词的 agent 链，对象生命周期限制弱引用条目的寿命，无需 dispose（资源释放）监听器。
 - **仅驻留内存。** 从持久化恢复的会话以全新链开始——guard 是启发式提醒，而非记录在案的不变量，因此恢复后的提醒延后是可接受的代价。
 
 ### 提醒传递
 
 提醒随 post-execute 决策的 `additionalContexts`（来源为 `{kind: 'repeat-tool-reminder', form: 'notice', summary: '<tool> × <count>'}`）传递，绝不替换 `content`：用于审计的 `tool/result` 事件仍保留工具自己的输出。循环会缓冲这段上下文，并在该步骤的工具结果之后作为注入的 `user/message` 追加，会话将其渲染为普通的合成用户消息——模型可见、带有来源归属，且无需新会话事件即可从会话日志重建。guard 始终通过 `next()` 委派，并把提醒放在下游决策的上下文数组之前，因此两种决策变体（包括被阻止的调用）都会收到提醒，同时每个条目保留自己的来源与元数据，下游阻止也保留其反馈与结构化错误标识。
-
-到 `blockAfter` 时，guard 返回 `block` 决策。这次重复调用不会执行；工具结果以错误形式携带阻止反馈，模型从该结果读到原因。下游监听器自己的阻止决策仍保留自己的反馈——guard 的阻止之所以替换该决策，是因为它 outright 拒绝了这次调用。
 
 ### 源码地图
 
@@ -162,30 +161,6 @@ The repeated calls are not making progress. Do not call this tool with these exa
 
 仅追加；新出现的内容位于可复用请求前缀之后，不会使现有 KV Cache 条目失效。
 
-### 被阻止的重复调用
-
-#### 模型看到什么
-
-到达 `blockAfter` 次数时调用不会执行，工具结果携带下面的阻止原因，而不是工具自己的输出。
-
-##### 阻止反馈
-
-```markdown
-Repeated tool call blocked:
-- tool: <toolName>
-- consecutive_calls: <count>
-- arguments: <canonicalArguments>
-This exact call has already run this many times without progress, so it was not executed again. Do not repeat it. Choose a different action or different arguments, or finish the task and report what the evidence gathered so far establishes.
-```
-
-#### Token 影响
-
-被阻止的调用对工具自身调用 token 的消耗为零；阻止反馈作为该 agent 的历史记录保留。
-
-#### KV Cache 影响
-
-仅追加；新出现的内容位于可复用请求前缀之后，不会使现有 KV Cache 条目失效。
-
 ## 已知限制与延期工作
 
 <a id="known-limitations-and-deferred-work"></a>
@@ -195,10 +170,11 @@ This exact call has already run this many times without progress, so it was not 
 
 - **仅精确匹配检测**——规范化是深度键排序，因此近似变体（稍作修改的路径、值内多余的空白）会绕过链；在没有需求证据前，不采用模糊匹配。
 - **压缩（compaction）不会重置链**——跨越压缩检查点的链会继续计数。
-- **阻止基于次数而非时间**——guard 会阻止第 `blockAfter` 次相同调用，但无法中断单次长时间运行的调用。
+- **仅提供建议**——尚未实现高阈值时升级为阻止形式，但 `PostToolDecision` 已支持阻止。
 - **subagent 之间不共享链**——链始终按 agent 隔离；父 agent 与其 subagent 重复相同调用也绝不合并。
-- **合理的幂等轮询超过阈值后仍会收到提醒**——可通过 `thresholds`／`exclude` 配置释放压力。
-- **超过最高阈值后链不再提醒**——提醒只在精确达到所配置的次数时触发，超过后不会继续发送；正是 `blockAfter` 阻止这条链继续运行。
+- **合理的幂等轮询超过阈值后仍会收到提醒**，除非其工具列在 `restartCountAfter` 中——可通过 `thresholds`／`exclude`／`restartCountAfter` 配置释放压力。
+- **`restartCountAfter` 只匹配工具名**——列出 `job_output` 也会停止对重复非阻塞读取（未设置 `wait`）的提醒，jobs 提示词已劝阻这种用法。
+- **超过最高阈值后链不再提醒**——提醒只在精确达到所配置的次数时触发，超过后不会继续发送。
 
 <a id="dev-note"></a>
 ### 开发备注

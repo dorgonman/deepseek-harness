@@ -18,7 +18,8 @@
               }
             ],
             "source": {
-              "kind": "user"
+              "kind": "user",
+              "clientTimeZone": "UTC"
             },
             "role": "user",
             "id": "{{messageId}}"
@@ -78,10 +79,68 @@
             {
               "type": "text",
               "text": "{{system}}"
+            },
+            {
+              "type": "text",
+              "text": "{{system}}"
+            },
+            {
+              "type": "text",
+              "text": "{{system}}"
+            },
+            {
+              "type": "text",
+              "text": "{{system}}"
+            },
+            {
+              "type": "text",
+              "text": "{{system}}"
+            },
+            {
+              "type": "text",
+              "text": "{{system}}"
             }
           ],
           "source": {
-            "kind": "system-prompt"
+            "kind": "system-prompt",
+            "sections": [
+              {
+                "name": "harness:identity",
+                "order": -1000,
+                "state": "active",
+                "contentIndex": 0
+              },
+              {
+                "name": "tools:ptc-only",
+                "order": 800,
+                "state": "active",
+                "contentIndex": 1
+              },
+              {
+                "name": "tool:jobs",
+                "order": 1600,
+                "state": "active",
+                "contentIndex": 2
+              },
+              {
+                "name": "tool:workflow",
+                "order": 2600,
+                "state": "active",
+                "contentIndex": 3
+              },
+              {
+                "name": "tool:subagent",
+                "order": 2800,
+                "state": "active",
+                "contentIndex": 4
+              },
+              {
+                "name": "tools:sdk",
+                "order": 5000,
+                "state": "active",
+                "contentIndex": 5
+              }
+            ]
           },
           "id": "{{messageId}}"
         }
@@ -119,7 +178,8 @@
           }
         ],
         "source": {
-          "kind": "user"
+          "kind": "user",
+          "clientTimeZone": "UTC"
         },
         "role": "user",
         "id": "{{messageId}}"
@@ -336,7 +396,7 @@
               "type": "tool-call",
               "id": "advanced-code",
               "name": "run_code",
-              "arguments": "{\"code\": \"return await tools.snapshot_double({ value: 21 })\", \"description\": \"Call the configured Plugin tool\"}"
+              "arguments": "{\"code\": \"inspect(await tools.snapshot_double({ value: 21 }))\", \"description\": \"Call the configured Plugin tool\"}"
             }
           ],
           "source": {
@@ -391,7 +451,7 @@
             "dt": [],
             "id": "advanced-code",
             "args": [
-              "{\"code\": \"return await tools.snapshot_double({ value: 21 })\", \"description\": \"Call the configured Plugin tool\"}"
+              "{\"code\": \"inspect(await tools.snapshot_double({ value: 21 }))\", \"description\": \"Call the configured Plugin tool\"}"
             ]
           },
           {
@@ -404,7 +464,7 @@
                 "type": "tool-call",
                 "id": "advanced-code",
                 "name": "run_code",
-                "arguments": "{\"code\": \"return await tools.snapshot_double({ value: 21 })\", \"description\": \"Call the configured Plugin tool\"}"
+                "arguments": "{\"code\": \"inspect(await tools.snapshot_double({ value: 21 }))\", \"description\": \"Call the configured Plugin tool\"}"
               }
             }
           },
@@ -455,7 +515,7 @@
         "step": 1,
         "callId": "advanced-code",
         "name": "run_code",
-        "arguments": "{\"code\": \"return await tools.snapshot_double({ value: 21 })\", \"description\": \"Call the configured Plugin tool\"}"
+        "arguments": "{\"code\": \"inspect(await tools.snapshot_double({ value: 21 }))\", \"description\": \"Call the configured Plugin tool\"}"
       }
     },
     {
@@ -546,7 +606,7 @@
           "content": [
             {
               "type": "text",
-              "text": "42"
+              "text": "42\n"
             }
           ],
           "isError": false,
@@ -616,7 +676,7 @@
               "type": "tool-call",
               "id": "advanced-denied-ptc",
               "name": "run_code",
-              "arguments": "{\"code\": \"try { await tools.snapshot_double({ value: -1 }) } catch (error) { return error.message }\", \"description\": \"Catch a structured inner tool denial\"}"
+              "arguments": "{\"code\": \"try { await tools.snapshot_double({ value: -1 }) } catch (error) { inspect(error.message) }\", \"description\": \"Catch a structured inner tool denial\"}"
             }
           ],
           "source": {
@@ -671,7 +731,7 @@
             "dt": [],
             "id": "advanced-denied-ptc",
             "args": [
-              "{\"code\": \"try { await tools.snapshot_double({ value: -1 }) } catch (error) { return error.message }\", \"description\": \"Catch a structured inner tool denial\"}"
+              "{\"code\": \"try { await tools.snapshot_double({ value: -1 }) } catch (error) { inspect(error.message) }\", \"description\": \"Catch a structured inner tool denial\"}"
             ]
           },
           {
@@ -684,7 +744,7 @@
                 "type": "tool-call",
                 "id": "advanced-denied-ptc",
                 "name": "run_code",
-                "arguments": "{\"code\": \"try { await tools.snapshot_double({ value: -1 }) } catch (error) { return error.message }\", \"description\": \"Catch a structured inner tool denial\"}"
+                "arguments": "{\"code\": \"try { await tools.snapshot_double({ value: -1 }) } catch (error) { inspect(error.message) }\", \"description\": \"Catch a structured inner tool denial\"}"
               }
             }
           },
@@ -735,7 +795,7 @@
         "step": 2,
         "callId": "advanced-denied-ptc",
         "name": "run_code",
-        "arguments": "{\"code\": \"try { await tools.snapshot_double({ value: -1 }) } catch (error) { return error.message }\", \"description\": \"Catch a structured inner tool denial\"}"
+        "arguments": "{\"code\": \"try { await tools.snapshot_double({ value: -1 }) } catch (error) { inspect(error.message) }\", \"description\": \"Catch a structured inner tool denial\"}"
       }
     },
     {
@@ -795,7 +855,7 @@
           "content": [
             {
               "type": "text",
-              "text": "Auto review rejected tool \"snapshot_double\"; its body was not executed"
+              "text": "Auto review rejected tool \"snapshot_double\"; its body was not executed\n"
             }
           ],
           "isError": false,
@@ -1081,7 +1141,8 @@
                   }
                 ],
                 "source": {
-                  "kind": "user"
+                  "kind": "user",
+                  "clientTimeZone": "UTC"
                 },
                 "role": "user",
                 "id": "{{messageId}}"
@@ -1178,10 +1239,68 @@
                 {
                   "type": "text",
                   "text": "{{system}}"
+                },
+                {
+                  "type": "text",
+                  "text": "{{system}}"
+                },
+                {
+                  "type": "text",
+                  "text": "{{system}}"
+                },
+                {
+                  "type": "text",
+                  "text": "{{system}}"
+                },
+                {
+                  "type": "text",
+                  "text": "{{system}}"
+                },
+                {
+                  "type": "text",
+                  "text": "{{system}}"
                 }
               ],
               "source": {
-                "kind": "system-prompt"
+                "kind": "system-prompt",
+                "sections": [
+                  {
+                    "name": "harness:identity",
+                    "order": -1000,
+                    "state": "active",
+                    "contentIndex": 0
+                  },
+                  {
+                    "name": "tools:ptc-only",
+                    "order": 800,
+                    "state": "active",
+                    "contentIndex": 1
+                  },
+                  {
+                    "name": "tool:jobs",
+                    "order": 1600,
+                    "state": "active",
+                    "contentIndex": 2
+                  },
+                  {
+                    "name": "tool:workflow",
+                    "order": 2600,
+                    "state": "active",
+                    "contentIndex": 3
+                  },
+                  {
+                    "name": "tool:subagent",
+                    "order": 2800,
+                    "state": "active",
+                    "contentIndex": 4
+                  },
+                  {
+                    "name": "tools:sdk",
+                    "order": 5000,
+                    "state": "active",
+                    "contentIndex": 5
+                  }
+                ]
               },
               "id": "{{messageId}}"
             }
@@ -1231,7 +1350,8 @@
               }
             ],
             "source": {
-              "kind": "user"
+              "kind": "user",
+              "clientTimeZone": "UTC"
             },
             "role": "user",
             "id": "{{messageId}}"
@@ -1514,7 +1634,7 @@
                   "type": "tool-call",
                   "id": "advanced-code",
                   "name": "run_code",
-                  "arguments": "{\"code\": \"return await tools.snapshot_double({ value: 21 })\", \"description\": \"Call the configured Plugin tool\"}"
+                  "arguments": "{\"code\": \"inspect(await tools.snapshot_double({ value: 21 }))\", \"description\": \"Call the configured Plugin tool\"}"
                 }
               ],
               "source": {
@@ -1569,7 +1689,7 @@
                 "dt": [],
                 "id": "advanced-code",
                 "args": [
-                  "{\"code\": \"return await tools.snapshot_double({ value: 21 })\", \"description\": \"Call the configured Plugin tool\"}"
+                  "{\"code\": \"inspect(await tools.snapshot_double({ value: 21 }))\", \"description\": \"Call the configured Plugin tool\"}"
                 ]
               },
               {
@@ -1582,7 +1702,7 @@
                     "type": "tool-call",
                     "id": "advanced-code",
                     "name": "run_code",
-                    "arguments": "{\"code\": \"return await tools.snapshot_double({ value: 21 })\", \"description\": \"Call the configured Plugin tool\"}"
+                    "arguments": "{\"code\": \"inspect(await tools.snapshot_double({ value: 21 }))\", \"description\": \"Call the configured Plugin tool\"}"
                   }
                 }
               },
@@ -1639,7 +1759,7 @@
             "step": 1,
             "callId": "advanced-code",
             "name": "run_code",
-            "arguments": "{\"code\": \"return await tools.snapshot_double({ value: 21 })\", \"description\": \"Call the configured Plugin tool\"}"
+            "arguments": "{\"code\": \"inspect(await tools.snapshot_double({ value: 21 }))\", \"description\": \"Call the configured Plugin tool\"}"
           }
         }
       }
@@ -1760,7 +1880,7 @@
               "content": [
                 {
                   "type": "text",
-                  "text": "42"
+                  "text": "42\n"
                 }
               ],
               "isError": false,
@@ -1860,7 +1980,7 @@
                   "type": "tool-call",
                   "id": "advanced-denied-ptc",
                   "name": "run_code",
-                  "arguments": "{\"code\": \"try { await tools.snapshot_double({ value: -1 }) } catch (error) { return error.message }\", \"description\": \"Catch a structured inner tool denial\"}"
+                  "arguments": "{\"code\": \"try { await tools.snapshot_double({ value: -1 }) } catch (error) { inspect(error.message) }\", \"description\": \"Catch a structured inner tool denial\"}"
                 }
               ],
               "source": {
@@ -1915,7 +2035,7 @@
                 "dt": [],
                 "id": "advanced-denied-ptc",
                 "args": [
-                  "{\"code\": \"try { await tools.snapshot_double({ value: -1 }) } catch (error) { return error.message }\", \"description\": \"Catch a structured inner tool denial\"}"
+                  "{\"code\": \"try { await tools.snapshot_double({ value: -1 }) } catch (error) { inspect(error.message) }\", \"description\": \"Catch a structured inner tool denial\"}"
                 ]
               },
               {
@@ -1928,7 +2048,7 @@
                     "type": "tool-call",
                     "id": "advanced-denied-ptc",
                     "name": "run_code",
-                    "arguments": "{\"code\": \"try { await tools.snapshot_double({ value: -1 }) } catch (error) { return error.message }\", \"description\": \"Catch a structured inner tool denial\"}"
+                    "arguments": "{\"code\": \"try { await tools.snapshot_double({ value: -1 }) } catch (error) { inspect(error.message) }\", \"description\": \"Catch a structured inner tool denial\"}"
                   }
                 }
               },
@@ -1985,7 +2105,7 @@
             "step": 2,
             "callId": "advanced-denied-ptc",
             "name": "run_code",
-            "arguments": "{\"code\": \"try { await tools.snapshot_double({ value: -1 }) } catch (error) { return error.message }\", \"description\": \"Catch a structured inner tool denial\"}"
+            "arguments": "{\"code\": \"try { await tools.snapshot_double({ value: -1 }) } catch (error) { inspect(error.message) }\", \"description\": \"Catch a structured inner tool denial\"}"
           }
         }
       }
@@ -2063,7 +2183,7 @@
               "content": [
                 {
                   "type": "text",
-                  "text": "Auto review rejected tool \"snapshot_double\"; its body was not executed"
+                  "text": "Auto review rejected tool \"snapshot_double\"; its body was not executed\n"
                 }
               ],
               "isError": false,

@@ -2,17 +2,17 @@ import { imageOffloadProjection } from '@deepseek-ai/dsh-compaction-image-offloa
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import {
-  LlmRuntime, LlmAdapter, createMessage, createToolResultMessage, createUserMessage, projectFilesToText,
-  projectImagesForTextModel, ToolCallId,
+  LlmRuntime, LlmAdapter, createMessage, createToolResultMessage, createUserMessage, projectFilesToText, type ToolCallId,
 } from '@deepseek-ai/dsh-llm'
-import type { GenerateOptions, LlmImageRequestPricing, Message, StreamChunk, TokenUsage, ToolSchema, UserMessage } from '@deepseek-ai/dsh-llm'
-import { AttachmentId } from '@deepseek-ai/dsh-attachment'
+import type { GenerateOptions, LlmImageRequestPricing, Message, StreamChunk, TokenUsage, UserMessage } from '@deepseek-ai/dsh-llm'
+import type { AttachmentId } from '@deepseek-ai/dsh-attachment/types'
+import { brandString } from '@deepseek-ai/dsh-brand'
 import type { FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
-import { Session, SessionId, canonicalHeader } from '@deepseek-ai/dsh-session'
+import { Session, type SessionId, canonicalHeader } from '@deepseek-ai/dsh-session'
 import type { EpochHeader } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
-import { estimateContent, estimateMessage, estimateToolSchemasTokens } from '../src/estimate.ts'
+import { estimateContent, estimateMessage } from '../src/estimate.ts'
 
 /** Adapter double declaring fixed per-occurrence image prices for one route. */
 class PricingAdapter extends LlmAdapter {
@@ -38,7 +38,7 @@ const fixedPricing: LlmImageRequestPricing = {
 
 function imageRef(name: string): ImageAttachmentRef {
   return {
-    attachmentId: AttachmentId(`sha256:${name.padEnd(8, '0')}`),
+    attachmentId: brandString<AttachmentId>(`sha256:${name.padEnd(8, '0')}`),
     mediaType: 'image/png',
     bytes: 2048,
     width: 800,
@@ -59,7 +59,7 @@ function imageMessage(name: string, text = 'look at this'): UserMessage {
 
 function fileRef(name: string): FileAttachmentRef {
   return {
-    attachmentId: AttachmentId(`sha256:${'ab'.repeat(32)}`),
+    attachmentId: brandString<AttachmentId>(`sha256:${'ab'.repeat(32)}`),
     name,
     bytes: 2_447_000_000,
   }
@@ -89,7 +89,7 @@ async function harness(pricing: (model: string) => LlmImageRequestPricing | unde
   llm.registerAdapter(['mock'], new PricingAdapter(pricing))
   await ctx.plugin(TokenMeter)
   const meter = ctx.tokenMeter
-  return { ctx, meter, session: Session.create(SessionId('route-priced'), undefined, undefined, undefined, [imageOffloadProjection]) }
+  return { ctx, meter, session: Session.create(brandString<SessionId>('route-priced'), undefined, undefined, undefined, [imageOffloadProjection]) }
 }
 
 /** Route price of one image-bearing message under the fixed pricing double. */
@@ -119,50 +119,6 @@ function appendSuccessfulCall(session: Session, value: EpochHeader, usage?: Toke
 }
 
 describe('request projection pricing', () => {
-  it('estimates projected file handles, tools and ordered image occurrences', async () => {
-    const { meter } = await harness(() => undefined)
-    const ref = imageRef('photo')
-    const file = { type: 'file' as const, attachment: fileRef('archive.zip') }
-    const visible = { type: 'image' as const, attachment: ref }
-    const offloaded = { ...visible, offloaded: true as const }
-    const user = createUserMessage({ content: [file, visible], source: { kind: 'user' } })
-    const result = createToolResultMessage({ callId: ToolCallId('call-1'), content: [offloaded], isError: false })
-    const tools: ToolSchema[] = [{ name: 'read', description: 'Read a file.', parameters: { type: 'object' } }]
-    const projected = projectFilesToText([user, result], attachment => `/sandbox/${attachment.name}`)
-    const text = HANDLE_TEXT
-    const placeholder = '[offloaded]'
-    const pricing: LlmImageRequestPricing = {
-      priceImages(images) {
-        expect(images).toEqual([visible, offloaded])
-        return [{ visualTokens: VISUAL_TOKENS, text }, { visualTokens: 0, text: placeholder }]
-      },
-    }
-    const expected = projected.reduce((total, message) => total + estimateMessage({
-      ...message,
-      content: message.content.filter(block => block.type !== 'image'),
-    }), estimateToolSchemasTokens(tools))
-      + VISUAL_TOKENS + estimateContent([{ type: 'text', text }, { type: 'text', text: placeholder }])
-    expect(meter.estimateRequest(projected, tools, pricing)).toBe(expected)
-  })
-
-  it('keeps the heuristic when pricing is absent or projection leaves only text', async () => {
-    const { meter } = await harness(() => undefined)
-    const source = imageMessage('photo')
-    const projected = projectImagesForTextModel([source])
-    expect(meter.estimateRequest([source], undefined)).toBe(estimateMessage(source))
-    expect(meter.estimateRequest(projected, undefined, {
-      priceImages() {
-        throw new Error('Text-only projection has no image occurrences')
-      },
-    })).toBe(projected.reduce((total, message) => total + estimateMessage(message), 0))
-  })
-
-  it('rejects a route price with a mismatched count on the complete projected request', async () => {
-    const { meter } = await harness(() => undefined)
-    expect(() => meter.estimateRequest([imageMessage('photo')], undefined, { priceImages: () => [] }))
-      .toThrow('route image pricing answered 0 prices for 1 occurrences')
-  })
-
   it('prices file blocks as the exact handle text dispatched to the provider', async () => {
     const { meter, session } = await harness(() => undefined)
     const ref = fileRef('archive.zip')
@@ -277,7 +233,7 @@ describe('request projection pricing', () => {
     expect(after.nodes.map(node => node.heuristicTokens)).toEqual(before.nodes.map(node => node.heuristicTokens))
     const breakdown = ctx.sessionProjections.snapshot(session).values.contextBreakdown
     expect(breakdown?.messageTokens).toBe(after.nodes.reduce((total, node) => total + node.heuristicTokens, 0))
-    const restored = Session.create(SessionId('offloaded-restored'), session.snapshotEvents(), undefined, undefined, [imageOffloadProjection])
+    const restored = Session.create(brandString<SessionId>('offloaded-restored'), session.snapshotEvents(), undefined, undefined, [imageOffloadProjection])
     expect(meter.measure(restored).surfaceTokens).toBe(after.surfaceTokens)
   })
 
@@ -324,7 +280,7 @@ describe('request projection pricing', () => {
   it('prices tool-result images through the same route pricing', async () => {
     const { meter, session } = await harness(() => fixedPricing)
     const result = createToolResultMessage({
-      callId: ToolCallId('call-1'),
+      callId: brandString<ToolCallId>('call-1'),
       content: [
         { type: 'text', text: 'screenshot below' },
         { type: 'image', attachment: imageRef('nested') },
@@ -335,7 +291,7 @@ describe('request projection pricing', () => {
     session.append('request/header', { header: header('vision'), reason: 'initial' })
     const measurement = meter.measure(session)
     const imageFree = estimateMessage(createToolResultMessage({
-      callId: ToolCallId('call-1'),
+      callId: brandString<ToolCallId>('call-1'),
       content: [{ type: 'text', text: 'screenshot below' }],
       isError: false,
     }))

@@ -4,10 +4,11 @@
     "rootDir": "src",
     "outDir": "lib/types"
   },
-  "include": [
-    "src"
-  ],
+  "include": ["src"],
   "references": [
+    {
+      "path": "../../util/brand"
+    },
     {
       "path": "../../../vendor/cosmokit"
     },
@@ -27,7 +28,7 @@
       "path": "../../core/session"
     },
     {
-      "path": "../../session-query/session-query"
+      "path": "../../session/session-projection"
     },
     {
       "path": "../../core/agent"
@@ -40,15 +41,6 @@
     },
     {
       "path": "../compaction-tool-result-pruner"
-    },
-    {
-      "path": "../../boot/config-editor"
-    },
-    {
-      "path": "../../typert/protocol"
-    },
-    {
-      "path": "../../../vendor/loader"
     }
   ]
 }

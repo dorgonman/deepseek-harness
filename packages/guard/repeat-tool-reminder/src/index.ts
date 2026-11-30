@@ -1,5 +1,5 @@
 /**
- * Advisory per-agent repeat-call detector. It enriches post-execute decisions
+ * Advisory per-agent detector for model-direct repeat calls. It enriches post-execute decisions
  * with logged model context without vetoing or rewriting calls. Configuration
  * and chain semantics live in the package README; rationale lives in the
  * repeat-tool-reminder Agent Note.
@@ -19,7 +19,7 @@ declare module '@deepseek-ai/dsh-llm' {
 
 import type { MessageSource } from '@deepseek-ai/dsh-llm'
 import type { UserMessage } from '@deepseek-ai/dsh-session'
-import type { PostToolDecision, ToolExecution } from '@deepseek-ai/dsh-tools'
+import type { PostToolDecision, ToolExecution, ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 
 export const name = 'repeat-tool-reminder'
 
@@ -27,7 +27,7 @@ export const name = 'repeat-tool-reminder'
  * Plugin config, validated by the same-named schemastery schema plus the
  * load-time checks in `apply` (misconfiguration fails loud: an empty
  * `thresholds` list, a non-integer, a value below 2, or a duplicate throws at
- * plugin load, never a silent fall-back). `include`/`exclude` entries are
+ * plugin load, never a silent fall-back). `include`/`exclude`/`restartCountAfter` entries are
  * `*`-wildcard predicates over tool names at call time, not references to
  * registry entries — a pattern matching no currently registered tool is valid
  * (`exclude: [mcp_*]` must stay legal in a deployment that loads no MCP tools).
@@ -40,14 +40,12 @@ export interface Config {
   /** Tool-name patterns transparent to the chain (neither count nor reset). */
   exclude?: string[]
   /**
-   * Maximum consecutive identical repeats tolerated before the chain is
-   * treated as a stuck loop (default 8). At that count the guard blocks the
-   * call — the same `PostToolDecision` blocking a `tools/pre-execute` listener
-   * uses — instead of only reminding, because past the highest reminder
-   * threshold a chain goes silent and the loop runs unbounded. `0` keeps the
-   * guard advisory-only.
+   * Tool-name patterns whose successful calls end the chain without counting,
+   * such as waits and job reads that observe changing state, so repeating them
+   * or repeating a call between them is not reported. Matched before
+   * `include`/`exclude`; a failed call is counted like any other call.
    */
-  blockAfter?: number
+  restartCountAfter?: string[]
   /**
    * Maximum characters of canonical arguments quoted in the DETAILED reminder
    * (default 500). Large payloads (a `write` body, a long command) would
@@ -62,7 +60,7 @@ export const Config: z<Config> = z.object({
   thresholds: z.array(z.number()).default([3, 5, 8]),
   include: z.array(z.string()).default([]),
   exclude: z.array(z.string()).default([]),
-  blockAfter: z.number().default(8),
+  restartCountAfter: z.array(z.string()).default([]),
   argumentsPreviewChars: z.number().default(500),
 })
 
@@ -93,18 +91,6 @@ function detailedReminder(toolName: string, count: number, canonicalArguments: s
     + 'these exact arguments again. Inspect the latest result and choose a '
     + 'different action, different arguments, or finish the task if enough '
     + 'evidence has been gathered.'
-}
-
-/** Feedback returned instead of the tool result once a chain passes the blocking threshold. */
-function blockedReminder(toolName: string, count: number, canonicalArguments: string): string {
-  return 'Repeated tool call blocked:\n'
-    + `- tool: ${toolName}\n`
-    + `- consecutive_calls: ${count}\n`
-    + `- arguments: ${canonicalArguments}\n`
-    + 'This exact call has already run this many times without progress, so it '
-    + 'was not executed again. Do not repeat it. Choose a different action or '
-    + 'different arguments, or finish the task and report what the evidence '
-    + 'gathered so far establishes.'
 }
 
 /**
@@ -170,18 +156,6 @@ function validateThresholds(values: number[]): number[] {
 }
 
 /**
- * Validate `blockAfter` per the fail-loud contract: `0` disables blocking,
- * otherwise the count must be an integer >= 2 so a call is never blocked
- * before it has repeated at least once.
- */
-function validateBlockAfter(value: number): number {
-  if (!Number.isInteger(value) || (value !== 0 && value < 2)) {
-    throw new Error(`repeat-tool-reminder: invalid blockAfter ${value} — must be 0 or an integer >= 2`)
-  }
-  return value
-}
-
-/**
  * Prepend the guard's reminder while preserving every downstream context's
  * source and metadata.
  */
@@ -206,7 +180,7 @@ export function apply(ctx: Context, config: Config): void {
   const thresholdSet = new Set(thresholds)
   const includePatterns = (config.include as string[]).map(wildcardToRegExp)
   const excludePatterns = (config.exclude as string[]).map(wildcardToRegExp)
-  const blockAfter = validateBlockAfter(config.blockAfter as number)
+  const restartPatterns = (config.restartCountAfter as string[]).map(wildcardToRegExp)
   const argumentsPreviewChars = config.argumentsPreviewChars as number
   if (!Number.isInteger(argumentsPreviewChars) || argumentsPreviewChars < 1) {
     throw new Error(`repeat-tool-reminder: invalid argumentsPreviewChars ${argumentsPreviewChars} — must be an integer >= 1`)
@@ -221,17 +195,19 @@ export function apply(ctx: Context, config: Config): void {
   }
 
   /**
-   * Advance the calling agent's chain for one attempt and return the reminder
-   * to deliver, if this attempt's run length hits a configured threshold.
+   * Advance the calling agent's chain for one model-direct attempt and return
+   * the reminder at a configured threshold. Nested executions neither count nor reset.
    * Counting happens here — in post-execute — because denied calls also flow
    * through this waterfall (`ToolRuntime.execute` routes a deny through the
    * same pipeline), and a model hammering a denied call is exactly the loop
    * worth breaking.
    */
-  function observe(exec: ToolExecution): UserMessage | undefined {
-    // A direct `ctx.tools.execute()` caller has no model to remind and no id
-    // to key on; only agent-loop calls participate.
-    if (!exec.agent) return undefined
+  function observe(exec: ToolExecution, result: Readonly<ToolExecutionResult>): UserMessage | undefined {
+    if (!exec.agent || exec.parent !== undefined) return undefined
+    if (!result.isError && restartPatterns.some(pattern => pattern.test(exec.name))) {
+      chains.delete(exec.agent)
+      return undefined
+    }
     if (!tracked(exec.name)) return undefined
     const canonical = canonicalize(exec.arguments)
     const key = JSON.stringify([exec.name, canonical])
@@ -248,40 +224,17 @@ export function apply(ctx: Context, config: Config): void {
     })
   }
 
-  /**
-   * The blocking decision for one attempt whose run length passed `blockAfter`,
-   * or undefined when the chain is still within the tolerated run. The count
-   * must already have advanced (via {@link observe}) so the block fires on the
-   * attempt that would have been the `blockAfter`-th identical call.
-   */
-  function blocking(exec: ToolExecution): PostToolDecision | undefined {
-    if (blockAfter === 0) return undefined
-    const chain = exec.agent === undefined ? undefined : chains.get(exec.agent)
-    if (chain === undefined || chain.count < blockAfter) return undefined
-    const canonical = canonicalize(exec.arguments)
-    return {
-      kind: 'block',
-      feedback: [{
-        type: 'text',
-        text: blockedReminder(exec.name, chain.count, previewArguments(canonical, argumentsPreviewChars)),
-      }],
-    }
-  }
-
-  // Observe-and-enrich: count first (state advances regardless of the
-  // downstream outcome), DELEGATE so a later listener can still block or
+  // Observe-and-enrich, never veto: count first (state advances regardless of
+  // the downstream outcome), DELEGATE so a later listener can still block or
   // replace, then fold the reminder onto whatever came back — additionalContexts
-  // rides both decision variants, so a blocked call still gets the nudge. Once a
-  // chain passes `blockAfter`, the call is replaced with a block decision
-  // instead of executing again.
-  ctx.on('tools/post-execute', async (exec, _result, next): Promise<PostToolDecision> => {
-    const reminder = observe(exec)
+  // rides both decision variants, so a blocked call still gets the nudge.
+  ctx.on('tools/post-execute', async (exec, result, next): Promise<PostToolDecision> => {
+    const reminder = observe(exec, result)
     const downstream = await next()
-    const block = blocking(exec)
-    if (block !== undefined) return block
     if (!reminder) return downstream
     return { ...downstream, additionalContexts: prependContext(reminder, downstream.additionalContexts) }
   })
+
   // A user interjection changes the context; repetition across it is not a
   // loop. Pure reset hook: always delegates (attaching nothing, vetoing
   // nothing).
