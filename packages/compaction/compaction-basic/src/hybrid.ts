@@ -19,7 +19,7 @@
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import BasicCompactionEngine from '@deepseek-ai/dsh-compaction-basic'
 import { BlockAssembler, LlmError } from '@deepseek-ai/dsh-llm'
-import type { ContentBlock, GenerateOptions, Message, TokenUsage } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock, GenerateOptions, Message, RequestMessage, TokenUsage } from '@deepseek-ai/dsh-llm'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 import type {} from '@deepseek-ai/dsh-token-meter'
 import { resolveTargetPolicy } from './config.ts'
@@ -121,17 +121,18 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
     }
     const meter = this.ctx.tokenMeter
     const instructionTokens = meter.estimateMessage(INSTRUCTION_MESSAGE as never)
-    const chunks: Message[][] = []
-    let current: Message[] = []
+    const chunks: RequestMessage[][] = []
+    let current: RequestMessage[] = []
     let currentTokens = 0
     for (const group of turnGroups(input.messages)) {
-      const tokens = group.reduce((total, message) => total + meter.estimateMessage(message), 0)
+      const rendered = renderTranscript(group)
+      const tokens = meter.estimateMessage(rendered)
       if (current.length > 0 && instructionTokens + currentTokens + tokens > budget) {
         chunks.push(current)
         current = []
         currentTokens = 0
       }
-      current.push(...group)
+      current.push(rendered)
       currentTokens += tokens
     }
     if (current.length > 0) chunks.push(current)
@@ -149,8 +150,8 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
         provider: target.provider,
         model: target.model,
         messages: [...messages, INSTRUCTION_MESSAGE],
-        toolHistory: agent.session.toolHistory(),
-        ...index === 0 && input.tools !== undefined ? { tools: [...input.tools] } : {},
+        // Tools and tool history stay off the auxiliary request: a resident
+        // native route accepts message roles only, and the summary is text.
         maxTokens,
         sessionId: agent.session.id,
         purpose: 'compaction',
@@ -180,6 +181,28 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
       ...usage === undefined ? {} : { usage },
     }
   }
+}
+
+/**
+ * Render one turn as a single user message with plain text only.
+ * A resident native route accepts message roles but not tool calls or tool
+ * results as structured content, so the region is replayed as a transcript.
+ * @param messages - one turn-aligned group of the replayed surface.
+ * @returns a user message whose text is the rendered transcript.
+ */
+export function renderTranscript(messages: readonly Message[]): RequestMessage {
+  const lines = ['Session history excerpt:'];
+  for (const message of messages) {
+    const parts: string[] = [];
+    for (const block of message.content) {
+      if (block.type === 'text') parts.push(block.text)
+      else if (block.type === 'tool-call') parts.push(`[tool call ${block.name}] ${block.arguments}`)
+      else if (block.type === 'reasoning') parts.push('[reasoning omitted]')
+      else parts.push(`[${block.type}]`)
+    }
+    if (parts.length > 0) lines.push('', '### ' + message.role, parts.join('\n'));
+  }
+  return { role: 'user', content: [{ type: 'text', text: lines.join('\n') }] };
 }
 
 /** Sum two provider usage records field by field, keeping optional counters absent. */
