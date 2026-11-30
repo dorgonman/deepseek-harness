@@ -31,6 +31,8 @@ const POLICY_CONFIG_KEYS = [
   'summarizationProvider',
   'summarizationModel',
   'maxTokens',
+  'summarizerInputPriceFactor',
+  'summarizerContextSafetyTokens',
   'compactionRetries',
   'maxOverflowRetries',
 ] as const
@@ -102,6 +104,8 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
     summarizationProvider: config.summarizationProvider ?? '',
     summarizationModel: config.summarizationModel ?? '',
     maxTokens,
+    summarizerInputPriceFactor: config.summarizerInputPriceFactor ?? 1,
+    summarizerContextSafetyTokens: config.summarizerContextSafetyTokens ?? 0,
     compactionRetries: config.compactionRetries ?? 1,
     maxOverflowRetries: config.maxOverflowRetries ?? 1,
     modelPolicies,
@@ -133,6 +137,8 @@ export function resolveTargetPolicy(
     summarizationProvider: override?.summarizationProvider ?? config.summarizationProvider,
     summarizationModel: override?.summarizationModel ?? config.summarizationModel,
     maxTokens: override?.maxTokens ?? config.maxTokens,
+    summarizerInputPriceFactor: override?.summarizerInputPriceFactor ?? config.summarizerInputPriceFactor,
+    summarizerContextSafetyTokens: override?.summarizerContextSafetyTokens ?? config.summarizerContextSafetyTokens,
     compactionRetries: override?.compactionRetries ?? config.compactionRetries,
     maxOverflowRetries: override?.maxOverflowRetries ?? config.maxOverflowRetries,
   })
@@ -283,6 +289,8 @@ function validatePolicy(
   const retainRatio = config.retainRatio
   const retainTokens = config.retainTokens
   const maxTokens = config.maxTokens
+  const summarizerInputPriceFactor = config.summarizerInputPriceFactor
+  const summarizerContextSafetyTokens = config.summarizerContextSafetyTokens
   const compactionRetries = config.compactionRetries
   const maxOverflowRetries = config.maxOverflowRetries
   if (thresholdRatio !== undefined) assertRatio(`${name}.thresholdRatio`, thresholdRatio)
@@ -293,6 +301,15 @@ function validatePolicy(
     throw new Error(`${name}: retainRatio and retainTokens are mutually exclusive`)
   }
   if (maxTokens !== undefined) assertPositiveInteger(`${name}.maxTokens`, maxTokens)
+  if (summarizerInputPriceFactor !== undefined && (
+    typeof summarizerInputPriceFactor !== 'number' || !Number.isFinite(summarizerInputPriceFactor)
+    || summarizerInputPriceFactor < 1
+  )) {
+    throw new Error(`${name}.summarizerInputPriceFactor must be a finite number >= 1`)
+  }
+  if (summarizerContextSafetyTokens !== undefined) {
+    assertNonNegativeInteger(`${name}.summarizerContextSafetyTokens`, summarizerContextSafetyTokens)
+  }
   if (compactionRetries !== undefined) {
     assertNonNegativeInteger(`${name}.compactionRetries`, compactionRetries)
   }
