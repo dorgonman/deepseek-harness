@@ -221,7 +221,7 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
       const message = error instanceof Error ? error.message : ''
       // A route refusal (rendered prompt too large) and a truncated summary both
       // mean the chunk is too big for its 1024-token answer: shrink and retry.
-      const retryable = /exceed the configured native context|context_exceeded|truncated at the token cap|MAX_TOKENS/i.test(message)
+      const retryable = /exceed the configured native context|context_exceeded|truncated at the token cap|MAX_TOKENS|connection error/i.test(message)
       if (!retryable) throw error
       const parts = splitChunk(messages)
       if (parts === undefined) throw error
