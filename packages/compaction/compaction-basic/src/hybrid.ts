@@ -63,6 +63,12 @@ export interface HybridSummaryChunk {
   readonly messages: number
   readonly estimatedInputTokens: number
   readonly maxTokens: number
+  /** If true, this chunk is a planned top-level chunk; false for split descendants. */
+  readonly planned?: boolean
+  /** Number of dispatch attempts (1 for first try, 2+ for retries). */
+  readonly attempts?: number
+  /** True if this chunk succeeded; false if it's part of error tracking. */
+  readonly success?: boolean
 }
 
 /** Classified kind of a chunk dispatch failure. */
@@ -90,9 +96,13 @@ export function classifyChunkFailure(error: unknown): ChunkFailureKind {
     if (name === 'AbortError') return 'cancelled'
   }
   // LlmError carries a typed `code` for structured failures (inherited from HarnessError).
+  // Prefer normalized codes over message matching.
   if (error instanceof LlmError) {
     const code = error.code
     if (code === 'AUTH' || code === 'UNAUTHORIZED' || code === 'FORBIDDEN') return 'auth_error'
+    if (code === 'ABORTED') return 'cancelled'
+    if (code === 'CONTEXT_WINDOW_EXCEEDED') return 'context_refusal'
+    if (code === 'TRANSPORT') return 'transport_error'
     // MAX_TOKENS is surfaced as a synthetic LlmError by finishError().
     if (code === 'MAX_TOKENS') return 'output_truncated'
   }
@@ -214,14 +224,21 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
     const requested: HybridSummaryChunk[] = []
     const rawOutput: ContentBlock[] = []
     let usage: TokenUsage | undefined
+    let totalAttempts = 0
+    let successfulLeaves = 0
     for (const [index, messages] of chunks.entries()) {
       const estimate = instructionTokens + messages.reduce(
         (total, message) => total + meter.estimateMessage(message), 0,
       )
-      requested.push({ index, messages: messages.length, estimatedInputTokens: estimate, maxTokens })
+      requested.push({ index, messages: messages.length, estimatedInputTokens: estimate, maxTokens, planned: true })
       const dispatched = await this.dispatchChunks(
         agent, target, messages, maxTokens, DEFAULT_SPLIT_DEPTH_BUDGET, signal,
       )
+      // Count attempts and successful leaves for diagnostics
+      for (const chunk of dispatched.chunks) {
+        totalAttempts += chunk.attempts ?? 1
+        if (chunk.success !== false) successfulLeaves++
+      }
       requested.push(...dispatched.chunks)
       rawOutput.push(...dispatched.blocks)
       if (dispatched.usage !== undefined) usage = mergeUsage(usage, dispatched.usage)
@@ -231,8 +248,9 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
     if (!summary.some(block => block.text.trim().length > 0)) {
       throw new Error('hybrid compaction: summarizer produced no summary text')
     }
-    this.ctx.logger.info(`compaction: hybrid summarized ${requested.length} chunk(s) `
-      + JSON.stringify(requested))
+    const plannedChunks = requested.filter(c => c.planned).length
+    this.ctx.logger.info(`compaction: hybrid summarized ${plannedChunks} planned chunk(s), `
+      + `${totalAttempts} total attempt(s), ${successfulLeaves} successful leaf/leaves`)
     return {
       summary,
       rawOutput,
@@ -254,8 +272,9 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
    * - `transport_error`: re-dispatch the **same** chunk without splitting.
    *   Transport failures are not content problems; splitting on them would
    *   silently lose the second half when only the first half succeeds before
-   *   the next drop.  Transport retry is a single attempt; if it fails again the
-   *   error is rethrown.
+   *   the next drop.  Transport retry is a single attempt; if it fails again
+   *   the latest error (not the first) is thrown so terminal AUTH/abort is
+   *   preserved.
    * - `auth_error` or `cancelled`: propagate immediately without retry or
    *   split.  An authentication failure cannot be resolved by content changes,
    *   and a cancelled signal must not trigger further dispatches.
@@ -277,6 +296,11 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
     splitDepthBudget: number,
     signal: AbortSignal | undefined,
   ): Promise<{ blocks: ContentBlock[]; usage: TokenUsage | undefined; chunks: HybridSummaryChunk[] }> {
+    // Check cancellation before initial dispatch
+    if (signal?.aborted) {
+      throw new Error('AbortError', { cause: signal.reason })
+    }
+
     const attempt = async (part: RequestMessage[]): Promise<{ blocks: ContentBlock[]; usage: TokenUsage | undefined }> => {
       const options: GenerateOptions = {
         provider: target.provider,
@@ -297,6 +321,7 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
     }
 
     let result: { blocks: ContentBlock[]; usage: TokenUsage | undefined }
+    let attempts = 1
     try {
       result = await attempt(messages)
     } catch (error: unknown) {
@@ -311,12 +336,18 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
         case 'transport_error': {
           // Connection dropped after generation started.  The content fits the
           // window; retry the same chunk once without splitting.
+          // Check cancellation before retry
+          if (signal?.aborted) {
+            throw new Error('AbortError', { cause: signal.reason })
+          }
+          attempts = 2
           try {
             result = await attempt(messages)
-          } catch {
-            // Second attempt also failed; propagate the original error so the
-            // caller sees a consistent picture.
-            throw error
+          } catch (retryError: unknown) {
+            // Second attempt failed; throw the latest error (which may be a
+            // terminal AUTH or cancellation) rather than the first transport
+            // error, so callers see the actual terminal state.
+            throw retryError
           }
           break
         }
@@ -334,7 +365,14 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
           const parts = splitChunk(messages)
           if (parts === undefined) throw error
           const nextBudget = splitDepthBudget - 1
+          // Check cancellation before each split child dispatch
+          if (signal?.aborted) {
+            throw new Error('AbortError', { cause: signal.reason })
+          }
           const left = await this.dispatchChunks(agent, target, parts[0], maxTokens, nextBudget, signal)
+          if (signal?.aborted) {
+            throw new Error('AbortError', { cause: signal.reason })
+          }
           const right = await this.dispatchChunks(agent, target, parts[1], maxTokens, nextBudget, signal)
           return {
             blocks: [...left.blocks, ...right.blocks],
@@ -355,9 +393,15 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
     const estimate = messages.reduce(
       (total, message) => total + this.ctx.tokenMeter.estimateMessage(message), 0,
     )
+    // Validate that every successful leaf produces nonempty summary text.
+    // One empty leaf must not be hidden by another successful leaf.
+    const textBlocks = result.blocks.filter((block): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')
+    if (!textBlocks.some(block => block.text.trim().length > 0)) {
+      throw new Error('hybrid compaction: leaf chunk produced no summary text')
+    }
     return {
       ...result,
-      chunks: [{ index: 0, messages: messages.length, estimatedInputTokens: estimate, maxTokens }],
+      chunks: [{ index: 0, messages: messages.length, estimatedInputTokens: estimate, maxTokens, attempts, success: true }],
     }
   }
 }

@@ -291,6 +291,21 @@ describe('classifyChunkFailure', () => {
     expect(classifyChunkFailure(err)).toBe('auth_error')
   })
 
+  it('classifies LlmError CONTEXT_WINDOW_EXCEEDED as context_refusal', () => {
+    const err = new LlmError('prompt too large', 'CONTEXT_WINDOW_EXCEEDED')
+    expect(classifyChunkFailure(err)).toBe('context_refusal')
+  })
+
+  it('classifies LlmError TRANSPORT as transport_error', () => {
+    const err = new LlmError('connection dropped', 'TRANSPORT')
+    expect(classifyChunkFailure(err)).toBe('transport_error')
+  })
+
+  it('classifies LlmError ABORTED as cancelled', () => {
+    const err = new LlmError('request aborted', 'ABORTED')
+    expect(classifyChunkFailure(err)).toBe('cancelled')
+  })
+
   it('classifies a MAX_TOKENS plain error as output_truncated', () => {
     const err = Object.assign(
       new Error('summarization truncated at the token cap (incomplete checkpoint)'),
@@ -541,6 +556,48 @@ describe('hybrid chunk retry contract', () => {
         .join('\n')
       expect(allText).toContain('部署審閱紀錄')
       expect(harness.events).toContain('compaction/summary')
+    } finally {
+      await harness.dispose()
+    }
+  }, 120_000)
+
+  /**
+   * Empty leaf validation: first chunk produces valid summary, second chunk
+   * returns empty text (or only whitespace).
+   * Expected: the entire compaction fails; no partial checkpoint is committed.
+   */
+  it('fails the entire compaction when one leaf returns empty text', async () => {
+    // First chunk returns valid summary; second chunk returns empty text.
+    let callCount = 0
+    const summarizer = new SummarizerAdapter()
+    vi.spyOn(summarizer, 'stream').mockImplementation(async function *(_options) {
+      callCount += 1
+      yield { type: 'block-start' as const, index: 0, blockType: 'text' as const }
+      if (callCount === 1) {
+        yield {
+          type: 'block-end' as const, index: 0,
+          block: { type: 'text' as const, text: '## Primary Request\n- first chunk ok' },
+        }
+      } else {
+        // Second chunk returns empty or whitespace-only text
+        yield {
+          type: 'block-end' as const, index: 0,
+          block: { type: 'text' as const, text: '   ' },
+        }
+      }
+      yield { type: 'finish' as const, reason: { kind: 'stop' as const } }
+    } as typeof summarizer.stream)
+
+    const harness = await mount(summarizer)
+    try {
+      await seed(harness)
+      const before = surfaceOf(harness.agent)
+      await expect(
+        harness.engine.compactNow(harness.agent, new AbortController().signal),
+      ).rejects.toThrow(/no summary text/)
+      // Surface must be unchanged.
+      expect(surfaceOf(harness.agent)).toBe(before)
+      expect(harness.events).not.toContain('compaction/summary')
     } finally {
       await harness.dispose()
     }
