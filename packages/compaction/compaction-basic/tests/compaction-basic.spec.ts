@@ -2705,3 +2705,228 @@ describe('route-priced image pressure', () => {
     expect(summaryEvent?.data.shadowedTokenCount).toBe(shadowedHeuristic)
   })
 })
+
+class CountingAdapter extends ContextAdapter {
+  calls = 0
+  lastOptions: GenerateOptions | undefined
+
+  override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    this.calls += 1
+    this.lastOptions = options
+    yield { type: 'block-start', index: 0, blockType: 'text' }
+    yield { type: 'text-delta', index: 0, text: 'summary' }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+}
+
+describe('retired preset field migration', () => {
+  function countingContext(providers: readonly string[]): {
+    ctx: Context
+    adapters: Map<string, CountingAdapter>
+  } {
+    const ctx = new Context()
+    void new LlmRuntime(ctx)
+    new SessionProjectionRegistry(ctx)
+    void new TokenMeter(ctx)
+    const adapters = new Map<string, CountingAdapter>()
+    for (const provider of providers) {
+      const adapter = new CountingAdapter(1_000)
+      adapters.set(provider, adapter)
+      ctx.llm.registerAdapter([provider], adapter)
+    }
+    return { ctx, adapters }
+  }
+
+  it('keeps the fixed summary route under the legacy no-fallback policy', () => {
+    const config = resolveConfig({
+      summarizationProvider: 'summary-provider',
+      summarizationModel: 'summary-model',
+      summarizationFallback: 'error',
+    } as never)
+
+    expect(config).toMatchObject({
+      summarizationProvider: 'summary-provider',
+      summarizationModel: 'summary-model',
+    })
+    expect(resolveTargetPolicy(config, { provider: MODEL, model: MODEL })).toMatchObject({
+      summarizationProvider: 'summary-provider',
+      summarizationModel: 'summary-model',
+    })
+  })
+
+  it('refuses a missing summary route under the legacy no-fallback policy without dispatching a summary', () => {
+    const { ctx, adapters } = countingContext([MODEL])
+
+    expect(() => new BasicCompactionEngine(ctx, {
+      auto: false,
+      summarizationFallback: 'error',
+    } as never)).toThrow(/summarizationFallback "error" requires a fixed summary route/)
+    for (const adapter of adapters.values()) expect(adapter.calls).toBe(0)
+  })
+
+  it('refuses a cleared summary route under the legacy no-fallback policy', () => {
+    expect(() => resolveConfig({
+      summarizationProvider: '',
+      summarizationModel: '',
+      summarizationFallback: 'error',
+    } as never)).toThrow(/summarizationProvider and summarizationModel are empty/)
+  })
+
+  it('refuses a nested policy that clears the inherited route under the legacy no-fallback policy', () => {
+    expect(() => resolveConfig({
+      summarizationProvider: 'default-provider',
+      summarizationModel: 'default-model',
+      summarizationFallback: 'error',
+      modelPolicies: [{
+        provider: 'other-provider',
+        model: MODEL,
+        summarizationProvider: '',
+        summarizationModel: '',
+      }],
+    } as never)).toThrow(
+      /modelPolicies\[0\]: summarizationFallback "error" requires a fixed summary route/,
+    )
+  })
+
+  it('refuses a nested policy without a route under its own legacy no-fallback policy', () => {
+    expect(() => resolveConfig({
+      modelPolicies: [{
+        provider: 'other-provider',
+        model: MODEL,
+        summarizationFallback: 'error',
+      }],
+    } as never)).toThrow(
+      /modelPolicies\[0\]: summarizationFallback "error" requires a fixed summary route/,
+    )
+  })
+
+  it('summarizes through the fixed route instead of the conversation provider', async () => {
+    const { ctx, adapters } = countingContext([MODEL, 'summary-provider'])
+    const compact = new BasicCompactionEngine(ctx, {
+      auto: false,
+      headroomTokens: 0,
+      maxTokens: 1_024,
+      thresholdRatio: 0.5,
+      retainTokens: 180,
+      summarizationProvider: 'summary-provider',
+      summarizationModel: 'summary-model',
+      summarizationFallback: 'error',
+    } as never)
+    const session = conversation(3)
+
+    await expect(compact.compactIfNeeded(agent(session, MODEL), 'pressure', SIGNAL))
+      .resolves.not.toBeNull()
+    expect(adapters.get('summary-provider')?.calls).toBe(1)
+    expect(adapters.get(MODEL)?.calls).toBe(0)
+    expect(adapters.get('summary-provider')?.lastOptions).toMatchObject({
+      provider: 'summary-provider',
+      model: 'summary-model',
+    })
+  })
+
+  it.each([
+    [{ incremental: true }, /retired "incremental" is enabled/],
+    [{ incremental: 'yes' }, /retired "incremental" must be a boolean/],
+    [{ factLedger: true }, /retired "factLedger" select the fact ledger/],
+    [{ factLedger: true, factMaxClaims: 64 }, /retired "factLedger", "factMaxClaims" select the fact ledger/],
+    [{ factLedger: 'yes' }, /retired "factLedger" must be a boolean/],
+    [{ summarizationMode: 'resident-preferred' }, /retired "summarizationMode" select resident summary transport/],
+    [
+      { summarizationMode: 'resident-preferred', residentGatewayId: 'local-kinf' },
+      /retired "summarizationMode", "residentGatewayId" select resident summary transport/,
+    ],
+    [{ summarizationMode: 'resident' }, /retired "summarizationMode" must be "fixed" or "resident-preferred"/],
+    [{ adaptiveHeadroom: 'pressure' }, /retired "adaptiveHeadroom" is "pressure"/],
+    [{ adaptiveHeadroom: 'adaptive' }, /retired "adaptiveHeadroom" must be "pressure" or "pressure-and-summary"/],
+  ])('refuses the enabled unsupported policy %j', (config, pattern) => {
+    expect(() => resolveConfig(config as never)).toThrow(pattern)
+  })
+
+  it('normalizes inert retired values to the current defaults', () => {
+    const config = resolveConfig({
+      headroomTokens: 4_096,
+      incremental: false,
+      factLedger: false,
+      factMaxClaims: 64,
+      factMaxClaimChars: 2_000,
+      summarizationMode: 'fixed',
+      residentGatewayId: 'local-kinf',
+      residentMaxAgeMs: 30_000,
+      summarizationFallback: 'latest-route',
+      adaptiveHeadroom: 'pressure',
+    } as never)
+
+    expect(config).toEqual({
+      thresholdRatio: 0.8,
+      headroomTokens: 4_096,
+      retainRatio: 0.16,
+      summarizationProvider: '',
+      summarizationModel: '',
+      maxTokens: 4_096,
+      summarizerInputPriceFactor: 1,
+      summarizerContextSafetyTokens: 0,
+      compactionRetries: 1,
+      maxOverflowRetries: 1,
+      modelPolicies: [],
+      auto: true,
+    })
+  })
+
+  it.each([
+    [{ summarizationFallback: 'strict' }, /retired "summarizationFallback" must be "error" or "latest-route"/],
+    [{ summarizationFallback: 1 }, /retired "summarizationFallback" must be "error" or "latest-route"/],
+  ])('refuses an unsupported legacy fallback value %j', (config, pattern) => {
+    expect(() => resolveConfig(config as never)).toThrow(pattern)
+  })
+
+  it('still rejects unknown keys', () => {
+    expect(() => resolveConfig({ thresholdRato: 0.5 } as never))
+      .toThrow(/BasicCompactionConfig: unknown key "thresholdRato"/)
+    expect(() => resolveConfig({ models: {} } as never))
+      .toThrow(/BasicCompactionConfig: unknown key "models"/)
+    expect(() => resolveConfig({
+      modelPolicies: [{ provider: MODEL, model: MODEL, incremental: true }],
+    } as never)).toThrow(/modelPolicies\[0\]: unknown key "incremental"/)
+  })
+
+  it('keeps an own __proto__ key visible without changing the prototype', () => {
+    const hostile = JSON.parse(
+      '{"__proto__":{"summarizationProvider":"inherited-provider"},'
+      + '"summarizationProvider":"own-provider","summarizationModel":"own-model"}',
+    ) as BasicCompactionConfig
+
+    expect(Object.hasOwn(hostile, '__proto__')).toBe(true)
+    expect(Object.getPrototypeOf(hostile)).toBe(Object.prototype)
+    expect(() => resolveConfig(hostile)).toThrow(/BasicCompactionConfig: unknown key "__proto__"/)
+    expect(Object.getPrototypeOf(hostile)).toBe(Object.prototype)
+  })
+
+  it('ignores inherited configuration values', () => {
+    const inherited = Object.create({
+      summarizationProvider: 'inherited-provider',
+      summarizationModel: 'inherited-model',
+      summarizationFallback: 'error',
+    }) as BasicCompactionConfig
+    inherited.headroomTokens = 4_096
+
+    const resolved = resolveConfig(inherited)
+    expect(resolved.summarizationProvider).toBe('')
+    expect(resolved.summarizationModel).toBe('')
+    expect(resolved.headroomTokens).toBe(4_096)
+  })
+
+  it('does not mutate the caller configuration', () => {
+    const input = {
+      summarizationProvider: 'own-provider',
+      summarizationModel: 'own-model',
+      summarizationFallback: 'error',
+      modelPolicies: [{ provider: MODEL, model: MODEL, headroomTokens: 32 }],
+    }
+    const snapshot = structuredClone(input)
+
+    const resolved = resolveConfig(input)
+    expect(input).toEqual(snapshot)
+    expect(input.modelPolicies[0]).not.toHaveProperty('maxTokens')
+    expect(resolved.modelPolicies[0]).toMatchObject({ headroomTokens: 32, maxTokens: 32 })
+  })
+})

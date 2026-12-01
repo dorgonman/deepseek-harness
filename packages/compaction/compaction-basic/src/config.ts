@@ -62,46 +62,337 @@ export class TargetPressureConfigError extends Error {
   }
 }
 
-/** Obsolete configuration keys removed in harness updates but potentially persisted in presets. */
-const OBSOLETE_BASIC_COMPACT_CONFIG_KEYS: ReadonlySet<string> = new Set([
-  'summarizationFallback', // Removed in bbb8f83327
-  'incremental', // Removed in bbb8f83327
-  'factLedger', // Removed in bbb8f83327
-  'factMaxClaims', // Removed in bbb8f83327
-  'factMaxClaimChars', // Removed in bbb8f83327
-  'summarizationMode', // Removed in bbb8f83327
-  'residentGatewayId', // Removed in bbb8f83327
-  'residentPinnedNodeId', // Removed in bbb8f83327
-  'residentAllowedNodeIds', // Removed in bbb8f83327
-  'residentPreferredVariantIds', // Removed in bbb8f83327
-  'residentProvider', // Removed in bbb8f83327
-  'residentMaxAgeMs', // Removed in bbb8f83327
-  'residentObservationRoutes', // Removed in bbb8f83327
-  'adaptiveHeadroom', // Removed in bbb8f83327
-])
-
-/** Obsolete model policy keys removed in harness updates but potentially persisted in presets. */
-const OBSOLETE_MODEL_POLICY_KEYS: ReadonlySet<string> = new Set([
-  'summarizationFallback', // Removed in bbb8f83327
-])
+/** Legacy summary fallback policies the retired `summarizationFallback` key accepted. */
+type LegacyFallbackPolicy = 'latest-route' | 'error'
 
 /**
- * Strip obsolete fields from an untrusted configuration to support migration
- * from persisted presets that reference removed schema keys.
- * @param config - untrusted configuration that may contain obsolete keys.
- * @returns a shallow copy with obsolete keys removed.
+ * The retired fallback policies a persisted preset may still carry. `error`
+ * refused the conversation-route fallback; `latest-route` is the behavior the
+ * current engine implements unconditionally.
  */
-function migrateObsoleteKeys<T extends Record<string, unknown>>(
-  config: T,
-  obsoleteKeys: ReadonlySet<string>,
-): T {
-  const migrated: Record<string, unknown> = {}
-  for (const [key, value] of Object.entries(config)) {
-    if (!obsoleteKeys.has(key)) {
-      migrated[key] = value
-    }
+const LEGACY_FALLBACK_POLICIES: ReadonlySet<string> = new Set(['latest-route', 'error'])
+
+/**
+ * Retired service keys that only selected resident summary transport. They
+ * carry no behavior unless the same scope selects
+ * `summarizationMode: resident-preferred`.
+ */
+const RESIDENT_RETIRED_KEYS: readonly string[] = [
+  'residentGatewayId',
+  'residentPinnedNodeId',
+  'residentAllowedNodeIds',
+  'residentPreferredVariantIds',
+  'residentProvider',
+  'residentMaxAgeMs',
+  'residentObservationRoutes',
+]
+
+/** Retired service keys that configured the retired fact ledger. */
+const FACT_LEDGER_RETIRED_KEYS: readonly string[] = [
+  'factLedger',
+  'factMaxClaims',
+  'factMaxClaimChars',
+]
+
+/** One scope's normalized configuration and the legacy fallback policy it selects. */
+interface NormalizedScope {
+  /** Detached own-key copy of the untrusted scope. */
+  readonly config: Record<string, unknown>
+  /** Legacy fallback policy this scope selects; `undefined` when it selects none. */
+  readonly fallback: LegacyFallbackPolicy | undefined
+}
+
+/** One exact-target override with the legacy fallback policy it selects. */
+interface NormalizedPolicy {
+  /** The validated exact-target override. */
+  readonly policy: ModelCompactPolicyConfig
+  /** Legacy fallback policy this scope selects; `undefined` when it selects none. */
+  readonly fallback: LegacyFallbackPolicy | undefined
+}
+
+/** The summary route one scope names. */
+interface SummaryPair {
+  /** Summary provider of the scope. */
+  readonly provider: string
+  /** Summary model of the scope. */
+  readonly model: string
+}
+
+/**
+ * Read one own key of an untrusted scope. Inherited properties are ignored,
+ * so a polluted prototype cannot answer a configuration read.
+ * @param source - untrusted scope.
+ * @param key - key to read.
+ * @returns the own value, or `undefined` when the scope carries no own value.
+ */
+function ownValue(source: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(source, key) ? source[key] : undefined
+}
+
+/**
+ * Copy the own enumerable keys of an untrusted scope into a prototype-free
+ * object.
+ *
+ * The copy has a null prototype, so an own `__proto__` key stays an ordinary
+ * own property instead of reassigning the copy's prototype, and no inherited
+ * property answers a configuration read. Every key is defined rather than
+ * assigned, so `__proto__` cannot reach the inherited setter either.
+ * @param source - untrusted scope whose own enumerable keys are copied.
+ * @param skip - keys the caller consumed and does not want in the copy.
+ * @returns detached copy holding exactly the own enumerable keys of the scope.
+ */
+function copyOwnKeys(source: Record<string, unknown>, skip: ReadonlySet<string>): Record<string, unknown> {
+  const copy = Object.create(null) as Record<string, unknown>
+  for (const key of Object.keys(source)) {
+    if (skip.has(key)) continue
+    Object.defineProperty(copy, key, {
+      value: source[key],
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    })
   }
-  return migrated as T
+  return copy
+}
+
+/** Format retired field names for one failure message. */
+function formatFields(fields: readonly string[]): string {
+  return fields.map(field => `"${field}"`).join(', ')
+}
+
+/**
+ * Consume the retired `summarizationFallback` key of one scope.
+ *
+ * `error` is a live constraint: the legacy engine refused the
+ * conversation-route fallback, so the scope needs a fixed summary route.
+ * `latest-route` is the behavior the current engine implements
+ * unconditionally. Any other value is refused.
+ * @param source - untrusted scope.
+ * @param consumed - keys this scope consumed.
+ * @param name - scope name used in failure messages.
+ * @returns the legacy fallback policy this scope selects.
+ */
+function takeFallbackPolicy(
+  source: Record<string, unknown>,
+  consumed: Set<string>,
+  name: string,
+): LegacyFallbackPolicy | undefined {
+  const value = ownValue(source, 'summarizationFallback')
+  if (value === undefined) return undefined
+  consumed.add('summarizationFallback')
+  if (typeof value !== 'string' || !LEGACY_FALLBACK_POLICIES.has(value)) {
+    throw new Error(
+      `${name}: retired "summarizationFallback" must be "error" or "latest-route"; `
+      + 'remove the key to keep the current conversation-route fallback',
+    )
+  }
+  return value as LegacyFallbackPolicy
+}
+
+/**
+ * Consume the retired `incremental` key of one scope.
+ *
+ * `false` matches the current engine, which always compacts the whole
+ * surface. `true` selected incremental compaction, which this build does not
+ * implement, so it is refused instead of silently ignored.
+ * @param source - untrusted scope.
+ * @param consumed - keys this scope consumed.
+ * @param name - scope name used in failure messages.
+ */
+function takeIncrementalPolicy(
+  source: Record<string, unknown>,
+  consumed: Set<string>,
+  name: string,
+): void {
+  const value = ownValue(source, 'incremental')
+  if (value === undefined) return
+  consumed.add('incremental')
+  if (value !== true && value !== false) {
+    throw new Error(
+      `${name}: retired "incremental" must be a boolean; `
+      + 'remove the key to keep the current full-surface compaction',
+    )
+  }
+  if (!value) return
+  throw new Error(
+    `${name}: retired "incremental" is enabled, but incremental compaction is not supported by this build; `
+    + 'remove "incremental" to keep the current full-surface compaction',
+  )
+}
+
+/**
+ * Consume the retired fact ledger keys of one scope.
+ *
+ * The ledger and its limits carried behavior only while the ledger was
+ * enabled, so a disabled ledger and its limits are inert and normalize away.
+ * An enabled ledger selected a fact view this build does not implement, so it
+ * is refused instead of silently ignored.
+ * @param source - untrusted scope.
+ * @param consumed - keys this scope consumed.
+ * @param name - scope name used in failure messages.
+ */
+function takeFactLedgerPolicy(
+  source: Record<string, unknown>,
+  consumed: Set<string>,
+  name: string,
+): void {
+  const present = FACT_LEDGER_RETIRED_KEYS.filter(key => Object.hasOwn(source, key))
+  if (present.length === 0) return
+  for (const key of present) consumed.add(key)
+  const ledger = ownValue(source, 'factLedger')
+  if (ledger === undefined || ledger === false) return
+  if (ledger !== true) {
+    throw new Error(
+      `${name}: retired "factLedger" must be a boolean; `
+      + `remove ${formatFields(present)} to keep the current compaction`,
+    )
+  }
+  throw new Error(
+    `${name}: retired ${formatFields(present)} select the fact ledger, which is not supported by this build; `
+    + `remove ${formatFields(present)} to keep the current compaction`,
+  )
+}
+
+/**
+ * Consume the retired `summarizationMode` key of one scope and the resident
+ * keys it selected.
+ *
+ * `fixed` matches the current engine, which always summarizes through one
+ * fixed route, and the resident keys carry no behavior in that mode.
+ * `resident-preferred` selected resident transport, which this build does not
+ * implement, so it is refused instead of silently ignored.
+ * @param source - untrusted scope.
+ * @param consumed - keys this scope consumed.
+ * @param name - scope name used in failure messages.
+ */
+function takeSummarizationModePolicy(
+  source: Record<string, unknown>,
+  consumed: Set<string>,
+  name: string,
+): void {
+  const mode = ownValue(source, 'summarizationMode')
+  const resident = RESIDENT_RETIRED_KEYS.filter(key => Object.hasOwn(source, key))
+  if (mode === undefined && resident.length === 0) return
+  if (mode !== undefined) consumed.add('summarizationMode')
+  for (const key of resident) consumed.add(key)
+  if (mode === undefined || mode === 'fixed') return
+  if (mode !== 'resident-preferred') {
+    throw new Error(
+      `${name}: retired "summarizationMode" must be "fixed" or "resident-preferred"; `
+      + 'remove the key to keep the current fixed summary route',
+    )
+  }
+  const fields = ['summarizationMode', ...resident]
+  throw new Error(
+    `${name}: retired ${formatFields(fields)} select resident summary transport, `
+    + 'which is not supported by this build; '
+    + `remove ${formatFields(fields)} and set "summarizationProvider" and "summarizationModel" `
+    + 'to a fixed summary route',
+  )
+}
+
+/**
+ * Consume the retired `adaptiveHeadroom` key of one scope.
+ *
+ * The legacy engine derived this value internally; it was never a public
+ * configuration key. The current engine applies one fixed `headroomTokens`
+ * and refuses a pressure budget that does not fit, so the legacy adaptive
+ * headroom has no equivalent here. The key is inert only when the scope pins
+ * `headroomTokens`, because the legacy engine derived no adaptive value in
+ * that case.
+ * @param source - untrusted scope.
+ * @param consumed - keys this scope consumed.
+ * @param name - scope name used in failure messages.
+ */
+function takeAdaptiveHeadroomPolicy(
+  source: Record<string, unknown>,
+  consumed: Set<string>,
+  name: string,
+): void {
+  const value = ownValue(source, 'adaptiveHeadroom')
+  if (value === undefined) return
+  consumed.add('adaptiveHeadroom')
+  if (typeof value !== 'string' || (value !== 'pressure' && value !== 'pressure-and-summary')) {
+    throw new Error(
+      `${name}: retired "adaptiveHeadroom" must be "pressure" or "pressure-and-summary"; `
+      + 'remove the key to keep the current fixed headroom',
+    )
+  }
+  if (Object.hasOwn(source, 'headroomTokens')) return
+  throw new Error(
+    `${name}: retired "adaptiveHeadroom" is "${value}", but adaptive headroom is not supported by this build; `
+    + 'set "headroomTokens" to the pressure headroom this preset needs, or remove the key',
+  )
+}
+
+/**
+ * Normalize the service scope of an untrusted configuration.
+ * @param source - untrusted service configuration.
+ * @param name - scope name used in failure messages.
+ * @returns detached copy without the retired keys and the selected fallback policy.
+ */
+function normalizeServiceScope(source: Record<string, unknown>, name: string): NormalizedScope {
+  const consumed = new Set<string>()
+  const fallback = takeFallbackPolicy(source, consumed, name)
+  takeIncrementalPolicy(source, consumed, name)
+  takeFactLedgerPolicy(source, consumed, name)
+  takeSummarizationModePolicy(source, consumed, name)
+  takeAdaptiveHeadroomPolicy(source, consumed, name)
+  return { config: copyOwnKeys(source, consumed), fallback }
+}
+
+/**
+ * Normalize one exact-target override of an untrusted configuration. Only the
+ * fallback policy was ever a policy-scoped retired key.
+ * @param source - untrusted exact-target override.
+ * @param name - scope name used in failure messages.
+ * @returns detached copy without the retired keys and the selected fallback policy.
+ */
+function normalizePolicyScope(source: Record<string, unknown>, name: string): NormalizedScope {
+  const consumed = new Set<string>()
+  const fallback = takeFallbackPolicy(source, consumed, name)
+  return { config: copyOwnKeys(source, consumed), fallback }
+}
+
+/**
+ * The summary route one scope names, or `undefined` when the scope names no
+ * pair at all. An empty pair is a cleared route, not an absent one.
+ * @param config - validated scope.
+ * @returns the named route, or `undefined` when the scope names no pair.
+ */
+function routeOf(config: CompactionPolicyConfig): SummaryPair | undefined {
+  if (!Object.hasOwn(config, 'summarizationProvider')) return undefined
+  return {
+    provider: config.summarizationProvider ?? '',
+    model: config.summarizationModel ?? '',
+  }
+}
+
+/**
+ * Enforce the legacy no-fallback constraint of one scope.
+ *
+ * `summarizationFallback: error` refused the conversation-route fallback, so
+ * the scope must name a fixed summary route. The refusal happens at load,
+ * before a summary can reach a conversation provider.
+ * @param fallback - legacy fallback policy the scope selects.
+ * @param route - summary route the scope resolves to.
+ * @param name - scope name used in the failure message.
+ */
+function assertFixedRoute(
+  fallback: LegacyFallbackPolicy | undefined,
+  route: SummaryPair | undefined,
+  name: string,
+): void {
+  if (fallback !== 'error') return
+  // The pair is validated as both empty or both non-empty, so one field decides it.
+  if (route !== undefined && route.provider.length > 0) return
+  const state = route === undefined ? 'are not set' : 'are empty'
+  throw new Error(
+    `${name}: summarizationFallback "error" requires a fixed summary route, but `
+    + `summarizationProvider and summarizationModel ${state}; set both summarizationProvider and `
+    + 'summarizationModel to a provider and model that can summarize, or remove summarizationFallback '
+    + 'to allow the conversation-route fallback',
+  )
 }
 
 /**
@@ -110,13 +401,15 @@ function migrateObsoleteKeys<T extends Record<string, unknown>>(
  * @returns detached immutable defaults and validated exact-target overrides.
  */
 export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfig {
-  // Migrate obsolete keys from persisted presets before validation
-  const migratedConfig = migrateObsoleteKeys(config as Record<string, unknown>, OBSOLETE_BASIC_COMPACT_CONFIG_KEYS) as BasicCompactionConfig
+  // Normalize retired preset keys before validation
+  const scope = normalizeServiceScope(config as Record<string, unknown>, 'BasicCompactionConfig')
+  const migratedConfig = scope.config as BasicCompactionConfig
   validateKeys(migratedConfig, BASIC_COMPACT_CONFIG_KEYS, 'BasicCompactionConfig')
   validatePolicy(migratedConfig, 'BasicCompactionConfig')
   if (migratedConfig.auto !== undefined && typeof migratedConfig.auto !== 'boolean') {
     throw new Error('BasicCompactionConfig: auto must be a boolean')
   }
+  assertFixedRoute(scope.fallback, routeOf(migratedConfig), 'BasicCompactionConfig')
 
   const headroomTokens = migratedConfig.headroomTokens ?? 65_536
   const maxTokens = migratedConfig.maxTokens ?? headroomTokens
@@ -124,8 +417,14 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
   const thresholdRatio = migratedConfig.thresholdRatio ?? DEFAULT_THRESHOLD_RATIO
   const retention = resolveRetention(migratedConfig, { retainRatio: DEFAULT_RETAIN_RATIO })
   validateRatioRetention(thresholdRatio, retention, 'BasicCompactionConfig')
-  const modelPolicies = resolveModelPolicies(migratedConfig.modelPolicies)
-  for (const [index, policy] of modelPolicies.entries()) {
+  const modelPolicies = resolveModelPolicies(migratedConfig.modelPolicies, scope.fallback)
+  for (const [index, entry] of modelPolicies.entries()) {
+    const policy = entry.policy
+    assertFixedRoute(
+      entry.fallback,
+      routeOf(policy) ?? routeOf(migratedConfig),
+      `BasicCompactionConfig: modelPolicies[${index}]`,
+    )
     if (policy.maxTokens === undefined && migratedConfig.maxTokens === undefined
       && policy.headroomTokens !== undefined) {
       policy.maxTokens = policy.headroomTokens
@@ -152,7 +451,7 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
     summarizerContextSafetyTokens: migratedConfig.summarizerContextSafetyTokens ?? 0,
     compactionRetries: migratedConfig.compactionRetries ?? 1,
     maxOverflowRetries: migratedConfig.maxOverflowRetries ?? 1,
-    modelPolicies,
+    modelPolicies: modelPolicies.map(entry => entry.policy),
     auto: migratedConfig.auto ?? true,
   })
 }
@@ -292,8 +591,16 @@ function validateRatioRetention(
   }
 }
 
-/** Validate, detach, and reject duplicate exact-target policies. */
-function resolveModelPolicies(configured: unknown): ModelCompactPolicyConfig[] {
+/**
+ * Validate, detach, and reject duplicate exact-target policies.
+ * @param configured - untrusted exact-target override table.
+ * @param inheritedFallback - legacy fallback policy the service scope selects.
+ * @returns one validated override and the fallback policy that scope selects.
+ */
+function resolveModelPolicies(
+  configured: unknown,
+  inheritedFallback: LegacyFallbackPolicy | undefined,
+): NormalizedPolicy[] {
   if (configured === undefined) return []
   if (!Array.isArray(configured)) {
     throw new Error('BasicCompactionConfig: modelPolicies must be an array')
@@ -301,10 +608,9 @@ function resolveModelPolicies(configured: unknown): ModelCompactPolicyConfig[] {
   const seen = new Set<string>()
   return configured.map((source: unknown, index) => {
     const name = `BasicCompactionConfig: modelPolicies[${index}]`
-    // Migrate obsolete keys from persisted preset model policies
-    const migratedSource = isUnknownRecord(source)
-      ? migrateObsoleteKeys(source, OBSOLETE_MODEL_POLICY_KEYS)
-      : source
+    // Normalize obsolete keys from persisted preset model policies
+    const scope = isUnknownRecord(source) ? normalizePolicyScope(source, name) : undefined
+    const migratedSource = scope?.config ?? source
     assertModelPolicy(migratedSource, name)
     const key = `${migratedSource.provider}\u0000${migratedSource.model}`
     if (seen.has(key)) {
@@ -313,7 +619,10 @@ function resolveModelPolicies(configured: unknown): ModelCompactPolicyConfig[] {
       )
     }
     seen.add(key)
-    return { ...migratedSource }
+    return {
+      policy: { ...migratedSource },
+      fallback: scope?.fallback ?? inheritedFallback,
+    }
   })
 }
 
