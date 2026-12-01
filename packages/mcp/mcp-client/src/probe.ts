@@ -142,11 +142,16 @@ class McpHttpObserver {
   private observation: McpHttpObservation = {}
 
   /**
-   * Record one response; only a non-OK response carries failure metadata.
+   * Record one response, keeping only the latest one: a successful response
+   * clears earlier failure metadata, so a later non-HTTP failure is not
+   * misclassified by a 429 that the transport already recovered from.
    * @param response - the response the transport received.
    */
   observe(response: Response): void {
-    if (response.ok) return
+    if (response.ok) {
+      this.observation = {}
+      return
+    }
     const retryAfterMs = retryAfterOf(response)
     this.observation = { status: response.status, ...retryAfterMs === undefined ? {} : { retryAfterMs } }
   }

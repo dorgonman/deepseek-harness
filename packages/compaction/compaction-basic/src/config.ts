@@ -177,9 +177,11 @@ function takeFallbackPolicy(
   consumed: Set<string>,
   name: string,
 ): LegacyFallbackPolicy | undefined {
-  const value = ownValue(source, 'summarizationFallback')
-  if (value === undefined) return undefined
+  if (!Object.hasOwn(source, 'summarizationFallback')) return undefined
   consumed.add('summarizationFallback')
+  const value = source['summarizationFallback']
+  // An own key holding `undefined` carries no policy; it is consumed as inert.
+  if (value === undefined) return undefined
   if (typeof value !== 'string' || !LEGACY_FALLBACK_POLICIES.has(value)) {
     throw new Error(
       `${name}: retired "summarizationFallback" must be "error" or "latest-route"; `
@@ -204,16 +206,17 @@ function takeIncrementalPolicy(
   consumed: Set<string>,
   name: string,
 ): void {
-  const value = ownValue(source, 'incremental')
-  if (value === undefined) return
+  if (!Object.hasOwn(source, 'incremental')) return
   consumed.add('incremental')
-  if (value !== true && value !== false) {
+  const value = source['incremental']
+  // An own key holding `undefined` carries no policy; it is consumed as inert.
+  if (value === undefined || value === false) return
+  if (value !== true) {
     throw new Error(
       `${name}: retired "incremental" must be a boolean; `
       + 'remove the key to keep the current full-surface compaction',
     )
   }
-  if (!value) return
   throw new Error(
     `${name}: retired "incremental" is enabled, but incremental compaction is not supported by this build; `
     + 'remove "incremental" to keep the current full-surface compaction',
@@ -270,11 +273,13 @@ function takeSummarizationModePolicy(
   consumed: Set<string>,
   name: string,
 ): void {
-  const mode = ownValue(source, 'summarizationMode')
+  const modePresent = Object.hasOwn(source, 'summarizationMode')
   const resident = RESIDENT_RETIRED_KEYS.filter(key => Object.hasOwn(source, key))
-  if (mode === undefined && resident.length === 0) return
-  if (mode !== undefined) consumed.add('summarizationMode')
+  if (!modePresent && resident.length === 0) return
+  if (modePresent) consumed.add('summarizationMode')
   for (const key of resident) consumed.add(key)
+  // An own `summarizationMode` holding `undefined` carries no policy.
+  const mode = modePresent ? source['summarizationMode'] : undefined
   if (mode === undefined || mode === 'fixed') return
   if (mode !== 'resident-preferred') {
     throw new Error(
@@ -295,11 +300,11 @@ function takeSummarizationModePolicy(
  * Consume the retired `adaptiveHeadroom` key of one scope.
  *
  * The legacy engine derived this value internally; it was never a public
- * configuration key. The current engine applies one fixed `headroomTokens`
- * and refuses a pressure budget that does not fit, so the legacy adaptive
- * headroom has no equivalent here. The key is inert only when the scope pins
- * `headroomTokens`, because the legacy engine derived no adaptive value in
- * that case.
+ * configuration key, and a persisted resolved config serializes the derived
+ * value beside the `headroomTokens` it was derived for. The current engine
+ * applies one fixed `headroomTokens`, so no pinned `headroomTokens` can stand
+ * in for the legacy adaptive derivation: an enabled value is refused instead
+ * of being silently replaced by a fixed headroom that behaves differently.
  * @param source - untrusted scope.
  * @param consumed - keys this scope consumed.
  * @param name - scope name used in failure messages.
@@ -309,19 +314,20 @@ function takeAdaptiveHeadroomPolicy(
   consumed: Set<string>,
   name: string,
 ): void {
-  const value = ownValue(source, 'adaptiveHeadroom')
-  if (value === undefined) return
+  if (!Object.hasOwn(source, 'adaptiveHeadroom')) return
   consumed.add('adaptiveHeadroom')
+  const value = source['adaptiveHeadroom']
+  // An own key holding `undefined` carries no policy; it is consumed as inert.
+  if (value === undefined) return
   if (typeof value !== 'string' || (value !== 'pressure' && value !== 'pressure-and-summary')) {
     throw new Error(
       `${name}: retired "adaptiveHeadroom" must be "pressure" or "pressure-and-summary"; `
       + 'remove the key to keep the current fixed headroom',
     )
   }
-  if (Object.hasOwn(source, 'headroomTokens')) return
   throw new Error(
     `${name}: retired "adaptiveHeadroom" is "${value}", but adaptive headroom is not supported by this build; `
-    + 'set "headroomTokens" to the pressure headroom this preset needs, or remove the key',
+    + 'remove "adaptiveHeadroom" and set "headroomTokens" to the fixed pressure headroom this preset needs',
   )
 }
 

@@ -2813,6 +2813,27 @@ describe('retired preset field migration', () => {
     )
   })
 
+  it('keeps a nested fixed summary pair under the legacy no-fallback policy', () => {
+    const config = resolveConfig({
+      modelPolicies: [{
+        provider: 'other-provider',
+        model: MODEL,
+        summarizationProvider: 'policy-summary-provider',
+        summarizationModel: 'policy-summary-model',
+        summarizationFallback: 'error',
+      }],
+    } as never)
+
+    expect(config.modelPolicies[0]).toMatchObject({
+      summarizationProvider: 'policy-summary-provider',
+      summarizationModel: 'policy-summary-model',
+    })
+    expect(resolveTargetPolicy(config, { provider: 'other-provider', model: MODEL })).toMatchObject({
+      summarizationProvider: 'policy-summary-provider',
+      summarizationModel: 'policy-summary-model',
+    })
+  })
+
   it('summarizes through the fixed route instead of the conversation provider', async () => {
     const { ctx, adapters } = countingContext([MODEL, 'summary-provider'])
     const compact = new BasicCompactionEngine(ctx, {
@@ -2850,6 +2871,13 @@ describe('retired preset field migration', () => {
     ],
     [{ summarizationMode: 'resident' }, /retired "summarizationMode" must be "fixed" or "resident-preferred"/],
     [{ adaptiveHeadroom: 'pressure' }, /retired "adaptiveHeadroom" is "pressure"/],
+    [
+      // A persisted resolved config serializes the derived value beside the
+      // headroomTokens it was derived for, so a pinned headroomTokens must not
+      // exempt it.
+      { headroomTokens: 65_536, adaptiveHeadroom: 'pressure-and-summary' },
+      /retired "adaptiveHeadroom" is "pressure-and-summary"/,
+    ],
     [{ adaptiveHeadroom: 'adaptive' }, /retired "adaptiveHeadroom" must be "pressure" or "pressure-and-summary"/],
   ])('refuses the enabled unsupported policy %j', (config, pattern) => {
     expect(() => resolveConfig(config as never)).toThrow(pattern)
@@ -2866,7 +2894,6 @@ describe('retired preset field migration', () => {
       residentGatewayId: 'local-kinf',
       residentMaxAgeMs: 30_000,
       summarizationFallback: 'latest-route',
-      adaptiveHeadroom: 'pressure',
     } as never)
 
     expect(config).toEqual({
@@ -2890,6 +2917,27 @@ describe('retired preset field migration', () => {
     [{ summarizationFallback: 1 }, /retired "summarizationFallback" must be "error" or "latest-route"/],
   ])('refuses an unsupported legacy fallback value %j', (config, pattern) => {
     expect(() => resolveConfig(config as never)).toThrow(pattern)
+  })
+
+  it('consumes retired keys that hold undefined instead of rejecting them', () => {
+    // Programmatic configs commonly spread optional fields, producing own keys
+    // whose value is undefined. They carry no policy and must not become an
+    // `unknown key` failure.
+    const config = resolveConfig({
+      summarizationFallback: undefined,
+      incremental: undefined,
+      factLedger: undefined,
+      factMaxClaims: undefined,
+      summarizationMode: undefined,
+      residentGatewayId: undefined,
+      adaptiveHeadroom: undefined,
+    } as never)
+
+    expect(config).toMatchObject({
+      summarizationProvider: '',
+      summarizationModel: '',
+      modelPolicies: [],
+    })
   })
 
   it('still rejects unknown keys', () => {

@@ -31,7 +31,7 @@ const {
    */
   const mockEvents: string[] = []
   /** The fixture server: when enabled, the transport asks it for the response. */
-  const mockServer = { enabled: false }
+  const mockServer = { enabled: false, secondRequestSucceeds: false }
   class MockTransport {
     onclose?: () => void
     url: URL
@@ -44,6 +44,15 @@ const {
       if (!mockServer.enabled) return
       mockEvents.push('connect')
       const response = await this.options?.fetch?.(this.url, { method: 'GET' })
+      // Exercise a transport that retries its own HTTP request: the probe must
+      // read only the latest response, so a recovered 429 cannot classify a
+      // later non-HTTP failure as a rate limit.
+      if (mockServer.secondRequestSucceeds) {
+        const second = await this.options?.fetch?.(this.url, { method: 'GET' })
+        if (response !== undefined && !response.ok && second !== undefined && second.ok) {
+          throw new Error('stream ended before the server sent an event')
+        }
+      }
       // The SDK answers a non-OK HTTP response with a typed HTTP error that
       // carries the response's status code.
       if (response !== undefined && !response.ok) {
@@ -125,6 +134,7 @@ describe('probeServer', () => {
     mockGetServerVersion.mockReturnValue({ name: 'fixture', version: '1.0.0' })
     mockListTools.mockResolvedValue(page(['add', 'greet']))
     mockServer.enabled = false
+    mockServer.secondRequestSucceeds = false
     mockEvents.length = 0
   })
 
@@ -280,12 +290,14 @@ describe('probeServer rate-limit retry', () => {
     mockGetServerVersion.mockReturnValue({ name: 'fixture', version: '1.0.0' })
     mockListTools.mockResolvedValue(page(['add', 'greet']))
     mockServer.enabled = true
+    mockServer.secondRequestSucceeds = false
     mockEvents.length = 0
   })
 
   afterEach(() => {
     vi.unstubAllGlobals()
     mockServer.enabled = false
+    mockServer.secondRequestSucceeds = false
   })
 
   it('retries the classified 429 and connects again after the first generation is cleaned up', async () => {
@@ -425,6 +437,20 @@ describe('probeServer rate-limit retry', () => {
   it('does not retry a failure whose text only mentions a rate limit', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200, statusText: 'OK' })))
     mockConnect.mockRejectedValue(new Error('rate limit exceeded'))
+    const result = await probeServer(new Context(), httpConfig())
+    expect(result).toMatchObject({ ok: false, stage: 'connect' })
+    expect(events('connect')).toHaveLength(1)
+  })
+
+  it('does not retry a non-HTTP failure after the transport recovered from a 429', async () => {
+    const responses = [
+      new Response('rate limited', { status: 429, statusText: 'Too Many Requests' }),
+      new Response('{}', { status: 200, statusText: 'OK' }),
+    ]
+    vi.stubGlobal('fetch', vi.fn(async () => responses.shift() ?? new Response('{}', { status: 200 })))
+    // The transport retries its own request: the probe must classify the latest
+    // response, not the 429 that was already recovered from.
+    mockServer.secondRequestSucceeds = true
     const result = await probeServer(new Context(), httpConfig())
     expect(result).toMatchObject({ ok: false, stage: 'connect' })
     expect(events('connect')).toHaveLength(1)
