@@ -704,7 +704,7 @@ describe('hybrid chunk retry contract', () => {
    */
   it('stops splitting when the depth budget is exhausted and leaves the surface unchanged', async () => {
     // Every call raises a context refusal → forces repeated splits until the
-    // budget (DEFAULT_SPLIT_DEPTH_BUDGET = 4) is exhausted.
+    // budget (DEFAULT_SPLIT_BUDGET = 24) is exhausted.
     const summarizer = new SummarizerAdapter()
     vi.spyOn(summarizer, 'stream').mockImplementation(async function *(_options) {
       throw new Error('exceed the configured native context limit')
@@ -963,11 +963,11 @@ describe('hybrid cold-reopen CPU integration', () => {
 
 describe('hybrid shared dispatch budget (Lane D)', () => {
   /**
-   * Six top-level chunks each need exactly one content split. The old
-   * per-branch depth budget gave every top-level chunk its own copy of 4, so
-   * all six splits succeeded. One invocation-wide budget allows exactly four
-   * splits total; the fifth chunk must fail closed as a typed irresolvable
-   * error and the surface/history must remain unchanged.
+   * Twenty-six top-level chunks each need exactly one content split. The old
+   * per-branch depth budget gave every top-level chunk its own copy of the
+   * bound, so all splits succeeded. One invocation-wide budget allows exactly
+   * twenty-four splits total; the twenty-fifth chunk must fail closed as a
+   * typed irresolvable error and the surface/history must remain unchanged.
    */
   it('exhausts one shared budget across top-level chunks instead of per branch', async () => {
     // Each user/assistant pair is far above one chunk's priced budget, so the
@@ -982,7 +982,7 @@ describe('hybrid shared dispatch budget (Lane D)', () => {
     })
     const harness = await mountDetached(summarizer)
     try {
-      const session = oversizedSession(6, 350)
+      const session = oversizedSession(26, 350)
       const agent = detachedAgent(session)
       const eventsBefore = session.snapshotEvents()
       const messagesBefore = session.deriveMessages()
@@ -997,15 +997,15 @@ describe('hybrid shared dispatch budget (Lane D)', () => {
       expect(irre).toBeInstanceOf(ChunkIrresolvableError)
       expect(irre.message).toContain('hybrid compaction: chunk irresolvable after exhausting split depth budget')
       expect(irre.message).toContain('context_refusal')
-      expect(irre.message).toContain('4 split(s) allowed')
+      expect(irre.message).toContain('24 split(s) allowed')
       expect((irre as ChunkIrresolvableError).code).toBe('CHUNK_IRRESOLVABLE')
-      expect((irre as ChunkIrresolvableError).dispatchAttempts).toBe(13)
-      expect((irre as ChunkIrresolvableError).splitBudget).toBe(4)
-      // 4 successful chunks x (1 refused parent + 2 successful children), then
-      // the fifth parent's refused first dispatch consumes the last attempt.
-      expect(summarizer.calls).toHaveLength(13)
+      expect((irre as ChunkIrresolvableError).dispatchAttempts).toBe(73)
+      expect((irre as ChunkIrresolvableError).splitBudget).toBe(24)
+      // 24 successful chunks x (1 refused parent + 2 successful children), then
+      // the twenty-fifth parent's refused first dispatch consumes the last attempt.
+      expect(summarizer.calls).toHaveLength(73)
       expect(harness.infos).toContainEqual(expect.stringContaining(
-        '13 total attempt(s), 8 successful leaf/leaves, 4 split(s)',
+        '73 total attempt(s), 48 successful leaf/leaves, 24 split(s)',
       ))
       expect(session.snapshotEvents().some(event => event.type === 'compaction/summary')).toBe(false)
       expect(session.surface.nodes).toEqual(nodesBefore)

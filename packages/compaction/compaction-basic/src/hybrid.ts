@@ -60,11 +60,17 @@ const INSTRUCTION_MESSAGE = deepFreeze({
  * Maximum number of content splits one `summarize()` invocation may perform.
  * The budget is shared by every planned chunk and every split descendant:
  * each split anywhere consumes one unit, so one compaction can never fan out
- * into more dispatches than this bound allows. Four halvings cover the
- * measured 1.21x chunk-envelope render factor with margin while keeping a
- * pathological refusal loop bounded.
+ * into more dispatches than this bound allows.
+ *
+ * Twenty-four halvings cover a full 73 955-estimated-token chunk down to
+ * ~2 400 estimated tokens (six levels) across up to four refused planned
+ * chunks, which is what the standard 27B route needs at its 2 048-token
+ * summary cap: a live-surface measurement on a real long session exhausted the
+ * former four-split bound with a single message still truncated. The bound
+ * remains global per compaction, so a pathological refusal loop is still
+ * bounded (at most 24 splits and 48 child dispatches).
  */
-const DEFAULT_SPLIT_BUDGET = 4
+const DEFAULT_SPLIT_BUDGET = 24
 
 /**
  * The one split allowance shared by a single compaction invocation.
