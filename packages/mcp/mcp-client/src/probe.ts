@@ -107,7 +107,7 @@ export async function probeServer(ctx: Context, config: Config, options: McpProb
   const spec = resolveProbeOptions(options)
   const startedAt = Date.now()
   const remaining = (): number => spec.timeoutMs - (Date.now() - startedAt)
-  
+
   // Retry loop for rate-limited connections
   let lastError: unknown
   for (let attempt = 0; attempt <= MAX_RATE_LIMIT_RETRIES; attempt++) {
@@ -120,7 +120,7 @@ export async function probeServer(ctx: Context, config: Config, options: McpProb
         break
       }
     }
-    
+
     try {
       return await probeAttempt(ctx, config, spec, startedAt)
     } catch (error) {
@@ -134,7 +134,7 @@ export async function probeServer(ctx: Context, config: Config, options: McpProb
       throw error
     }
   }
-  
+
   // All retries exhausted
   throw lastError
 }
@@ -145,7 +145,7 @@ export async function probeServer(ctx: Context, config: Config, options: McpProb
 async function probeAttempt(
   ctx: Context,
   config: Config,
-  spec: ReturnType<typeof resolveProbeOptions> & { signal?: AbortSignal },
+  spec: ReturnType<typeof resolveProbeOptions>,
   startedAt: number,
 ): Promise<McpProbeResult> {
   const remaining = (): number => spec.timeoutMs - (Date.now() - startedAt)

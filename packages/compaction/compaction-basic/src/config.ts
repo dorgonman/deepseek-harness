@@ -62,27 +62,71 @@ export class TargetPressureConfigError extends Error {
   }
 }
 
+/** Obsolete configuration keys removed in harness updates but potentially persisted in presets. */
+const OBSOLETE_BASIC_COMPACT_CONFIG_KEYS: ReadonlySet<string> = new Set([
+  'summarizationFallback', // Removed in bbb8f83327
+  'incremental', // Removed in bbb8f83327
+  'factLedger', // Removed in bbb8f83327
+  'factMaxClaims', // Removed in bbb8f83327
+  'factMaxClaimChars', // Removed in bbb8f83327
+  'summarizationMode', // Removed in bbb8f83327
+  'residentGatewayId', // Removed in bbb8f83327
+  'residentPinnedNodeId', // Removed in bbb8f83327
+  'residentAllowedNodeIds', // Removed in bbb8f83327
+  'residentPreferredVariantIds', // Removed in bbb8f83327
+  'residentProvider', // Removed in bbb8f83327
+  'residentMaxAgeMs', // Removed in bbb8f83327
+  'residentObservationRoutes', // Removed in bbb8f83327
+  'adaptiveHeadroom', // Removed in bbb8f83327
+])
+
+/** Obsolete model policy keys removed in harness updates but potentially persisted in presets. */
+const OBSOLETE_MODEL_POLICY_KEYS: ReadonlySet<string> = new Set([
+  'summarizationFallback', // Removed in bbb8f83327
+])
+
+/**
+ * Strip obsolete fields from an untrusted configuration to support migration
+ * from persisted presets that reference removed schema keys.
+ * @param config - untrusted configuration that may contain obsolete keys.
+ * @returns a shallow copy with obsolete keys removed.
+ */
+function migrateObsoleteKeys<T extends Record<string, unknown>>(
+  config: T,
+  obsoleteKeys: ReadonlySet<string>,
+): T {
+  const migrated: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(config)) {
+    if (!obsoleteKeys.has(key)) {
+      migrated[key] = value
+    }
+  }
+  return migrated as T
+}
+
 /**
  * Resolve and validate service defaults plus exact-target partial overrides.
  * @param config - untrusted plugin configuration after Loader normalization.
  * @returns detached immutable defaults and validated exact-target overrides.
  */
 export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfig {
-  validateKeys(config, BASIC_COMPACT_CONFIG_KEYS, 'BasicCompactionConfig')
-  validatePolicy(config, 'BasicCompactionConfig')
-  if (config.auto !== undefined && typeof config.auto !== 'boolean') {
+  // Migrate obsolete keys from persisted presets before validation
+  const migratedConfig = migrateObsoleteKeys(config as Record<string, unknown>, OBSOLETE_BASIC_COMPACT_CONFIG_KEYS) as BasicCompactionConfig
+  validateKeys(migratedConfig, BASIC_COMPACT_CONFIG_KEYS, 'BasicCompactionConfig')
+  validatePolicy(migratedConfig, 'BasicCompactionConfig')
+  if (migratedConfig.auto !== undefined && typeof migratedConfig.auto !== 'boolean') {
     throw new Error('BasicCompactionConfig: auto must be a boolean')
   }
 
-  const headroomTokens = config.headroomTokens ?? 65_536
-  const maxTokens = config.maxTokens ?? headroomTokens
+  const headroomTokens = migratedConfig.headroomTokens ?? 65_536
+  const maxTokens = migratedConfig.maxTokens ?? headroomTokens
   assertPositiveInteger('BasicCompactionConfig.maxTokens (explicit or from headroomTokens)', maxTokens)
-  const thresholdRatio = config.thresholdRatio ?? DEFAULT_THRESHOLD_RATIO
-  const retention = resolveRetention(config, { retainRatio: DEFAULT_RETAIN_RATIO })
+  const thresholdRatio = migratedConfig.thresholdRatio ?? DEFAULT_THRESHOLD_RATIO
+  const retention = resolveRetention(migratedConfig, { retainRatio: DEFAULT_RETAIN_RATIO })
   validateRatioRetention(thresholdRatio, retention, 'BasicCompactionConfig')
-  const modelPolicies = resolveModelPolicies(config.modelPolicies)
+  const modelPolicies = resolveModelPolicies(migratedConfig.modelPolicies)
   for (const [index, policy] of modelPolicies.entries()) {
-    if (policy.maxTokens === undefined && config.maxTokens === undefined
+    if (policy.maxTokens === undefined && migratedConfig.maxTokens === undefined
       && policy.headroomTokens !== undefined) {
       policy.maxTokens = policy.headroomTokens
     }
@@ -101,15 +145,15 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
     thresholdRatio,
     headroomTokens,
     ...retention,
-    summarizationProvider: config.summarizationProvider ?? '',
-    summarizationModel: config.summarizationModel ?? '',
+    summarizationProvider: migratedConfig.summarizationProvider ?? '',
+    summarizationModel: migratedConfig.summarizationModel ?? '',
     maxTokens,
-    summarizerInputPriceFactor: config.summarizerInputPriceFactor ?? 1,
-    summarizerContextSafetyTokens: config.summarizerContextSafetyTokens ?? 0,
-    compactionRetries: config.compactionRetries ?? 1,
-    maxOverflowRetries: config.maxOverflowRetries ?? 1,
+    summarizerInputPriceFactor: migratedConfig.summarizerInputPriceFactor ?? 1,
+    summarizerContextSafetyTokens: migratedConfig.summarizerContextSafetyTokens ?? 0,
+    compactionRetries: migratedConfig.compactionRetries ?? 1,
+    maxOverflowRetries: migratedConfig.maxOverflowRetries ?? 1,
     modelPolicies,
-    auto: config.auto ?? true,
+    auto: migratedConfig.auto ?? true,
   })
 }
 
@@ -257,15 +301,19 @@ function resolveModelPolicies(configured: unknown): ModelCompactPolicyConfig[] {
   const seen = new Set<string>()
   return configured.map((source: unknown, index) => {
     const name = `BasicCompactionConfig: modelPolicies[${index}]`
-    assertModelPolicy(source, name)
-    const key = `${source.provider}\u0000${source.model}`
+    // Migrate obsolete keys from persisted preset model policies
+    const migratedSource = isUnknownRecord(source)
+      ? migrateObsoleteKeys(source, OBSOLETE_MODEL_POLICY_KEYS)
+      : source
+    assertModelPolicy(migratedSource, name)
+    const key = `${migratedSource.provider}\u0000${migratedSource.model}`
     if (seen.has(key)) {
       throw new Error(
-        `BasicCompactionConfig: duplicate model policy for ${source.provider}/${source.model}`,
+        `BasicCompactionConfig: duplicate model policy for ${migratedSource.provider}/${migratedSource.model}`,
       )
     }
     seen.add(key)
-    return { ...source }
+    return { ...migratedSource }
   })
 }
 
