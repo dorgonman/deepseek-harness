@@ -1,14 +1,19 @@
 /**
  * Tests for the one-shot server probe: stage classification, listing
- * pagination and caps, the shared budget, and close containment.
+ * pagination and caps, the shared budget, close containment, and the
+ * rate-limit retry contract (structured status, backoff, whole-probe deadline,
+ * and cleanup gating).
  * Isolated file so vi.mock of the MCP SDK doesn't pollute other test suites.
  */
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import type { Transport } from '@modelcontextprotocol/client'
+import type { FetchLike, Transport } from '@modelcontextprotocol/client'
+import { SdkErrorCode, SdkHttpError } from '@modelcontextprotocol/client'
 import { Config } from '@deepseek-ai/dsh-mcp-client'
 
-const { mockConnect, mockClose, mockListTools, mockGetServerVersion, MockClient, MockTransport } = vi.hoisted(() => {
+const {
+  mockConnect, mockClose, mockListTools, mockGetServerVersion, mockEvents, mockServer, MockClient, MockTransport,
+} = vi.hoisted(() => {
   const mockConnect = vi.fn<() => Promise<void>>()
   const mockClose = vi.fn<() => Promise<void>>()
   const mockListTools = vi.fn<(_params?: Record<string, unknown>) => Promise<unknown>>()
@@ -19,9 +24,35 @@ const { mockConnect, mockClose, mockListTools, mockGetServerVersion, MockClient,
     if (request.method === 'tools/list') return await mockListTools(request.params)
     throw new Error(`unexpected MCP request: ${request.method}`)
   })
+  /**
+   * Ordered trace of the transport lifecycle: a generation opens
+   * (`transport`), connects (`connect`), and cleans up (`close`). The trace
+   * orders the generations against each other without any timing assumption.
+   */
+  const mockEvents: string[] = []
+  /** The fixture server: when enabled, the transport asks it for the response. */
+  const mockServer = { enabled: false }
   class MockTransport {
     onclose?: () => void
-    start = async () => {}
+    url: URL
+    options?: { fetch?: FetchLike }
+    constructor(url: URL, options?: { fetch?: FetchLike }) {
+      this.url = url
+      if (options !== undefined) this.options = options
+    }
+    start = async () => {
+      if (!mockServer.enabled) return
+      mockEvents.push('connect')
+      const response = await this.options?.fetch?.(this.url, { method: 'GET' })
+      // The SDK answers a non-OK HTTP response with a typed HTTP error that
+      // carries the response's status code.
+      if (response !== undefined && !response.ok) {
+        throw new SdkHttpError(SdkErrorCode.ClientHttpFailedToOpenStream, `Failed to open SSE stream: ${response.statusText}`, {
+          status: response.status,
+          statusText: response.statusText,
+        })
+      }
+    }
     send = async () => {}
     close = async () => { this.onclose?.() }
   }
@@ -37,16 +68,19 @@ const { mockConnect, mockClose, mockListTools, mockGetServerVersion, MockClient,
     request = mockRequest
     getServerVersion = mockGetServerVersion
   }
-  return { mockConnect, mockClose, mockListTools, mockGetServerVersion, MockClient, MockTransport }
+  return { mockConnect, mockClose, mockListTools, mockGetServerVersion, mockEvents, mockServer, MockClient, MockTransport }
 })
 
 vi.mock('@modelcontextprotocol/client', async importOriginal => ({
   ...await importOriginal<typeof import('@modelcontextprotocol/client')>(),
   Client: MockClient,
-  StreamableHTTPClientTransport: vi.fn(function () { return new MockTransport() }),
+  StreamableHTTPClientTransport: vi.fn(function (url: URL, options?: { fetch?: FetchLike }) {
+    mockEvents.push('transport')
+    return new MockTransport(url, options)
+  }),
 }))
 vi.mock('@modelcontextprotocol/client/stdio', () => ({
-  StdioClientTransport: vi.fn(function () { return new MockTransport() }),
+  StdioClientTransport: vi.fn(function () { return new MockTransport(new URL('stdio://probe')) }),
 }))
 
 import { probeServer } from '@deepseek-ai/dsh-mcp-client/src/probe.ts'
@@ -75,13 +109,23 @@ function page(names: string[], nextCursor?: string): unknown {
   }
 }
 
+/** Count the trace entries of one kind, such as the real connect attempts. */
+function events(kind: string): string[] {
+  return mockEvents.filter(event => event === kind)
+}
+
 describe('probeServer', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockConnect.mockResolvedValue(undefined)
-    mockClose.mockImplementation(async function (this: InstanceType<typeof MockClient>) { await this.transport?.close() })
+    mockClose.mockImplementation(async function (this: InstanceType<typeof MockClient>) {
+      mockEvents.push('close')
+      await this.transport?.close()
+    })
     mockGetServerVersion.mockReturnValue({ name: 'fixture', version: '1.0.0' })
     mockListTools.mockResolvedValue(page(['add', 'greet']))
+    mockServer.enabled = false
+    mockEvents.length = 0
   })
 
   it('answers with the server identity and paginated tool names, then closes', async () => {
@@ -222,5 +266,190 @@ describe('probeServer', () => {
     mockConnect.mockRejectedValue('string reason')
     const result = await probeServer(new Context(), httpConfig())
     expect(result).toMatchObject({ ok: false, stage: 'connect', message: containing('string reason') })
+  })
+})
+
+describe('probeServer rate-limit retry', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockConnect.mockResolvedValue(undefined)
+    mockClose.mockImplementation(async function (this: InstanceType<typeof MockClient>) {
+      mockEvents.push('close')
+      await this.transport?.close()
+    })
+    mockGetServerVersion.mockReturnValue({ name: 'fixture', version: '1.0.0' })
+    mockListTools.mockResolvedValue(page(['add', 'greet']))
+    mockServer.enabled = true
+    mockEvents.length = 0
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    mockServer.enabled = false
+  })
+
+  it('retries the classified 429 and connects again after the first generation is cleaned up', async () => {
+    const responses = [
+      new Response('rate limited', { status: 429, statusText: 'Too Many Requests', headers: { 'retry-after': '2' } }),
+      new Response('{}', { status: 200, statusText: 'OK' }),
+    ]
+    const asked: number[] = []
+    const fetchMock = vi.fn(async () => {
+      asked.push(Date.now())
+      return responses.shift() ?? new Response('{}', { status: 200 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    vi.useFakeTimers()
+    try {
+      const pending = probeServer(new Context(), httpConfig(), { timeoutMs: 60_000 })
+      await vi.advanceTimersByTimeAsync(10_000)
+      const result = await pending
+      expect(result).toMatchObject({ ok: true, toolNames: ['add', 'greet'], closeConfirmed: true })
+      // Two real generations, and the first one's cleanup precedes the second connect.
+      expect(mockEvents).toEqual(['transport', 'connect', 'close', 'transport', 'connect', 'close'])
+      expect(events('connect')).toHaveLength(2)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      // The server asked for two seconds; the probe waited at least that long.
+      expect(asked[1]! - asked[0]!).toBeGreaterThanOrEqual(2_000)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('waits for the server-requested Retry-After before the next attempt', async () => {
+    vi.useFakeTimers()
+    const asked: number[] = []
+    let first = true
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      asked.push(Date.now())
+      if (first) {
+        first = false
+        return new Response('rate limited', {
+          status: 429,
+          statusText: 'Too Many Requests',
+          headers: { 'retry-after': new Date(Date.now() + 10_000).toUTCString() },
+        })
+      }
+      return new Response('{}', { status: 200, statusText: 'OK' })
+    }))
+    try {
+      const pending = probeServer(new Context(), httpConfig(), { timeoutMs: 60_000 })
+      await vi.advanceTimersByTimeAsync(20_000)
+      const result = await pending
+      expect(result).toMatchObject({ ok: true, closeConfirmed: true })
+      expect(asked).toHaveLength(2)
+      // The HTTP-date form of Retry-After, truncated to whole seconds.
+      expect(asked[1]! - asked[0]!).toBeGreaterThanOrEqual(9_000)
+      expect(asked[1]! - asked[0]!).toBeLessThanOrEqual(10_000)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('stops at the attempt bound when every attempt is rate limited', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('rate limited', { status: 429, statusText: 'Too Many Requests' })))
+    vi.useFakeTimers()
+    try {
+      const pending = probeServer(new Context(), httpConfig(), { timeoutMs: 600_000 })
+      await vi.advanceTimersByTimeAsync(60_000)
+      const result = await pending
+      expect(result).toMatchObject({ ok: false, stage: 'connect', closeConfirmed: true })
+      // The initial attempt plus three retries.
+      expect(events('connect')).toHaveLength(4)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps one budget across attempts and backoff', async () => {
+    const asked: number[] = []
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      asked.push(Date.now())
+      return new Response('rate limited', { status: 429, statusText: 'Too Many Requests' })
+    }))
+    vi.useFakeTimers()
+    try {
+      const pending = probeServer(new Context(), httpConfig(), { timeoutMs: 1_200 })
+      await vi.advanceTimersByTimeAsync(10_000)
+      const result = await pending
+      expect(result).toMatchObject({ ok: false, stage: 'connect' })
+      // The first backoff fits the budget; the second does not, so no third attempt.
+      expect(events('connect')).toHaveLength(2)
+      expect(asked[1]! - asked[0]!).toBeLessThanOrEqual(1_200)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('refuses to wait when the remaining budget cannot hold the backoff', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('rate limited', { status: 429, statusText: 'Too Many Requests' })))
+    const result = await probeServer(new Context(), httpConfig(), { timeoutMs: 50 })
+    expect(result).toMatchObject({ ok: false, stage: 'connect', closeConfirmed: true })
+    expect(events('connect')).toHaveLength(1)
+  })
+
+  it('refuses to wait when the server asks for more than the remaining budget', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('rate limited', {
+      status: 429,
+      statusText: 'Too Many Requests',
+      headers: { 'retry-after': '120' },
+    })))
+    const result = await probeServer(new Context(), httpConfig(), { timeoutMs: 5_000 })
+    expect(result).toMatchObject({ ok: false, stage: 'connect', closeConfirmed: true })
+    expect(events('connect')).toHaveLength(1)
+  })
+
+  it.each([401, 403, 500])('does not retry an HTTP %i response', async (status) => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('nope', { status, statusText: 'Nope' })))
+    const result = await probeServer(new Context(), httpConfig())
+    expect(result).toMatchObject({ ok: false, stage: 'connect' })
+    expect(events('connect')).toHaveLength(1)
+    expect(events('close')).toHaveLength(1)
+  })
+
+  it('prefers the structured status over a 429 mention in the failure text', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('nope', { status: 500, statusText: '429 Too Many Requests' })))
+    const result = await probeServer(new Context(), httpConfig())
+    expect(result).toMatchObject({ ok: false, stage: 'connect' })
+    expect(events('connect')).toHaveLength(1)
+  })
+
+  it('retries a failure that names the 429 status without a structured status', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200, statusText: 'OK' })))
+    mockConnect.mockRejectedValueOnce(new Error('upstream replied 429')).mockResolvedValue(undefined)
+    const result = await probeServer(new Context(), httpConfig())
+    expect(result).toMatchObject({ ok: true, closeConfirmed: true })
+    expect(events('connect')).toHaveLength(2)
+  })
+
+  it('does not retry a failure whose text only mentions a rate limit', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200, statusText: 'OK' })))
+    mockConnect.mockRejectedValue(new Error('rate limit exceeded'))
+    const result = await probeServer(new Context(), httpConfig())
+    expect(result).toMatchObject({ ok: false, stage: 'connect' })
+    expect(events('connect')).toHaveLength(1)
+  })
+
+  it('returns the abort failure and makes no new call when the signal aborts during the backoff', async () => {
+    const controller = new AbortController()
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      setTimeout(() => { controller.abort() }, 10)
+      return new Response('rate limited', { status: 429, statusText: 'Too Many Requests' })
+    }))
+    const result = await probeServer(new Context(), httpConfig(), { signal: controller.signal })
+    expect(result).toMatchObject({ ok: false, stage: 'connect', message: 'probe aborted', closeConfirmed: true })
+    expect(events('connect')).toHaveLength(1)
+  })
+
+  it('does not open another generation when the previous cleanup failed', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('rate limited', { status: 429, statusText: 'Too Many Requests' })))
+    mockClose.mockImplementation(async function (this: InstanceType<typeof MockClient>) {
+      mockEvents.push('close')
+      await this.transport?.close()
+      throw new Error('cleanup failed')
+    })
+    const result = await probeServer(new Context(), httpConfig())
+    expect(result).toMatchObject({ ok: false, stage: 'connect', cleanupError: containing('cleanup failed') })
+    expect(events('connect')).toHaveLength(1)
   })
 })
