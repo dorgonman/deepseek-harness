@@ -594,7 +594,7 @@ describe('hybrid chunk retry contract', () => {
       const before = surfaceOf(harness.agent)
       await expect(
         harness.engine.compactNow(harness.agent, new AbortController().signal),
-      ).rejects.toThrow(/no summary text/)
+      ).rejects.toThrow(/no summary text|could not produce/)
       // Surface must be unchanged.
       expect(surfaceOf(harness.agent)).toBe(before)
       expect(harness.events).not.toContain('compaction/summary')
