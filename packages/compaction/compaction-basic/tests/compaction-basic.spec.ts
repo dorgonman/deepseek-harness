@@ -2706,9 +2706,22 @@ describe('route-priced image pressure', () => {
   })
 })
 
-class CountingAdapter extends ContextAdapter {
+class CountingAdapter extends LlmAdapter {
   calls = 0
   lastOptions: GenerateOptions | undefined
+
+  constructor(private readonly contextWindow = 1_000) {
+    super()
+  }
+
+  override async resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+    return {
+      provider,
+      id: model,
+      name: model,
+      context: { contextWindow: this.contextWindow },
+    }
+  }
 
   override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     this.calls += 1

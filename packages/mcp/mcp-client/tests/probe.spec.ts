@@ -38,7 +38,7 @@ const {
     options?: { fetch?: FetchLike }
     constructor(url: URL, options?: { fetch?: FetchLike }) {
       this.url = url
-      this.options = options
+      if (options !== undefined) this.options = options
     }
     start = async () => {
       if (!mockServer.enabled) return
