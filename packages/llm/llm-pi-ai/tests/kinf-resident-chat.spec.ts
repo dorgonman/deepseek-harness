@@ -269,8 +269,13 @@ it('reopens a JSONL session with priced accept and refusal receipts linked to th
       expect(restored.snapshotEvents().slice(0, events.length)).toEqual(eventsBeforeClose)
       expect(restored.deriveMessages()).toEqual([message])
       const receipts = restored.snapshotEvents().filter(event => event.type === 'request/admission')
+      const [acceptedReceipt, refusedReceipt] = receipts.map(event => event.data)
+      if (acceptedReceipt === undefined || !('requestId' in acceptedReceipt)) throw new Error('missing priced acceptance')
+      if (refusedReceipt === undefined || !('requestId' in refusedReceipt)) throw new Error('missing priced refusal')
+      expect(acceptedReceipt.price.pricingIdentity).toMatch(/^kinf\.llamacpp\.input_count_identity\.v1:sha256:[a-f0-9]{64}$/)
+      expect(refusedReceipt.requestId).toMatch(/^[a-f0-9-]{36}$/)
       const price = {
-        assurance: 'exact', pricingIdentity: expect.stringMatching(/^kinf\.llamacpp\.input_count_identity\.v1:sha256:[a-f0-9]{64}$/),
+        assurance: 'exact', pricingIdentity: acceptedReceipt.price.pricingIdentity,
         generation: `${bound.host_generation}/${bound.resident_generation}`,
         projectionId: `sha256:${PROJECTION}`, completionTokens: OUTPUT_CAP, marginTokens: 8,
       }
@@ -281,12 +286,11 @@ it('reopens a JSONL session with priced accept and refusal receipts linked to th
           price: { ...price, inputTokens: EXACT_INPUT }, verdict: 'accepted', reason: 'within-window',
         },
         {
-          ...route, requestId: expect.stringMatching(/^[a-f0-9-]{36}$/), attemptId: refused,
+          ...route, requestId: refusedReceipt.requestId, attemptId: refused,
           price: { ...price, inputTokens: EXACT_INPUT + 1 }, verdict: 'refused', reason: 'context-window-exceeded',
         },
       ])
-      if (receipts[1] === undefined || !('requestId' in receipts[1].data)) throw new Error('missing priced refusal')
-      expect(server.headers.map(headers => headers['x-request-id'])).not.toContain(receipts[1].data.requestId)
+      expect(server.headers.map(headers => headers['x-request-id'])).not.toContain(refusedReceipt.requestId)
       expect(JSON.stringify(receipts)).not.toContain(API_KEY)
       expect(JSON.stringify(receipts)).not.toContain('Private prompt fixture')
       expect(JSON.stringify(receipts)).not.toContain('Runtime context')

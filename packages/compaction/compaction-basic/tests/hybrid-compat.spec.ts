@@ -609,7 +609,8 @@ describe('hybrid chunk retry contract', () => {
       expect(summarizer.calls[1]).not.toEqual(summarizer.calls[2])
       expect(new Set(receipts.map(receipt => receipt.requestId)).size).toBe(4)
       const attempts = receipts.map(receipt => receipt.attemptId)
-      expect(attempts).toEqual(Array.from({ length: 4 }, () => expect.stringMatching(/^[0-9a-f-]{36}$/)))
+      expect(attempts).toHaveLength(4)
+      for (const attempt of attempts) expect(attempt).toMatch(/^[0-9a-f-]{36}$/)
       expect(attempts[1]).toBe(attempts[2])
       expect(new Set(attempts).size).toBe(3)
     } finally {
