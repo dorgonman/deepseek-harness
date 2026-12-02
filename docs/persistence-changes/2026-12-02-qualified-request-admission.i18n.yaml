@@ -1,0 +1,28 @@
+# Bilingual-pair consistency record for 2026-12-02-qualified-request-admission.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/persistence-changes/2026-12-02-qualified-request-admission.md
+/:
+  en: 3d5a424ae7d7e46b
+  zh: c22a8e4a62d8cc1a
+/2026-12-02-qualified-request-admission:
+  en: 55dfc3b951081045
+  zh: e8fc87745cfb1ded
+/2026-12-02-qualified-request-admission/summary:
+  en: eaf6ed8aaedf024a
+  zh: 14efa304d23c3b9a
+/2026-12-02-qualified-request-admission/table-of-contents:
+  en: 6cf314a069ceb451
+  zh: 9adff678e9ecab3b
+/2026-12-02-qualified-request-admission/declaration:
+  en: 6907136f28e48c90
+  zh: 02f8298485f3d8e7
+/2026-12-02-qualified-request-admission/compatibility:
+  en: ef17de9b39ae85b7
+  zh: 8b6f0b0855c8a75f
+/2026-12-02-qualified-request-admission/verification:
+  en: 74c440745f41cb67
+  zh: a44b61783922b6c3
+/2026-12-02-qualified-request-admission/dev-note:
+  en: b75c8458928b72b9
+  zh: 003ba4e17b4b5269

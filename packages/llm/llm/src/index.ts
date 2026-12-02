@@ -8,6 +8,7 @@
 
 import { Context } from '@deepseek-ai/cordis'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
+import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 import type {
   GenerateOptions,
@@ -30,8 +31,8 @@ import type {
 import { freezeMessage } from './message.ts'
 import { resolveRetryPolicy } from './retry-policy.ts'
 import type { ResolvedRetryPolicy } from './retry-policy.ts'
-import type { ProviderRequestId } from './brand.ts'
-import { callConfigEquals } from './call-config.ts'
+import type { LlmAttemptId, ProviderRequestId } from './brand.ts'
+import { agentLoopAttemptId, callConfigEquals } from './call-config.ts'
 import type { ConfigureCall, LlmCallConfig, LlmCallConfigAdapterDefaults } from './call-config.ts'
 import { HarnessError } from './error.ts'
 import type { BuiltinLlmFailureCode } from './error.ts'
@@ -77,6 +78,12 @@ declare module '@deepseek-ai/cordis' {
      */
     'llm/stream'(this: LlmRuntime, options: GenerateOptions, next: () => AsyncIterable<StreamChunk>): AsyncIterable<StreamChunk>
 
+    /**
+     * Admission decision at the final adapter boundary.
+     * @param receipt - token counts and route identity, with no request body.
+     * @mode emit
+     */
+    'llm/request-admission'(receipt: LlmRequestAdmission): void
   }
 }
 
@@ -179,6 +186,52 @@ export interface PreparedAdapterCall {
   readonly model: LlmResolvedModelInfo
   /** Dispatch through that generation without re-reading dynamic connection facts. */
   stream(options: GenerateOptions): AsyncIterable<StreamChunk>
+  /**
+   * Price the final wire request under this same generation. The returned
+   * stream must send the captured payload, including its priced output cap.
+   * @param options - fully projected request, including resolved controls.
+   * @returns a priced dispatch, or undefined for unsupported request shapes.
+   */
+  preparePricedRequest?(options: GenerateOptions): Promise<PricedAdapterRequest | undefined>
+}
+
+/** Adapter evidence for one counted or conservatively bounded wire payload. */
+export interface LlmRequestPrice {
+  readonly assurance: 'exact' | 'upper-bound'
+  /** Non-secret, versioned tokenizer and template identifier. */
+  readonly pricingIdentity: string
+  /** Non-secret generation identifier of the captured adapter or serving route. */
+  readonly generation: string
+  /** SHA-256 identity of the projected wire request, without its contents. */
+  readonly projectionId: string
+  readonly inputTokens: number
+  /** Effective wire output cap. */
+  readonly completionTokens: number
+  /** Any additional reservation not included in the two counts. */
+  readonly marginTokens: number
+}
+
+/** One adapter-owned payload with its price and the only dispatch for that price. */
+export interface PricedAdapterRequest {
+  readonly price: LlmRequestPrice
+  stream(): AsyncIterable<StreamChunk>
+}
+
+/** Final boundary evidence. Unverified routes retain their existing dispatch policy. */
+export interface LlmRequestAdmission {
+  /** Identity of this dispatch decision, including auxiliary or retried calls. */
+  readonly requestId: string
+  readonly attemptId?: LlmAttemptId
+  readonly provider: string
+  readonly model: string
+  readonly sessionId?: NonNullable<GenerateOptions['sessionId']>
+  readonly purpose?: string
+  readonly contextWindow?: number
+  readonly completionTokens?: number
+  readonly completionSource?: 'explicit' | 'adapter-default'
+  readonly price?: LlmRequestPrice
+  readonly verdict: 'accepted' | 'refused' | 'unverified'
+  readonly reason: 'within-window' | 'context-window-exceeded' | 'pricing-unavailable'
 }
 
 /**
@@ -345,31 +398,33 @@ export class LlmRuntime extends TypertRemoteService {
     super(ctx, 'llm')
   }
 
-  /** Notify topology observers without letting one broken listener veto the commit. */
-  private emitAdaptersUpdated(): void {
+  /** Notify observers without letting a listener change the runtime outcome. */
+  private emitObservation(...event: ['llm/adapters-updated'] | ['llm/request-admission', LlmRequestAdmission]): void {
     // Cordis emit uses Array.map: one synchronous throw starves later
-    // listeners. Registry notifications are non-vetoing, so contain each
-    // callback independently.
-    for (const listener of this.ctx.events.dispatch('emit', ['llm/adapters-updated']) as Array<() => unknown>) {
+    // listeners. Contain each non-vetoing callback independently.
+    const [name, ...payload] = event
+    const args: unknown[] = [name, ...payload]
+    const listeners = this.ctx.events.dispatch('emit', args) as Array<(...payload: unknown[]) => unknown>
+    for (const listener of listeners) {
       try {
-        const returned = listener()
+        const returned = listener(...args)
         if (returned != null && typeof (returned as PromiseLike<unknown>).then === 'function') {
           // An emit listener may still be an async function; its rejection
           // is contained here instead of becoming an unhandled rejection.
           void Promise.resolve(returned as PromiseLike<unknown>).then(undefined, (error: unknown) => {
-            this.warnAdaptersListenerFailure(error)
+            this.warnObserverFailure(name, error)
           })
         }
       } catch (error) {
-        this.warnAdaptersListenerFailure(error)
+        this.warnObserverFailure(name, error)
       }
     }
   }
 
   /** Contained-listener diagnostic shared by the sync and async failure paths. */
-  private warnAdaptersListenerFailure(error: unknown): void {
-    this.ctx.logger.warn('llm: an llm/adapters-updated listener failed')
-    this.ctx.logger.warn(error)
+  private warnObserverFailure(event: 'llm/adapters-updated' | 'llm/request-admission', error: unknown): void {
+    this.ctx.logger.warn(`llm: an ${event} listener failed`)
+    if (event === 'llm/adapters-updated') this.ctx.logger.warn(error)
   }
 
   /**
@@ -394,7 +449,7 @@ export class LlmRuntime extends TypertRemoteService {
         released = true
         for (const provider of owned) this.adapters.delete(provider)
         owned.clear()
-        this.emitAdaptersUpdated()
+        this.emitObservation('llm/adapters-updated')
       }
     }.bind(this), 'llm.registerAdapter()')
     // ctx.effect's disposer returns Promise<void>; our disposer API is
@@ -454,7 +509,7 @@ export class LlmRuntime extends TypertRemoteService {
       this.adapters.set(registration.provider.id, registration)
       owned.add(registration.provider.id)
     }
-    this.emitAdaptersUpdated()
+    this.emitObservation('llm/adapters-updated')
   }
 
   /**
@@ -503,7 +558,7 @@ export class LlmRuntime extends TypertRemoteService {
       for (const entry of held) this.directory.delete(entry.provider)
       for (const entry of detached) this.directory.set(entry.provider, entry)
       held = detached
-      this.emitAdaptersUpdated()
+      this.emitObservation('llm/adapters-updated')
     }
 
     const dispose = this.ctx.effect(function* (this: LlmRuntime) {
@@ -515,7 +570,7 @@ export class LlmRuntime extends TypertRemoteService {
         disposed = true
         for (const entry of held) this.directory.delete(entry.provider)
         held = []
-        this.emitAdaptersUpdated()
+        this.emitObservation('llm/adapters-updated')
       }
     }.bind(this), 'llm.registerConfigurableProviders()')
 
@@ -1006,7 +1061,10 @@ export class LlmRuntime extends TypertRemoteService {
           registration,
           config: resolvedConfig,
           modelInfo,
-          dispatch: options => adapterCall.stream(options),
+          adapterCall,
+          completionSource: proposed.maxTokens !== undefined
+            ? 'explicit'
+            : resolvedConfig.maxTokens !== undefined ? 'adapter-default' : undefined,
         })
       },
     })
@@ -1055,6 +1113,67 @@ export class LlmRuntime extends TypertRemoteService {
     return fs?.processPathFromHostPath(hostPath)
   }
 
+  private async dispatchProjectedRequest(
+    adapterCall: PreparedAdapterCall,
+    options: GenerateOptions,
+    contextWindow: number | undefined,
+    completionSource: LlmRequestAdmission['completionSource'],
+    attemptId: LlmAttemptId | undefined,
+  ): Promise<AsyncIterable<StreamChunk>> {
+    const { purpose } = options as GenerateOptions<string>
+    const base = {
+      requestId: randomUUID(),
+      ...attemptId === undefined ? {} : { attemptId },
+      provider: options.provider,
+      model: options.model,
+      ...options.sessionId === undefined ? {} : { sessionId: options.sessionId },
+      ...purpose === undefined ? {} : { purpose },
+      ...contextWindow === undefined ? {} : { contextWindow },
+      ...options.maxTokens === undefined ? {} : { completionTokens: options.maxTokens },
+      ...completionSource === undefined ? {} : { completionSource },
+    }
+    if (adapterCall.preparePricedRequest !== undefined) options.signal?.throwIfAborted()
+    const pricedRequest = await adapterCall.preparePricedRequest?.(options)
+    if (pricedRequest === undefined) {
+      if (adapterCall.preparePricedRequest !== undefined) options.signal?.throwIfAborted()
+      this.emitObservation('llm/request-admission', Object.freeze({
+        ...base, verdict: 'unverified', reason: 'pricing-unavailable',
+      }))
+      return adapterCall.stream(options)
+    }
+    options.signal?.throwIfAborted()
+    const { pricingIdentity, generation, projectionId, inputTokens, completionTokens, marginTokens } = pricedRequest.price
+    const assurance: unknown = pricedRequest.price.assurance
+    if ((assurance !== 'exact' && assurance !== 'upper-bound')
+      || typeof pricingIdentity !== 'string' || !pricingIdentity.trim()
+      || typeof generation !== 'string' || !generation.trim()
+      || typeof projectionId !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(projectionId)
+      || !Number.isSafeInteger(inputTokens) || inputTokens < 0
+      || !Number.isSafeInteger(completionTokens) || completionTokens <= 0
+      || !Number.isSafeInteger(marginTokens) || marginTokens < 0
+      || (options.maxTokens !== undefined && options.maxTokens !== completionTokens)
+      || contextWindow === undefined || !Number.isSafeInteger(contextWindow)) {
+      throw new LlmError('adapter returned invalid request pricing evidence', 'INVALID_PREPARED_CALL')
+    }
+    const price = Object.freeze({
+      assurance, pricingIdentity, generation, projectionId, inputTokens, completionTokens, marginTokens,
+    })
+    const accepted = inputTokens <= contextWindow - completionTokens - marginTokens
+    this.emitObservation('llm/request-admission', Object.freeze({
+      ...base,
+      completionTokens,
+      completionSource: completionSource ?? 'adapter-default',
+      price,
+      verdict: accepted ? 'accepted' : 'refused',
+      reason: accepted ? 'within-window' : 'context-window-exceeded',
+    }))
+    if (!accepted) {
+      throw new LlmError('priced request exceeds the selected model context window', 'CONTEXT_WINDOW_EXCEEDED')
+    }
+    options.signal?.throwIfAborted()
+    return pricedRequest.stream()
+  }
+
   /**
    * Final adapter boundary. Adapter selection, dispatch, iterator construction,
    * and iteration failures become one terminal failure chunk. Middleware and
@@ -1070,16 +1189,20 @@ export class LlmRuntime extends TypertRemoteService {
       const adapter = registration.adapter
       let modelInfo: LlmResolvedModelInfo
       let resolvedConfig: LlmCallConfig
-      let dispatch: (options: GenerateOptions) => AsyncIterable<StreamChunk>
+      let adapterCall: PreparedAdapterCall
+      let completionSource: LlmRequestAdmission['completionSource']
       if (prepared === undefined) {
-        const adapterCall = await adapter.prepareCall(options.provider, options.model, options.signal)
+        adapterCall = await adapter.prepareCall(options.provider, options.model, options.signal)
         modelInfo = this.normalizeModelInfo(registration, options.model, adapterCall.model)
         resolvedConfig = this.resolveCallWithInfo(options, modelInfo).config
-        dispatch = options => adapterCall.stream(options)
+        completionSource = options.maxTokens !== undefined
+          ? 'explicit'
+          : resolvedConfig.maxTokens !== undefined ? 'adapter-default' : undefined
       } else {
         modelInfo = prepared.modelInfo
         resolvedConfig = prepared.config
-        dispatch = prepared.dispatch
+        adapterCall = prepared.adapterCall
+        completionSource = prepared.completionSource
       }
       if (prepared !== undefined && !callConfigEquals(options, resolvedConfig)) {
         throw new LlmError(
@@ -1114,7 +1237,10 @@ export class LlmRuntime extends TypertRemoteService {
         }
         if (Object.isFrozen(resolvedOptions)) deepFreeze(projectedOptions)
       }
-      const stream = dispatch(this.forAdapter(projectedOptions, adapter))
+      const stream = await this.dispatchProjectedRequest(
+        adapterCall, this.forAdapter(projectedOptions, adapter), modelInfo.context?.contextWindow,
+        completionSource, agentLoopAttemptId(options),
+      )
       iterator = stream[Symbol.asyncIterator]()
     } catch (error: unknown) {
       yield adapterFailureChunk(error, options.signal)
@@ -1211,7 +1337,8 @@ interface PreparedDispatch {
   readonly registration: AdapterRegistration
   readonly config: LlmCallConfig
   readonly modelInfo: LlmResolvedModelInfo
-  readonly dispatch: (options: GenerateOptions) => AsyncIterable<StreamChunk>
+  readonly adapterCall: PreparedAdapterCall
+  readonly completionSource: LlmRequestAdmission['completionSource']
 }
 
 export default LlmRuntime

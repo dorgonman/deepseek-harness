@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest'
 import { DatabaseSync } from 'node:sqlite'
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import LlmRuntime, { createUserMessage, LlmAdapter, LlmAttemptId, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
+import type { PreparedAdapterCall, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { meta, oneTurnLog, runPersistenceContract } from '../../session-persistence/tests/contract.ts'
 import { persistenceFixture } from './fixtures/persistence.ts'
 import { headSegment, storedEvents } from './fixtures/store.ts'
@@ -18,6 +20,88 @@ runPersistenceContract('sqlite', async () => {
       return { persistence: reopened.persistence, dispose: () => reopened.context.fiber.dispose() }
     },
   }
+})
+
+describe('request admission persistence', () => {
+  it.each(['sqlite', 'jsonl'] as const)('restores the final refusal from a cold %s store', async (storage) => {
+    const fixture = await persistenceFixture()
+    const { context, persistence } = await fixture.mount(storage)
+    await context.plugin(LlmRuntime)
+    const price = {
+      assurance: 'exact',
+      pricingIdentity: 'fixture-tokenizer@1+fixture-template@1',
+      generation: 'fixture-generation',
+      projectionId: 'sha256:' + 'a'.repeat(64),
+      inputTokens: 10,
+      completionTokens: 4,
+      marginTokens: 2,
+    } as const
+    let dispatches = 0
+    class ReceiptAdapter extends LlmAdapter {
+      override prepareCall(provider: string, model: string): Promise<PreparedAdapterCall> {
+        return Promise.resolve({
+          model: { provider, id: model, name: model, context: { contextWindow: 15 } },
+          stream: () => this.stream(),
+          preparePricedRequest: () => Promise.resolve({ price, stream: () => this.stream() }),
+        })
+      }
+
+      override async * stream(): AsyncIterable<StreamChunk> {
+        dispatches++
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      }
+    }
+    context.llm.registerAdapter(['receipt-fixture'], new ReceiptAdapter())
+    const session = context.sessions.create(meta('cold-admission').id)
+    await persistence.create(session.header)
+    const message = createUserMessage({
+      content: [{ type: 'text', text: 'fixture prompt body' }], source: { kind: 'user' },
+    })
+    session.append('user/message', message, { surfaceOp: 'append' })
+    const attemptId = LlmAttemptId(session.id + ':1')
+    const prepared = await context.llm.prepareCall({
+      provider: 'receipt-fixture', model: 'fixture-model', maxTokens: 4,
+    })
+    const chunks = []
+    for await (const chunk of prepared.stream(markAgentLoopRequest({
+      ...prepared.config, messages: [message], sessionId: session.id,
+    }, attemptId))) chunks.push(chunk)
+
+    expect(dispatches).toBe(0)
+    expect(chunks.at(-1)).toMatchObject({
+      type: 'finish', reason: { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } },
+    })
+    expect(session.snapshotEvents().map(event => event.type)).toEqual(['user/message', 'request/admission'])
+    await expect(context.sessions.flush(session)).resolves.toBe(true)
+    await context.fiber.dispose()
+
+    const reopened = await fixture.mount(storage)
+    const reader = await reopened.persistence.open(session.id, 'read')
+    try {
+      const { events, eventState } = await reader.read()
+      expect(events.map(event => event.type)).toEqual(['user/message', 'request/admission'])
+      const restored = reopened.context.sessions.prepare(session.id, {
+        seed: [...events],
+        meta: structuredClone(reader.header),
+        inheritedEventCount: reader.inheritedEventCount,
+        eventState,
+      })
+      const receipt = restored.snapshotEvents().find(event => event.type === 'request/admission')
+      if (receipt?.type !== 'request/admission' || !('requestId' in receipt.data)) {
+        throw new Error('expected the persisted priced admission receipt')
+      }
+      expect(receipt).toMatchObject({ ignorable: true, seq: 1 })
+      expect(receipt.data.requestId).toMatch(/^[0-9a-f-]{36}$/)
+      expect(receipt.data).toEqual({
+        requestId: receipt.data.requestId, attemptId, provider: 'receipt-fixture', model: 'fixture-model',
+        contextWindow: 15, completionSource: 'explicit', price,
+        verdict: 'refused', reason: 'context-window-exceeded',
+      })
+      expect(restored.deriveMessages()).toEqual([message])
+    } finally {
+      await reader.close()
+    }
+  })
 })
 
 describe('SQLite persistence plugin', () => {

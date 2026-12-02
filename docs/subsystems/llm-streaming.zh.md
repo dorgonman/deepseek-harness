@@ -1319,6 +1319,23 @@ A provider's advertised models or display metadata changed; consumers reload `li
 
 Source: [`packages/llm/llm/src/types.ts`](../../packages/llm/llm/src/types.ts)
 
+<a id="llmrequest-admission--emit"></a>
+
+#### `llm/request-admission` — emit
+
+Admission decision at the final adapter boundary.
+
+```ts cordis-catalog
+/**
+ * Admission decision at the final adapter boundary.
+ * @param receipt - token counts and route identity, with no request body.
+ * @mode emit
+ */
+'llm/request-admission'(receipt: LlmRequestAdmission): void
+```
+
+Source: [`packages/llm/llm/src/index.ts`](../../packages/llm/llm/src/index.ts)
+
 <a id="llmstream--waterfall"></a>
 
 #### `llm/stream` — waterfall

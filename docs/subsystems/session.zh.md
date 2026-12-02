@@ -145,6 +145,32 @@ interface SessionEventMap {
    * prepared call's capabilities determine adapter representation.
    */
   'request/context': RequestContext
+  /** Log-only evidence for final request admission. Only the priced variant is written today. */
+  'request/admission':
+    | {
+      requestId: string
+      attemptId?: string
+      provider: string
+      model: string
+      purpose?: string
+      contextWindow: number
+      completionSource: 'explicit' | 'adapter-default'
+      price: LlmRequestPrice
+    } & (
+      | { verdict: 'accepted'; reason: 'within-window' }
+      | { verdict: 'refused'; reason: 'context-window-exceeded' }
+    )
+    // Older V4 writers recorded an estimate without a prepared request identity.
+    | {
+      turn: number
+      step: number
+      provider: string
+      model: string
+      contextWindow: number
+      inputTokens: number
+      completionMaxTokens: number
+      completionSource: 'explicit' | 'adapter-default' | 'transport-fallback' | 'unknown'
+    }
   /**
    * Separates inherited or restored history from later lifecycle-owned work.
    * This log-only marker need not be at {@link Session.firstLiveSeq}: a fork

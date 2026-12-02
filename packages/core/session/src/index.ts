@@ -292,6 +292,8 @@ function createAppendEvent(snapshot: ReturnType<typeof snapshotAppend>, seq: Ses
   const { type, data, surface } = snapshot
   const event = deepFreeze({
     type, seq, time: Date.now(), data, ...surface,
+    // Admission receipts are audit evidence and never change reconstruction.
+    ...type === 'request/admission' ? { ignorable: true } : {},
   } as SessionEvent)
   validateSessionEventData(event, `session event "${type}" at seq ${seq}`)
   return event
@@ -852,6 +854,26 @@ export class SessionStore extends Service {
 
   constructor(ctx: Context) {
     super(ctx, 'sessions')
+    ctx.on('llm/request-admission', (receipt) => {
+      const {
+        sessionId, requestId, attemptId, provider, model, purpose, contextWindow, completionSource, price, verdict,
+      } = receipt
+      if (sessionId === undefined || contextWindow === undefined || completionSource === undefined
+        || price === undefined || verdict === 'unverified') return
+      this.get(sessionId)?.append('request/admission', {
+        requestId,
+        ...(attemptId === undefined ? {} : { attemptId }),
+        provider,
+        model,
+        ...(purpose === undefined ? {} : { purpose }),
+        contextWindow,
+        completionSource,
+        price,
+        ...(verdict === 'accepted'
+          ? { verdict, reason: 'within-window' }
+          : { verdict, reason: 'context-window-exceeded' }),
+      })
+    })
     ctx.inject(['typert'], (typeCtx) => {
       typeCtx.typert.lookups.register('session', {
         parameter: 'session',
