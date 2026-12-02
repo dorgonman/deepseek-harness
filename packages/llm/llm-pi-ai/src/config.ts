@@ -24,6 +24,7 @@ import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import { resolveRetryPolicy, RetryPolicySchema } from '@deepseek-ai/dsh-llm'
 import type { ResolvedRetryPolicy, RetryPolicyConfig } from '@deepseek-ai/dsh-llm'
 import { deepEqualJson } from '@deepseek-ai/dsh-util-values'
+import { kinfResidentOrigin } from './kinf-resident-chat.ts'
 import {
   CACHE_CONTROL_FORMATS,
   CHAT_TEMPLATE_VARS,
@@ -116,6 +117,8 @@ export interface PiAiProviderProfile {
   api?: string
   /** Endpoint for this route's models; defaults to the installed catalog's endpoint. */
   baseURL?: string
+  /** Exact KINF managed instance for authenticated count and priced compaction. */
+  kinfResidentInstance?: string
   /**
    * This route's model catalog. Omission serves the installed catalog for the
    * route unchanged; an explicit list replaces it, each entry defaulting its
@@ -375,6 +378,7 @@ const profile = z.object({
   displayName: z.string(),
   api: z.union(supportedProtocols()),
   baseURL: z.string(),
+  kinfResidentInstance: z.string(),
   models: z.array(modelProfile),
   modelOverrides: z.dict(modelOverride),
   compat: compatProfile,
@@ -504,6 +508,18 @@ export function resolveProfiles(
     if (provider.length === 0) throw new Error('llm-pi-ai: provider names must be non-empty')
     if (source.baseURL !== undefined && source.baseURL.length === 0) {
       throw new Error(`llm-pi-ai: provider "${provider}" has an empty baseURL`)
+    }
+    if (source.kinfResidentInstance !== undefined) {
+      if (!/^[a-zA-Z0-9_-]{1,100}$/.test(source.kinfResidentInstance)
+        || source.api !== 'openai-completions' || !source.baseURL || !source.apiKeyEnv
+        || (source.reasoning !== undefined && source.reasoning !== 'off')) {
+        throw new Error(`llm-pi-ai: provider "${provider}" needs a KINF instance, OpenAI Completions, a loopback endpoint, and a scoped credential reference`)
+      }
+      kinfResidentOrigin(source.baseURL)
+      const timeoutMs = source.timeoutMs ?? Math.ceil(source.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS)
+      if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 999_999) {
+        throw new Error(`llm-pi-ai: provider "${provider}" has an invalid KINF request timeout`)
+      }
     }
     if (source.displayName !== undefined && source.displayName.length === 0) {
       throw new Error(`llm-pi-ai: provider "${provider}" has an empty displayName`)

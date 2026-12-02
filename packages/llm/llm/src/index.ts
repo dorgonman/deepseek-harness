@@ -855,6 +855,15 @@ export class LlmRuntime extends TypertRemoteService {
     // Capability metadata rides through: an explicit modality omission is
     // negative capability downstream preflights act on (image admission).
     const inputModalities = this.detachedModalities(resolved.inputModalities)
+    const inputProjectionPolicy: unknown = resolved.inputProjectionPolicy
+    const nativeTools: unknown = resolved.nativeTools
+    if ((inputProjectionPolicy !== undefined && inputProjectionPolicy !== 'reject')
+      || (nativeTools !== undefined && typeof nativeTools !== 'boolean')) {
+      throw new LlmError(
+        `adapter returned invalid input capabilities for provider "${provider}" model "${model}"`,
+        'INVALID_MODEL_INFO',
+      )
+    }
     // Widened: adapters derive this mode from catalog config, so the value is checked as a string.
     const systemPromptUpdate: string | undefined = resolved.systemPromptUpdate
     if (systemPromptUpdate !== undefined && systemPromptUpdate !== 'in-history') {
@@ -885,6 +894,8 @@ export class LlmRuntime extends TypertRemoteService {
       name: resolved.name,
       ...resolved.description === undefined ? {} : { description: resolved.description },
       ...inputModalities === undefined ? {} : { inputModalities },
+      ...inputProjectionPolicy === undefined ? {} : { inputProjectionPolicy },
+      ...nativeTools === undefined ? {} : { nativeTools },
       ...context === undefined ? {} : { context: { contextWindow: context.contextWindow } },
       ...defaultMaxTokens === undefined ? {} : { defaultMaxTokens },
       ...resolved.systemPromptUpdate === undefined ? {} : { systemPromptUpdate: resolved.systemPromptUpdate },
@@ -1215,8 +1226,15 @@ export class LlmRuntime extends TypertRemoteService {
         : Object.isFrozen(options)
           ? deepFreeze({ ...options, ...resolvedConfig })
           : { ...options, ...resolvedConfig }
-      // Files are never dispatched natively: every route receives handle text.
       let projectedMessages: readonly RequestMessage[] = resolvedOptions.messages
+      if (modelInfo.inputProjectionPolicy === 'reject'
+        && projectedMessages.some(message => contentHasFile(message.content) || contentHasImage(message.content))) {
+        throw new LlmError('the selected model requires text without file or image projection', 'UNSUPPORTED_CONTENT')
+      }
+      if (modelInfo.nativeTools === false && (resolvedOptions.tools?.length ?? 0) > 0) {
+        throw new LlmError('the selected model does not accept native tool declarations', 'UNSUPPORTED_OPTION')
+      }
+      // Files accepted for projection reach the adapter as handle text.
       if (projectedMessages.some(message => contentHasFile(message.content))) {
         projectedMessages = projectFilesToText(projectedMessages, ref => this.fileReadPath(ref))
       }

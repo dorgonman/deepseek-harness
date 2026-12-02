@@ -40,7 +40,7 @@ The existing estimate-only receipt shape remains readable. The new priced receip
 <a id="verification"></a>
 ## Verification
 
-On Node 24.22.3, seven focused Vitest files passed 285 tests. The LLM, Session, V4 catalog and agent-loop tests check exact-fit acceptance, pre-dispatch overflow refusal, reservation provenance, the captured generation, late projection, cancellation and non-vetoing observers. The loop refusal is linked to the committed assistant attempt with zero adapter dispatches. After SQLite and JSONL reopen, the complete priced receipt and original model-visible history remain readable.
+On Node 24.22.3, seven focused Vitest files passed 285 tests. The LLM, Session, V4 catalog and agent-loop tests check exact-fit acceptance, pre-dispatch overflow refusal, the source of the output reservation, the captured generation, late projection, cancellation and non-vetoing observers. The loop refusal is linked to the committed assistant attempt with zero adapter dispatches. After SQLite and JSONL reopen, the complete priced receipt and original model-visible history remain readable.
 
 <a id="dev-note"></a>
 ## Dev Note
