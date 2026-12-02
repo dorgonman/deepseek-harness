@@ -951,7 +951,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-compaction-basic`
 
 - `inject`: `llm` · `tokenMeter` · `sessions` · `sessionProjections`
-- `source`: [`packages/compaction/compaction-basic/src/types.ts:46`](../packages/compaction/compaction-basic/src/types.ts)
+- `source`: [`packages/compaction/compaction-basic/src/types.ts:58`](../packages/compaction/compaction-basic/src/types.ts)
 
 ```ts config-catalog
 /** Basic compaction configuration with an optional exact-target policy table. */
@@ -978,6 +978,18 @@ export interface CompactionPolicyConfig {
   summarizationModel?: string
   /** Provider generation cap for summarization. Defaults to the resolved `headroomTokens`; an explicit cap must be positive. */
   maxTokens?: number
+  /**
+   * Measured ratio between the token-meter estimate and the tokens the summarizer route renders
+   * for the same content. Chunks are sized to `floor((window - maxTokens - safety) / factor)`.
+   * Route evidence, not a universal density: 1.21x measured for the KINF 27B chunk envelope.
+   * Defaults to `1`.
+   */
+  summarizerInputPriceFactor?: number
+  /**
+   * Tokens the summarizer route reserves inside the same window beyond the input and the
+   * completion cap, such as a provider tokenizer safety margin. Defaults to `0`.
+   */
+  summarizerContextSafetyTokens?: number
   /** Extra attempts after the first compaction when pressure remains above threshold. Defaults to `1`. */
   compactionRetries?: number
   /** Maximum retries after canonical context overflow; `0` disables recovery. Defaults to `1`. */
@@ -1014,6 +1026,47 @@ export interface ToolResultPruneConfig {
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-compaction-tool-result-pruner -->
+
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-context-decision-relevance -->
+<a id="deepseek-aidsh-context-decision-relevance"></a>
+
+## `@deepseek-ai/dsh-context-decision-relevance`
+
+- `inject`: `llm` · `sessions`
+- `source`: [`packages/context/decision-relevance/src/types.ts:47`](../packages/context/decision-relevance/src/types.ts)
+
+```ts config-catalog
+/**
+ * Sparse relevance-filter configuration as a composition declares it.
+ *
+ * Every field is optional and falls back to {@link DEFAULTS}; `provider` and
+ * `model` must be configured together, and the feature stays inactive unless
+ * `mode` is `on` **and** both route fields are present.
+ */
+export interface DecisionRelevanceConfig {
+  /** `off` disables the feature; `on` applies validated selections to the outbound projection. */
+  readonly mode?: 'off' | 'on'
+  /** Canonical provider of the Decision route. */
+  readonly provider?: string
+  /** Canonical model of the Decision route. */
+  readonly model?: string
+  /** Minimum relevance score required to retain a tool result. */
+  readonly retainThreshold?: number
+  /** Half-width of the symmetric uncertainty band around `retainThreshold`. */
+  readonly uncertaintyMargin?: number
+  /** Maximum eligible tool results evaluated per request. */
+  readonly maxCandidatesPerRequest?: number
+  /** Minimum text size in Unicode code points before a tool result is eligible. */
+  readonly minCandidateChars?: number
+  /** Maximum text size in Unicode code points sent to the Decision model. */
+  readonly maxInputChars?: number
+  /** End-to-end deadline for one Decision evaluation in milliseconds. */
+  readonly timeoutMs?: number
+  /** Replacement text for an elided tool-result body. */
+  readonly elisionText?: string
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-context-decision-relevance -->
 
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-cordis-host-runner -->
 <a id="deepseek-aidsh-cordis-host-runner"></a>
@@ -3036,7 +3089,7 @@ export type PiAiThinkingTokenBudgetField = NonNullable<OpenAICompletionsCompat['
 
 - `inject`: `llm`
 - `refs`: [`LlmModelBadge`](../packages/llm/llm/src/index.ts) · [`ModelModality`](../packages/llm/llm/src/index.ts) · [`RetryPolicyConfig`](../packages/llm/llm/src/index.ts) · [`SystemPromptUpdate`](../packages/llm/llm/src/index.ts) · [`ToolUpdate`](../packages/llm/llm/src/index.ts)
-- `source`: [`packages/test-support/llm-replay/src/index.ts:1116`](../packages/test-support/llm-replay/src/index.ts)
+- `source`: [`packages/test-support/llm-replay/src/index.ts:1138`](../packages/test-support/llm-replay/src/index.ts)
 
 ```ts config-catalog
 /** Plugin config: the {@link ReplayConfig} inputs, each defaulting to its `DSH_SNAPSHOT_*` env var in `apply`. */
@@ -3086,6 +3139,10 @@ export interface ReplayModelConfig {
    * omit one, so replay reconstructs the request header a live catalog produced.
    */
   defaultMaxTokens?: number
+  /** Whether replayed requests may declare native tools; false reproduces a no-tools model. */
+  nativeTools?: boolean
+  /** Reject non-text input before replay instead of projecting it to text. */
+  inputProjectionPolicy?: 'reject'
   /**
    * Optional flat visual-token price the replay route declares for every
    * retained request image, so keyless scenarios exercise route-priced
@@ -5348,7 +5405,10 @@ export interface Config {
   grepMaxLineBytes?: number
   /** Max bytes of one search's serialized `presentationMeta`; trailing groups/paths drop past it so the persisted card stays bounded. */
   searchMetaMaxBytes?: number
-  /** Max complete raw `rg` stdout bytes a search will parse; larger raw output fails with `SEARCH_RAW_OUTPUT_OVERFLOW`. */
+  /**
+   * Max bytes of complete raw `rg` stdout or glob output with restored root prefixes;
+   * larger output fails with `SEARCH_RAW_OUTPUT_OVERFLOW`.
+   */
   rawOutputMaxBytes?: number
   /** Terminate-escalation grace (ms), handed to the subprocess seam and bounded by `MAX_TIMER_DELAY_MS`. */
   graceMs?: number

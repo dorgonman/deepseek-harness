@@ -40,7 +40,7 @@ Existing records remain valid and keep their full-surface behavior. Absence of t
 <a id="verification"></a>
 ## Verification
 
-node node_modules/vitest/vitest.mjs run --config vitest.config.ts packages/compaction/compaction-basic/tests/incremental.spec.ts: 7 tests passed. node node_modules/vitest/vitest.mjs run --config vitest.config.ts scripts/stable-compaction-hybrid.spec.ts: 21 tests passed.
+At this transition, the Vitest suite `incremental.spec.ts` passed 7 tests. The `stable-compaction-hybrid.spec.ts` suite passed 21 tests.
 
 <a id="dev-note"></a>
 ## Dev Note
