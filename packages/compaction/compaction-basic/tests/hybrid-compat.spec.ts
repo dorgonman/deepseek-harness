@@ -4,7 +4,7 @@
  *
  * Coverage summary:
  *
- * Existing (from ffab16bf):
+ * Base coverage:
  * - Large CJK/JSON history splits into >=2 priced chunks, all content classes
  *   survive the transcript projection, and the checkpoint commits.
  * - Empty-summary result fails closed without touching the surface.
@@ -428,7 +428,7 @@ function expectFailedCompactionPreservedHistory(
 }
 
 // ---------------------------------------------------------------------------
-// Existing acceptance tests (from ffab16bf)
+// Base acceptance tests
 // ---------------------------------------------------------------------------
 
 describe('hybrid compatibility on the 0.2.3 engine', () => {
