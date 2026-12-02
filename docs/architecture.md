@@ -121,7 +121,7 @@ After acceptance and `step/start`, the deprecated `agent/request` hook adjusts c
 
 Retries retain their assembly and `ToolStep`; later source changes wait for the next assembly. Surface replacements and image-offload decisions start a new request series; unchanged resume continues it. Each attempt appends the assembly’s `systemUpdates()` writes; at the first attempt after a logged compaction summary, including a retry, they clear retained system additions and replace the initial system node with the captured instructions through ordinary `system/message` events. [Agent-loop](../packages/core/agent-loop/README.md#understand-the-implementation) owns request and retry timing.
 
-The loop sends immutable requests with live cancellation and reuses freeze evidence for frozen identities; [agent-loop](../packages/core/agent-loop/README.md) owns construction and cancellation causes.
+The loop sends immutable, cancellable requests and reuses freeze evidence for frozen identities. See [request construction](../packages/core/agent-loop/README.md) and [final admission](subsystems/llm-streaming.md#llmrequest-admission--emit).
 
 Failed steps [record missing tool results](../packages/core/agent-loop/README.md#understand-the-implementation).
 

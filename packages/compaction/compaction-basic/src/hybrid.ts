@@ -40,9 +40,10 @@
  * @module @deepseek-ai/dsh-compaction-basic/hybrid
  */
 
+import { randomUUID } from 'node:crypto'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import BasicCompactionEngine from '@deepseek-ai/dsh-compaction-basic'
-import { BlockAssembler, LlmError } from '@deepseek-ai/dsh-llm'
+import { BlockAssembler, LlmAttemptId, LlmError } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, GenerateOptions, Message, RequestMessage, TokenUsage } from '@deepseek-ai/dsh-llm'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 import type {} from '@deepseek-ai/dsh-token-meter'
@@ -429,6 +430,7 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
       throw new Error('AbortError', { cause: signal.reason })
     }
 
+    const attemptId = LlmAttemptId(randomUUID())
     const attempt = async (part: RequestMessage[]): Promise<{ blocks: ContentBlock[]; usage: TokenUsage | undefined }> => {
       // The identical construction is used by the first dispatch and the
       // transport retry, so the retry request is byte-for-byte the same
@@ -448,7 +450,7 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
       // drop, or synchronous adapter throw is still a real attempt.
       accounting.dispatches += 1
       const assembler = new BlockAssembler()
-      for await (const chunk of this.ctx.llm.stream(options)) assembler.push(chunk)
+      for await (const chunk of this.ctx.llm.stream(options, attemptId)) assembler.push(chunk)
       const error = finishError(assembler)
       if (error !== undefined) throw error
       return { blocks: assembler.blocks(), usage: assembler.usage }
