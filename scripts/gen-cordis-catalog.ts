@@ -442,7 +442,6 @@ export const LINK_MAP: Readonly<Record<string, string>> = {
   AgentCancelCause: 'core.md',
   AgentFactory: 'core.md',
   AgentHandle: 'core.md',
-  PendingAgentRequest: 'core.md',
   ProjectionResult: 'compaction.md',
   ModelSelection: 'core.md',
   AllowedModelRoute: 'subagent.md',
