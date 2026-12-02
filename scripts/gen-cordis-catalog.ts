@@ -553,6 +553,7 @@ export const LINK_MAP: Readonly<Record<string, string>> = {
   DeepSeekLlmApiHeaderMap: 'llm-streaming.md',
   DeepSeekLlmApiHeaderProvider: 'llm-streaming.md',
   DeepSeekLlmApiHeaderRequest: 'llm-streaming.md',
+  LlmAttemptId: 'llm-streaming.md',
   LlmCallConfig: 'llm-streaming.md',
   LlmRequestAdmission: 'llm-streaming.md',
   PiAiRequestHeaderContext: 'llm-streaming.md',

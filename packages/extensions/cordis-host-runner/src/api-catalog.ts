@@ -2866,9 +2866,9 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'a prepared config and its registration-bound stream entry point.',
       },
       {
-        signature: 'stream(options: GenerateOptions): AsyncIterable<StreamChunk>',
+        signature: 'stream(options: GenerateOptions, attemptId?: LlmAttemptId): AsyncIterable<StreamChunk>',
         description: 'Stream one model call as raw chunks (token-level deltas). Replay state is retained only when the same adapter instance owns its historical provider and the target provider. Final adapter selection remains fixed through asynchronous exact-model resolution and dispatch. Adapter selection, dispatch, and iteration failures become terminal `error` or `aborted` finish chunks; middleware, nested-call, cleanup, and consumer failures remain thrown.',
-        parameters: [{ name: 'options', description: 'the full request; `options.provider` selects the adapter.' }],
+        parameters: [{ name: 'options', description: 'the full request; `options.provider` selects the adapter.' }, { name: 'attemptId', description: 'optional auxiliary attempt that owns this dispatch.' }],
         returns: 'the chunk stream, possibly wrapped by `llm/stream` listeners.',
       },
     ],
@@ -10184,7 +10184,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PricedAdapterRequest',
-    declaration: 'export interface PricedAdapterRequest {\n    readonly price: LlmRequestPrice;\n    stream(): AsyncIterable<StreamChunk>;\n}',
+    declaration: 'export interface PricedAdapterRequest {\n    readonly price: LlmRequestPrice;\n    stream(requestId: ProviderRequestId): AsyncIterable<StreamChunk>;\n}',
   },
   {
     name: 'Principal',

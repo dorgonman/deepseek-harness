@@ -31,7 +31,7 @@ import type {
 import { freezeMessage } from './message.ts'
 import { resolveRetryPolicy } from './retry-policy.ts'
 import type { ResolvedRetryPolicy } from './retry-policy.ts'
-import type { LlmAttemptId, ProviderRequestId } from './brand.ts'
+import { ProviderRequestId, type LlmAttemptId } from './brand.ts'
 import { agentLoopAttemptId, callConfigEquals } from './call-config.ts'
 import type { ConfigureCall, LlmCallConfig, LlmCallConfigAdapterDefaults } from './call-config.ts'
 import { HarnessError } from './error.ts'
@@ -214,12 +214,13 @@ export interface LlmRequestPrice {
 /** One adapter-owned payload with its price and the only dispatch for that price. */
 export interface PricedAdapterRequest {
   readonly price: LlmRequestPrice
-  stream(): AsyncIterable<StreamChunk>
+  /** Dispatch under the request ID recorded in the admission receipt. */
+  stream(requestId: ProviderRequestId): AsyncIterable<StreamChunk>
 }
 
 /** Final boundary evidence. Unverified routes retain their existing dispatch policy. */
 export interface LlmRequestAdmission {
-  /** Identity of this dispatch decision, including auxiliary or retried calls. */
+  /** Identity of this dispatch decision and the priced dispatch it authorizes. */
   readonly requestId: string
   readonly attemptId?: LlmAttemptId
   readonly provider: string
@@ -1132,8 +1133,9 @@ export class LlmRuntime extends TypertRemoteService {
     attemptId: LlmAttemptId | undefined,
   ): Promise<AsyncIterable<StreamChunk>> {
     const { purpose } = options as GenerateOptions<string>
+    const requestId = ProviderRequestId(randomUUID())
     const base = {
-      requestId: randomUUID(),
+      requestId,
       ...attemptId === undefined ? {} : { attemptId },
       provider: options.provider,
       model: options.model,
@@ -1182,7 +1184,7 @@ export class LlmRuntime extends TypertRemoteService {
       throw new LlmError('priced request exceeds the selected model context window', 'CONTEXT_WINDOW_EXCEEDED')
     }
     options.signal?.throwIfAborted()
-    return pricedRequest.stream()
+    return pricedRequest.stream(requestId)
   }
 
   /**
@@ -1193,6 +1195,7 @@ export class LlmRuntime extends TypertRemoteService {
   private async * adapterStream(
     options: GenerateOptions,
     prepared?: PreparedDispatch,
+    attemptId?: LlmAttemptId,
   ): AsyncGenerator<StreamChunk> {
     let iterator: AsyncIterator<StreamChunk>
     try {
@@ -1257,7 +1260,7 @@ export class LlmRuntime extends TypertRemoteService {
       }
       const stream = await this.dispatchProjectedRequest(
         adapterCall, this.forAdapter(projectedOptions, adapter), modelInfo.context?.contextWindow,
-        completionSource, agentLoopAttemptId(options),
+        completionSource, agentLoopAttemptId(options) ?? attemptId,
       )
       iterator = stream[Symbol.asyncIterator]()
     } catch (error: unknown) {
@@ -1304,21 +1307,23 @@ export class LlmRuntime extends TypertRemoteService {
    * finish chunks; middleware, nested-call, cleanup, and consumer failures
    * remain thrown.
    * @param options - the full request; `options.provider` selects the adapter.
+   * @param attemptId - optional auxiliary attempt that owns this dispatch.
    * @returns the chunk stream, possibly wrapped by `llm/stream` listeners.
    */
-  stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
-    return this.streamWithRegistration(options)
+  stream(options: GenerateOptions, attemptId?: LlmAttemptId): AsyncIterable<StreamChunk> {
+    return this.streamWithRegistration(options, undefined, attemptId)
   }
 
   private streamWithRegistration(
     options: GenerateOptions,
     prepared?: PreparedDispatch,
+    attemptId?: LlmAttemptId,
   ): AsyncIterable<StreamChunk> {
     return this.ctx.waterfall(
       this,
       'llm/stream',
       options,
-      () => this.adapterStream(options, prepared),
+      () => this.adapterStream(options, prepared, attemptId),
     )
   }
 }

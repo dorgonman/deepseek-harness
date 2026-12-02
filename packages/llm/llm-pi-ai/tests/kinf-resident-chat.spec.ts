@@ -2,8 +2,13 @@ import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { AttachmentId } from '@deepseek-ai/dsh-attachment'
-import LlmRuntime, { createAssistantMessage, createSystemMessage, userAgent } from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { createAssistantMessage, createSystemMessage, createUserMessage, LlmAttemptId, ProviderRequestId, userAgent } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, LlmRequestAdmission, RequestMessage, StreamChunk } from '@deepseek-ai/dsh-llm'
+import SessionStore from '@deepseek-ai/dsh-session'
+import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import * as PiAi from '../src/index.ts'
 import { prepareKinfResidentChat } from '../src/kinf-resident-chat.ts'
 import { assemble } from './assemble.ts'
@@ -22,6 +27,7 @@ const OBSERVE = '/v1/observations'
 const COUNT = '/kinf/resident/v1/chat/completions/input_tokens'
 const PRICED = '/kinf/resident/v1/chat/completions/priced'
 const PROJECTION = 'a'.repeat(64)
+const GENERATION_REQUEST_ID = ProviderRequestId('a36b1307-c202-449c-a93e-db0bafd52ad1')
 
 const bound = {
   instance: INSTANCE,
@@ -155,10 +161,10 @@ function request(overrides: Partial<GenerateOptions> = {}): GenerateOptions {
   }
 }
 
-async function harness(url: string, priced = true): Promise<Context> {
+async function harness(url: string, priced = true, context?: Context): Promise<Context> {
   vi.stubEnv('KINF_COUNT_FIXTURE_KEY', API_KEY)
-  const ctx = new Context()
-  onTestFinished(() => ctx.fiber.dispose())
+  const ctx = context ?? new Context()
+  if (context === undefined) onTestFinished(() => ctx.fiber.dispose())
   await ctx.plugin(LlmRuntime)
   await ctx.plugin(PiAi, { providers: { [PROVIDER]: {
     api: 'openai-completions', baseURL: url + '/v1', apiKeyEnv: 'KINF_COUNT_FIXTURE_KEY',
@@ -214,8 +220,85 @@ it('admits the exact resident window and sends the counted projection under its 
   expect(server.headers[1]?.['x-request-id']).toEqual(expect.any(String))
   expect(server.headers[2]?.['x-request-id']).toEqual(expect.any(String))
   expect(server.headers[2]?.['x-request-id']).not.toBe(server.headers[1]?.['x-request-id'])
+  expect(server.headers[2]?.['x-request-id']).toBe(admissions[0]?.requestId)
   expect(JSON.stringify(admissions)).not.toContain(API_KEY)
   expect(JSON.stringify(admissions)).not.toContain('Runtime context')
+})
+
+it('reopens a JSONL session with priced accept and refusal receipts linked to their attempts', async () => {
+  const server = await kinfServer(
+    observationReply(), countReply(), generationReply(), observationReply(), countReply(countReceipt(EXACT_INPUT + 1)),
+  )
+  const root = await mkdtemp(join(tmpdir(), 'dsh-kinf-admission-'))
+  const ctx = new Context()
+  const cold = new Context()
+  try {
+    await harness(server.url, true, ctx)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(JsonlSessionPersistence, { root, compression: 'none' })
+    const session = ctx.sessions.create()
+    await ctx.sessionPersistence.create(session.header)
+    const message = createUserMessage({
+      content: [{ type: 'text', text: 'Private prompt fixture' }], source: { kind: 'user' },
+    })
+    session.append('user/message', message, { surfaceOp: 'append' })
+
+    const accepted = LlmAttemptId('accepted-compaction-attempt')
+    const refused = LlmAttemptId('refused-compaction-attempt')
+    const options = request({ messages: [message], sessionId: session.id })
+    expect((await collect(ctx.llm.stream(options, accepted))).at(-1)).toMatchObject({
+      type: 'finish', reason: { kind: 'stop' },
+    })
+    expect((await collect(ctx.llm.stream(options, refused))).at(-1)).toMatchObject({
+      type: 'finish', reason: { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } },
+    })
+    expect(server.paths).toEqual([OBSERVE, COUNT, PRICED, OBSERVE, COUNT])
+    const eventsBeforeClose = session.snapshotEvents()
+    expect(await ctx.sessions.flush(session)).toBe(true)
+    await ctx.fiber.dispose()
+
+    await cold.plugin(SessionStore)
+    await cold.plugin(JsonlSessionPersistence, { root, compression: 'none' })
+    const reader = await cold.sessionPersistence.open(session.id, 'read')
+    try {
+      const { events, eventState } = await reader.read()
+      expect(events).toEqual(eventsBeforeClose)
+      const restored = cold.sessions.prepare(session.id, {
+        seed: [...events], meta: structuredClone(reader.header), inheritedEventCount: reader.inheritedEventCount, eventState,
+      })
+      expect(restored.snapshotEvents().slice(0, events.length)).toEqual(eventsBeforeClose)
+      expect(restored.deriveMessages()).toEqual([message])
+      const receipts = restored.snapshotEvents().filter(event => event.type === 'request/admission')
+      const price = {
+        assurance: 'exact', pricingIdentity: expect.stringMatching(/^kinf\.llamacpp\.input_count_identity\.v1:sha256:[a-f0-9]{64}$/),
+        generation: `${bound.host_generation}/${bound.resident_generation}`,
+        projectionId: `sha256:${PROJECTION}`, completionTokens: OUTPUT_CAP, marginTokens: 8,
+      }
+      const route = { provider: PROVIDER, model: MODEL, purpose: 'compaction', contextWindow: CONTEXT_WINDOW, completionSource: 'explicit' }
+      expect(receipts.map(event => event.data)).toEqual([
+        {
+          ...route, requestId: server.headers[2]?.['x-request-id'], attemptId: accepted,
+          price: { ...price, inputTokens: EXACT_INPUT }, verdict: 'accepted', reason: 'within-window',
+        },
+        {
+          ...route, requestId: expect.stringMatching(/^[a-f0-9-]{36}$/), attemptId: refused,
+          price: { ...price, inputTokens: EXACT_INPUT + 1 }, verdict: 'refused', reason: 'context-window-exceeded',
+        },
+      ])
+      if (receipts[1] === undefined || !('requestId' in receipts[1].data)) throw new Error('missing priced refusal')
+      expect(server.headers.map(headers => headers['x-request-id'])).not.toContain(receipts[1].data.requestId)
+      expect(JSON.stringify(receipts)).not.toContain(API_KEY)
+      expect(JSON.stringify(receipts)).not.toContain('Private prompt fixture')
+      expect(JSON.stringify(receipts)).not.toContain('Runtime context')
+    } finally {
+      await reader.close()
+    }
+  } finally {
+    const results = await Promise.allSettled([ctx.fiber.dispose(), cold.fiber.dispose()])
+    await rm(root, { recursive: true, force: true })
+    const failure = results.find(result => result.status === 'rejected')
+    if (failure !== undefined) throw failure.reason
+  }
 })
 
 it('preserves the ordinary selected route text projection in count and priced generation', async () => {
@@ -366,7 +449,7 @@ it('dispatches the frozen projection after the caller changes its request', asyn
   options.messages.splice(0, options.messages.length)
   options.maxTokens = 1
 
-  expect(await collect(priced.stream())).toContainEqual({ type: 'finish', reason: { kind: 'stop' } })
+  expect(await collect(priced.stream(GENERATION_REQUEST_ID))).toContainEqual({ type: 'finish', reason: { kind: 'stop' } })
   expect(server.requests[2]).toEqual({ ...(server.requests[1] as object), kinf_input_count: countReceipt() })
 })
 
@@ -379,7 +462,7 @@ it('retries an explicit count busy response and does not retry a priced response
   }, id, 429)
   const server = await kinfServer(observationReply(), busy, countReply(), queued, generationReply())
   const priced = await prepareKinfResidentChat(request(), route(server.url))
-  await expect(collect(priced.stream())).rejects.toThrow()
+  await expect(collect(priced.stream(GENERATION_REQUEST_ID))).rejects.toThrow()
   expect(server.paths).toEqual([OBSERVE, COUNT, COUNT, PRICED])
   expect(server.requests[1]).toEqual(server.requests[2])
 })
@@ -389,7 +472,7 @@ it('discards successful HTTP text from a different served resident generation', 
     ...servingIdentity, resident_generation: 'late-other-resident',
   }))
   const priced = await prepareKinfResidentChat(request(), route(server.url))
-  const iterator = priced.stream()[Symbol.asyncIterator]()
+  const iterator = priced.stream(GENERATION_REQUEST_ID)[Symbol.asyncIterator]()
   await expect(iterator.next()).rejects.toThrow()
   expect(server.paths).toEqual([OBSERVE, COUNT, PRICED])
 })
@@ -399,6 +482,6 @@ it('does not send a priced request if the caller aborts after counting', async (
   const controller = new AbortController()
   const priced = await prepareKinfResidentChat(request({ signal: controller.signal }), route(server.url))
   controller.abort()
-  await expect(collect(priced.stream())).rejects.toThrow()
+  await expect(collect(priced.stream(GENERATION_REQUEST_ID))).rejects.toThrow()
   expect(server.paths).toEqual([OBSERVE, COUNT])
 })

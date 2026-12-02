@@ -572,6 +572,51 @@ describe('classifyChunkFailure', () => {
 // ---------------------------------------------------------------------------
 
 describe('hybrid chunk retry contract', () => {
+  it('records distinct priced requests and links retries of the same chunk', async () => {
+    const capacity = 20_000
+    const summarizer = new ScriptedAdapter(capacity, call => call === 1
+      ? { kind: 'throw', error: new LlmError('Connection dropped', 'TRANSPORT') }
+      : { kind: 'reply' })
+    const prepare = summarizer.prepareCall.bind(summarizer)
+    let quotes = 0
+    vi.spyOn(summarizer, 'prepareCall').mockImplementation(async (provider, model, signal) => {
+      const call = await prepare(provider, model, signal)
+      return {
+        ...call,
+        preparePricedRequest: options => Promise.resolve({
+          price: {
+            assurance: 'exact',
+            pricingIdentity: 'test-tokenizer@test-template',
+            generation: 'test-generation',
+            projectionId: 'sha256:' + '1'.repeat(64),
+            inputTokens: ++quotes === 1 ? capacity : 100,
+            completionTokens: 1_024,
+            marginTokens: 0,
+          },
+          stream: () => call.stream(options),
+        }),
+      }
+    })
+    const harness = await mount(summarizer)
+    try {
+      await seed(harness, 4)
+      await expect(harness.engine.compactNow(harness.agent, new AbortController().signal)).resolves.not.toBeNull()
+      const receipts = harness.agent.session.snapshotEvents().flatMap(event =>
+        event.type === 'request/admission' && 'requestId' in event.data && event.data.provider === SUMMARY ? [event.data] : [])
+      expect(receipts.map(receipt => receipt.verdict)).toEqual(['refused', 'accepted', 'accepted', 'accepted'])
+      expect(summarizer.calls).toHaveLength(3)
+      expect(summarizer.calls[0]).toEqual(summarizer.calls[1])
+      expect(summarizer.calls[1]).not.toEqual(summarizer.calls[2])
+      expect(new Set(receipts.map(receipt => receipt.requestId)).size).toBe(4)
+      const attempts = receipts.map(receipt => receipt.attemptId)
+      expect(attempts).toEqual(Array.from({ length: 4 }, () => expect.stringMatching(/^[0-9a-f-]{36}$/)))
+      expect(attempts[1]).toBe(attempts[2])
+      expect(new Set(attempts).size).toBe(3)
+    } finally {
+      await harness.dispose()
+    }
+  })
+
   /**
    * context_refusal — the route refused the rendered prompt as too large.
    * Expected: the dispatcher splits the chunk and retries both halves.

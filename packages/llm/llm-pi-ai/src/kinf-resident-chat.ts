@@ -277,6 +277,7 @@ interface Post {
   readonly model: string
   readonly body: string
   readonly timeoutMs: number
+  readonly requestId?: ProviderRequestId
 }
 
 /** Only the two count-bound POSTs carry request IDs and admission metadata. */
@@ -288,7 +289,7 @@ async function exchange(
   signal: AbortSignal | undefined,
   post?: Post,
 ): Promise<Exchange> {
-  const requestId = brandString<ProviderRequestId>(randomUUID())
+  const requestId = post?.requestId ?? brandString<ProviderRequestId>(randomUUID())
   const headers = new Headers(baseHeaders)
   if (post !== undefined) {
     headers.set('content-type', 'application/json')
@@ -429,10 +430,12 @@ export async function prepareKinfResidentChat(options: GenerateOptions<string>, 
       completionTokens: maxTokens,
       marginTokens: Math.max(0, contextWindow - observed.contextWindow),
     }),
-    async * stream(): AsyncIterable<StreamChunk> {
+    async * stream(requestId: ProviderRequestId): AsyncIterable<StreamChunk> {
       if (dispatched) throw new LlmError('KINF priced generation can only be dispatched once', 'INVALID_PREPARED_CALL')
       dispatched = true
-      const reply = await exchange(origin, `${CHAT_PATH}/priced`, headers, timeoutMs, signal, { model, body: pricedBody, timeoutMs })
+      const reply = await exchange(origin, `${CHAT_PATH}/priced`, headers, timeoutMs, signal, {
+        model, body: pricedBody, timeoutMs, requestId,
+      })
       const result = readCompletion(reply, observed.identity, model, quote.inputTokens, maxTokens)
       if (result.text.length > 0) {
         yield { type: 'block-start', index: 0, blockType: 'text' }
