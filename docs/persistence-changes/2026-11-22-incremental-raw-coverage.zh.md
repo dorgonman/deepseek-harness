@@ -40,7 +40,7 @@ changes:
 <a id="verification"></a>
 ## 验证
 
-node node_modules/vitest/vitest.mjs run --config vitest.config.ts packages/compaction/compaction-basic/tests/incremental.spec.ts：7 个测试通过。node node_modules/vitest/vitest.mjs run --config vitest.config.ts scripts/stable-compaction-hybrid.spec.ts：21 个测试通过。
+在此次变更中，Vitest 测试套件 `incremental.spec.ts` 通过 7 项测试，`stable-compaction-hybrid.spec.ts` 通过 21 项测试。
 
 <a id="dev-note"></a>
 ## 开发备注
