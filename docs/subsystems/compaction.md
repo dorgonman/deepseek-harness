@@ -226,41 +226,6 @@ Types: [CommandId](commands.md) · [SessionSeq](session.md)
 
 Source: [`packages/compaction/compaction/src/index.ts`](../../packages/compaction/compaction/src/index.ts)
 
-<a id="ctxcompactionpolicycontrol--compactionpolicycontrol"></a>
-
-### `ctx.compactionPolicyControl` — `CompactionPolicyControl`
-
-Host-only policy control mounted by the preset owner when persistent editing exists.
-
-```ts cordis-catalog
-/** Read one uniquely profile-owned preset without exposing other plugin configuration.
- * @param entryId Exact declaration row id in the active profile.
- * @returns Current summary fields and their revision.
- * @throws RemoteError when the declaration cannot be addressed safely.
- */
-@Remote read(entryId: string): PresetCompactionPolicy
-
-/** Persist one explicit summary target and verify the replacement preset before committing success.
- * @param request Expected revision, target and explicitly owned existing overrides.
- * @param signal Optional cancellation; absence permits the operation to finish without caller cancellation.
- * @returns Persisted and activated policy for new preset bindings; existing Agents retain their revision.
- * @throws RemoteError on stale policy, unverifiable target, persistence failure or failed activation.
- *   Editor failures restore the previous patch.
- */
-@Remote async setSummaryTarget(request: PresetCompactionPolicyUpdate, signal?: AbortSignal): Promise<PresetCompactionPolicyWrite>
-
-/** Restore captured raw summary leaves and verify the replacement preset before committing success.
- * @param request Current revision, prior read snapshot and explicitly owned existing overrides.
- * @param signal Optional cancellation; absence permits completion without caller cancellation.
- * @returns Persisted and activated restored policy for new bindings; existing Agents retain their revision.
- * @throws RemoteError on stale policy, changed identity, invalid snapshot, persistence or activation failure.
- *   Restore validates configuration without requiring the captured target to be available and performs no inference.
- */
-@Remote async restoreSummaryPolicy(request: PresetCompactionPolicyRestore, signal?: AbortSignal): Promise<PresetCompactionPolicyWrite>
-```
-
-Source: [`packages/compaction/compaction-basic/src/policy-control.ts`](../../packages/compaction/compaction-basic/src/policy-control.ts)
-
 <a id="ctxdecisionrelevance--decisionrelevancefilter"></a>
 
 ### `ctx.decisionRelevance` — `DecisionRelevanceFilter`
