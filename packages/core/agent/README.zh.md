@@ -61,6 +61,8 @@ await handle.dispose()   // stops the loop, unregisters, removes the session, un
 
 句柄的方法把带标识的 user 角色消息路由进 agent 的收件箱。`followup()` 排队一条普通的下一个轮次提示词并唤醒驱动器；`steer()` 提交下一步输入并唤醒它；`inject()` 添加面向模型的上下文但不唤醒驱动器，因此它落在下一个被接纳的步骤中。`cancel(cause)` 中止当前活动，并在未设置 `keepInbox` 时清除待处理工作；`whenIdle()` 会在整个 agent 达到完全停稳后完成。取消期间的队列写入失败仍会中止当前工作，并把错误传给调用方。
 
+`ctx.agents.setTurnOwner(sessionId, owner)` 替换运行某个 agent 轮次的所有者。在注册所有者之前，原生模型循环拥有轮次；所有者领取待处理输入、运行该轮次，并报告是否还有下一个轮次。Agent 离开注册表时，注册表会丢弃该所有者，因此拥有同一标识的后续 agent 再次运行原生模型循环。
+
 ```text
 handle.agent.followup({
   content: [{ type: 'text', text: 'Summarize this workspace.' }],

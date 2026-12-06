@@ -318,6 +318,28 @@ export class ReactLoopAgent implements Agent {
     if (this.phase.kind !== 'running') {
       this.throwError(new Error(`agent "${this.id}": turn without driver reservation`))
     }
+    const owner = this.loopCtx.agents.turnOwnerOf(this.id)
+    if (owner !== undefined) {
+      // An external agent owns the turn: it claims the pending input, drives
+      // the external agent, and records the reported turn itself.
+      const phase = this.phase
+      const turn = phase.turn + 1
+      phase.turn = turn
+      phase.step = 1
+      const more = await owner.runTurn({
+        agent: this,
+        turn,
+        step: 1,
+        signal: phase.abort.signal,
+        claim: () => this.inbox.claim('next-turn', turn),
+      })
+      if (!more) return false
+      phase.abort = new AbortController()
+      // A fresh controller makes a latch set on the old one stale: the live driver claims the queue itself.
+      phase.wakeRequested = false
+      phase.step = 0
+      return true
+    }
     const phase = this.phase
     const { signal } = phase.abort
     signal.throwIfAborted()
