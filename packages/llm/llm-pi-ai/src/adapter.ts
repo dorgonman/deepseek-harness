@@ -62,6 +62,7 @@ import { idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'
 import type { ResolvedPiAiProviderProfile } from './config.ts'
 import { requestImageTarget, toPiContext } from './context.ts'
 import { resolveImageRequestBudget } from './image-policy.ts'
+import { prepareKinfResidentChat } from './kinf-resident-chat.ts'
 import { conversationUpdates, createModels, getSupportedThinkingLevels } from './models.ts'
 import { toStreamChunks } from './stream.ts'
 import { bindThinkingToPrefix } from './prefix-binding.ts'
@@ -371,7 +372,7 @@ export class PiAiAdapter extends LlmAdapter {
         provider,
         id: model.id,
         name: model.name,
-        inputModalities: [...model.input],
+        inputModalities: profile.kinfResidentInstance === undefined ? [...model.input] : ['text'],
       }))
     })
   }
@@ -390,14 +391,28 @@ export class PiAiAdapter extends LlmAdapter {
   private modelInfo(snapshot: PiAiSnapshot, provider: string, model: string): LlmResolvedModelInfo {
     const profile = this.profileOf(snapshot, provider)
     const resolvedModel = this.modelOf(snapshot, provider, model)
-    // A configured level this model cannot take describes as no default, so
-    // the request path still refuses it instead of running at `off`.
-    const defaultLevel = profile.reasoning === undefined
-      ? impliedReasoningLevel(resolvedModel)
-      : describableReasoningLevel(resolvedModel, profile.reasoning)
     // Only a cap the deployment configured is a request default; the
     // catalog's `maxTokens` sizes the model and stops there.
     const configuredMaxTokens = profile.configuredMaxTokens.get(model)
+    if (profile.kinfResidentInstance !== undefined) {
+      const { systemPromptUpdate } = conversationUpdates(resolvedModel)
+      return {
+        provider,
+        id: model,
+        name: resolvedModel.name,
+        context: { contextWindow: resolvedModel.contextWindow },
+        inputModalities: ['text'],
+        nativeTools: false,
+        inputProjectionPolicy: 'reject',
+        ...systemPromptUpdate === undefined ? {} : { systemPromptUpdate },
+        ...configuredMaxTokens === undefined ? {} : { defaultMaxTokens: configuredMaxTokens },
+      }
+    }
+    // A configured level this model cannot take describes as no default, so
+    // the request path still refuses it instead of running at off.
+    const defaultLevel = profile.reasoning === undefined
+      ? impliedReasoningLevel(resolvedModel)
+      : describableReasoningLevel(resolvedModel, profile.reasoning)
     return {
       provider,
       id: model,
@@ -412,10 +427,45 @@ export class PiAiAdapter extends LlmAdapter {
 
   override prepareCall(provider: string, model: string, _signal?: AbortSignal): Promise<PreparedAdapterCall> {
     const snapshot = this.current()
+    const profile = this.profileOf(snapshot, provider)
+    const instance = profile.kinfResidentInstance
+    const info = this.modelInfo(snapshot, provider, model)
+    if (instance !== undefined) {
+      const descriptor = this.modelOf(snapshot, provider, model)
+      const supportsMidConvoSystemMessages = info.systemPromptUpdate === 'in-history'
+      return Promise.resolve({
+        model: info,
+        stream: () => this.requireKinfPricing(),
+        preparePricedRequest: async (options) => {
+          if (options.provider !== provider || options.model !== model) {
+            throw new LlmError('the request does not match the prepared KINF resident route', 'INVALID_PREPARED_CALL')
+          }
+          options.signal?.throwIfAborted()
+          const apiKey = await this.config.resolveApiKey(provider, profile)
+          options.signal?.throwIfAborted()
+          if (apiKey === undefined) {
+            throw new LlmError('the KINF resident route requires its scoped credential', 'MISSING_CREDENTIAL')
+          }
+          return prepareKinfResidentChat(options, {
+            baseURL: descriptor.baseUrl,
+            instance,
+            apiKey,
+            contextWindow: descriptor.contextWindow,
+            supportsMidConvoSystemMessages,
+            timeoutMs: profile.timeoutMs ?? Math.ceil(profile.streamIdleTimeoutMs),
+            headers: requestHeaders(profile.headers, options, descriptor.baseUrl, this.config.prepareHeaders),
+          })
+        },
+      })
+    }
     return Promise.resolve({
-      model: this.modelInfo(snapshot, provider, model),
+      model: info,
       stream: options => this.streamWithSnapshot(options, snapshot),
     })
+  }
+
+  private requireKinfPricing(): never {
+    throw new LlmError('the KINF resident route requires a prepared input count', 'INVALID_PREPARED_CALL')
   }
 
   stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
@@ -435,6 +485,7 @@ export class PiAiAdapter extends LlmAdapter {
     // mid-request builds a separate snapshot, so this request finishes under
     // the one it started with and the next call picks up the new one.
     const profile = this.profileOf(snapshot, options.provider)
+    if (profile.kinfResidentInstance !== undefined) this.requireKinfPricing()
     const model = this.modelOf(snapshot, options.provider, options.model)
     const updates = conversationUpdates(model)
     // pi-ai collapses Anthropic tool updates without an initially active declaration.

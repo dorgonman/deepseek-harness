@@ -18,6 +18,25 @@ const routeWith = (profile: Record<string, unknown>): (() => unknown) =>
 const configWith = (model: Record<string, unknown>): (() => unknown) =>
   routeWith({ models: [{ id: 'm', ...model }] })
 
+describe('KINF resident pricing configuration', () => {
+  const profile = {
+    apiKeyEnv: 'KINF_COUNT_TOKEN',
+    baseURL: 'http://127.0.0.1:49364/v1',
+    kinfResidentInstance: 'standard-resident',
+  }
+
+  it('preserves an explicit resident instance and requires a loopback endpoint and a named credential', () => {
+    const options = routeWith(profile)() as Options
+    expect(resolveProfiles(options.providers).get('acme-gateway')?.kinfResidentInstance).toBe('standard-resident')
+    for (const patch of [
+      { apiKeyEnv: '' }, { api: 'anthropic-messages' }, { baseURL: 'https://acme.test/v1' },
+      { baseURL: 'http://127.0.0.1:49364/v1?route=other' }, { kinfResidentInstance: '../other' },
+    ]) {
+      expect(() => { assertServiceable(routeWith({ ...profile, ...patch })() as Options) }).toThrow()
+    }
+  })
+})
+
 describe('reasoning schema boundary', () => {
   it('accepts an empty provider section and propagates unexpected catalog failures', () => {
     expect(() => { assertServiceable({}) }).not.toThrow()

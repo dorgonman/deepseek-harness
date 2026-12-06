@@ -128,7 +128,7 @@ export class ReactLoopAgent implements Agent {
   private readonly runtimeContext: RuntimeContextProjection
   /** Process-local revision of assistant frames for this attached Session. */
   private assistantStreamRevision = 0
-  private assistantAttemptCounter = 0
+  private assistantAttemptCounter: number
   /** Identities fully frozen by this loop; weak references do not retain replaced history. */
   private readonly frozenMessages = new WeakSet<Message>()
 
@@ -142,6 +142,8 @@ export class ReactLoopAgent implements Agent {
     private readonly lifetimeSignal: AbortSignal,
   ) {
     this.requestSurfaceGeneration = session.surface.contentGeneration
+    // A fresh Agent over persisted history must not reuse a recorded attempt identity.
+    this.assistantAttemptCounter = session.firstLiveSeq
     this.dispatch = agentEvents(loopCtx, this)
     this.scope = createScope(loopCtx, this)
     this.ctx = this.scope.ctx
@@ -467,6 +469,7 @@ export class ReactLoopAgent implements Agent {
         step,
         (frame) => { this.dispatch.emit('agent/assistant-stream', { frame }) },
       )
+      markAgentLoopRequest(request, live.attemptId)
       let started = false
       try {
         const stream = preparedCall?.stream(request) ?? this.loopCtx.llm.stream(request)
@@ -714,14 +717,13 @@ export class ReactLoopAgent implements Agent {
       this.frozenMessages.add(message)
     }
     Object.freeze(boundaryMessages)
-    const request = markAgentLoopRequest(Object.freeze({
+    return Object.freeze({
       ...header.config,
       messages: boundaryMessages,
       toolHistory: session.toolHistory(),
       ...header.tools !== undefined ? { tools: header.tools } : {},
       sessionId: this.session.id,
       signal,
-    }))
-    return request
+    })
   }
 }
