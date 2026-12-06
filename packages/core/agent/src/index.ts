@@ -14,7 +14,7 @@ import type { Scoped } from '@deepseek-ai/dsh-scope'
 import type { Session, SessionEvent, SessionId, SessionLogOffset, SessionOrigin } from '@deepseek-ai/dsh-session'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { installTurnArchiveAdmission } from './archive-admission.ts'
-import type { Agent, TurnBoundaryProjection } from './types.ts'
+import type { Agent, AgentTurnOwner, TurnBoundaryProjection } from './types.ts'
 import type { AgentOptions, SessionStartSource } from './runtime-types.ts'
 import { turnBoundaryProjectionDefinition } from './projection.ts'
 
@@ -260,6 +260,7 @@ export class AgentRegistry extends Service {
   private turnBoundaryProjectionHandle!: ProjectionHandle<TurnBoundaryProjection>
   private store = new Map<SessionId, AgentEntry>()
   private factory: FactorySlot | undefined
+  private readonly turnOwners = new Map<SessionId, AgentTurnOwner>()
   private readonly initiators = new AsyncLocalStorage<Agent | undefined>()
   private readonly initiatorRuns = new AsyncLocalStorage<InitiatorRun>()
   private initiatorState: 'active' | 'closing' | 'disposed' = 'active'
@@ -310,6 +311,34 @@ export class AgentRegistry extends Service {
    */
   turnBoundaryOf(session: Session): TurnBoundaryProjection {
     return this.turnBoundaryProjectionHandle.stateOf(session)
+  }
+
+  /**
+   * Register the owner that runs one agent's turns.
+   *
+   * The native model loop owns turns until an owner is registered. A
+   * registered owner replaces it for the turns that open afterwards, so a
+   * session bound to an external agent keeps its native execution until the
+   * binding is committed. The owner is dropped when the agent leaves the
+   * registry, so a later agent with the same identity never inherits it.
+   * @param sessionId - the live agent's identity.
+   * @param owner - the owner that runs the agent's turns.
+   * @returns the disposer that restores the native owner.
+   */
+  setTurnOwner(sessionId: SessionId, owner: AgentTurnOwner): () => void {
+    this.turnOwners.set(sessionId, owner)
+    return () => {
+      if (this.turnOwners.get(sessionId) === owner) this.turnOwners.delete(sessionId)
+    }
+  }
+
+  /**
+   * Read the owner that runs one agent's turns.
+   * @param sessionId - the live agent's identity.
+   * @returns the registered owner, or undefined when the native model loop owns the turns.
+   */
+  turnOwnerOf(sessionId: SessionId): AgentTurnOwner | undefined {
+    return this.turnOwners.get(sessionId)
   }
 
   /**
@@ -526,6 +555,9 @@ export class AgentRegistry extends Service {
     /* v8 ignore next -- enter() rejects replacement while this single-shot detach capability is live. */
     if (this.store.get(entry.id) !== entry) return
     this.store.delete(entry.id)
+    // A removed agent leaves no turn owner behind: a later agent with the same
+    // identity must run the native model loop until it is bound again.
+    this.turnOwners.delete(entry.id)
     // An insertion rolled back before announce was never externally created,
     // so emitting disposed would invent an impossible lifecycle edge. Marking
     // happens before the created emit: if a later created listener throws,

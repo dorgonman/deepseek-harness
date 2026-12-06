@@ -59,6 +59,8 @@ For scoped switch notices, call `installModelSelection(agentCtx)` from `dsh-agen
 
 The handle's methods route identified user-role messages into the agent's inbox. `followup()` queues an ordinary next-turn prompt and wakes the driver; `steer()` submits next-step input and wakes it; `inject()` adds model-facing context without waking the driver, so it lands in the next admitted step. `cancel(cause)` aborts the active activity and, unless `keepInbox` is set, clears pending work; `whenIdle()` resolves after the whole agent reaches quiescence. A queue-write failure during cancellation still aborts active work and propagates to the caller.
 
+`ctx.agents.setTurnOwner(sessionId, owner)` replaces the owner that runs one agent's turns. The native model loop owns turns until an owner is registered; the owner claims the pending input, runs the turn, and reports whether another turn follows. The registry drops the owner when the agent leaves it, so a later agent with the same identity runs the native model loop again.
+
 ```text
 handle.agent.followup({
   content: [{ type: 'text', text: 'Summarize this workspace.' }],
