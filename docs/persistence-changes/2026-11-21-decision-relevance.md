@@ -9,7 +9,7 @@ English | [中文](2026-11-21-decision-relevance.zh.md)
 
 ## Summary
 
-Records the merged Decision Relevance event and message source, and reconciles the V4 compaction summary and admission receipt declarations with the published writer.
+Records the Decision Relevance audit event and message source on the upstream session-auto-resume history, and reconciles the V4 summary and admission declarations at this replay checkpoint.
 
 ## Table of Contents
 
@@ -27,8 +27,8 @@ id: 2026-11-21-decision-relevance
 baseline: false
 changes:
   - root: "event:agent/inbox/spliced"
-    previous: "2026-11-24-todo-reminder-source"
-    after: "29e11a17028257631c257ea36a8f7121fc76686a69ace5d95a71abadfc69eadf"
+    previous: "2026-11-24-session-auto-resume-source"
+    after: "c149e100fc089e21841cc5a23ca5d6adfc570401eac0f78c66a11bed45e335bb"
     decision: same-version
   - root: "event:compaction/summary"
     previous: "2026-11-26-resident-compaction-selection"
@@ -39,32 +39,32 @@ changes:
     after: "139b033b629515085d96a415d6b66224e2daffd9cd3aead52bd16332dedab104"
     decision: same-version
   - root: "event:developer/message"
-    previous: "2026-11-24-todo-reminder-source"
-    after: "95a5c2cd0982b679d8e27b398d8baafd6dd84003e1dfc58f8ecf9ad21fc9fbf6"
+    previous: "2026-11-24-session-auto-resume-source"
+    after: "2c43b1f98f634e1c1ed5b63e5b824d1937a339b2534bff30322209a993399be8"
     decision: same-version
   - root: "event:request/admission"
     previous: "2026-11-26-request-admission"
     after: null
     decision: same-version
   - root: "event:session/title-llm-request"
-    previous: "2026-11-24-todo-reminder-source"
-    after: "7e45057dd7ceb745afc302b58b2413e77d896f2b41977048fb04d35f58289551"
+    previous: "2026-11-24-session-auto-resume-source"
+    after: "8768c3a811861ea8d61f175cc8781265011c28691b4dc56e57e5ca38c2bcab10"
     decision: same-version
   - root: "event:user/message"
-    previous: "2026-11-24-todo-reminder-source"
-    after: "07c56263393696fb0bd9d78bb5cad1f0a5256f84b1a2ffcb624848a188330c66"
+    previous: "2026-11-24-session-auto-resume-source"
+    after: "1430782b23f6cb9cead4c69961e668811bb8ccf8da259810b44086e157ce31b8"
     decision: same-version
 ```
 
 <a id="compatibility"></a>
 ## Compatibility
 
-Current V4 readers preserve earlier message sources and the Decision Relevance source in user and developer messages and inbox inserts. Older V4 readers preserve unfamiliar producer source kinds and their JSON metadata. Title request admission still requires the `dsh-session-title-llm` source. A reader without `context/decision-relevance` refuses that required audit event before restoring the Session. The current writer emits the two single-call and unmarked summary forms. Its reader validates and retains historical Hybrid chunk and resident receipts and reconstructs the same checkpoint. Older V4 readers continue to accept summaries without those receipts. The current writer omits `request/admission`. The current reader retains historical marked receipts as opaque records, and older readers already accept logs without receipts. The header remains V4.
+The combined message source union retains Decision Relevance and session auto-resume. Readers that do not recognize a source kind preserve its serialized metadata. A reader whose vocabulary lacks the required context/decision-relevance event refuses the log before restoring the Session. Readers retain historical Hybrid summary and marked admission records. This checkpoint omits the request/admission declaration before the qualified receipt is replayed. The writer remains V4.
 
 <a id="verification"></a>
 ## Verification
 
-Nine focused Vitest files passed 245 tests. The V4 relationship suite reopened the historical Hybrid chunk and resident receipts, preserved the reconstructed checkpoint, and rejected an empty chunk receipt. Native JSONL reopened and appended past the historical ignorable admission receipt with the original bytes intact. The persistence history suite continued to reject competing successors. The earlier sealed Basic and Hybrid reader evidence covered mixed Decision Relevance records, refusal of an unsupported required audit event, and title source validation.
+The acknowledgement uses after schemas extracted from the replayed source and preserves the finalized V4 history. Prior published fork qualification covered Decision Relevance source preservation, historical Hybrid receipts, and JSONL reads past ignorable admission receipts. Runtime requalification on alpha.4 is tracked with the release candidate.
 
 <a id="dev-note"></a>
 ## Dev Note
