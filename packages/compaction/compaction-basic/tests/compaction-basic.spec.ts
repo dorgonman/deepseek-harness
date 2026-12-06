@@ -2938,7 +2938,9 @@ describe('retired preset field migration', () => {
       summarizationModel: 'summary-model',
       summarizationFallback: 'error',
     } as never)
-    const session = conversation(3)
+    await ctx.plugin(MemorySessionDataService)
+    onTestFinished(() => ctx.fiber.dispose())
+    const session = await conversation(ctx, 3)
 
     await expect(compact.compactIfNeeded(agent(session, MODEL), 'pressure', SIGNAL))
       .resolves.not.toBeNull()

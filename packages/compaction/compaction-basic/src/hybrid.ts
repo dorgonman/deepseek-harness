@@ -299,7 +299,7 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
   ): Promise<SummaryResult> {
     const config = this.config
     const target = config.summarizationProvider === ''
-      ? conversationTarget(agent)
+      ? await this.resolveConversationTarget(agent)
       : { provider: config.summarizationProvider, model: config.summarizationModel }
     if (target === undefined) {
       throw new Error(
@@ -604,17 +604,4 @@ function mergeUsage(total: TokenUsage | undefined, next: TokenUsage): TokenUsage
     ...total.cacheWriteTokens === undefined && next.cacheWriteTokens === undefined
       ? {} : { cacheWriteTokens: (total.cacheWriteTokens ?? 0) + (next.cacheWriteTokens ?? 0) },
   }
-}
-
-/** The route recorded by the latest assistant message, then the request header, then the agent options. */
-function conversationTarget(agent: Agent): { provider: string; model: string } | undefined {
-  const header = agent.session.requestHeader()?.config
-  if (header !== undefined && header.provider !== '' && header.model !== '') {
-    return { provider: header.provider, model: header.model }
-  }
-  const { provider, model } = agent.options
-  if (provider !== undefined && provider !== '' && model !== undefined && model !== '') {
-    return { provider, model }
-  }
-  return undefined
 }

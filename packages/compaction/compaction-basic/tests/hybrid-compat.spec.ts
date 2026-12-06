@@ -32,7 +32,7 @@
 import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
-import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createUnpublishedSession, MemorySessionDataService, mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import {
   createAssistantMessage,
@@ -46,12 +46,12 @@ import type {
   Message,
   StreamChunk,
 } from '@deepseek-ai/dsh-llm'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
-import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import { ChunkIrresolvableError, classifyChunkFailure } from '../src/hybrid.ts'
 import HybridCompactionEngine from '../src/hybrid.ts'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
 const CHAT = 'chat'
 const SUMMARY = 'summary'
@@ -288,9 +288,12 @@ async function mountDetached(
  * @param turns - number of closed turns.
  * @param repeat - CJK lines per message.
  */
-function oversizedSession(turns: number, repeat: number): Session {
+async function oversizedSession(turns: number, repeat: number): Promise<Session> {
+  const fixture = new Context()
+  onTestFinished(() => fixture.fiber.dispose())
+  await fixture.plugin(MemorySessionDataService)
   const text = `${CJK}\n`.repeat(repeat)
-  const session = Session.create(brandString<SessionId>(`oversized-${turns}-${repeat}`))
+  const session = await createUnpublishedSession(fixture, { id: SessionId(`oversized-${turns}-${repeat}`) })
   for (let turn = 1; turn <= turns; turn += 1) {
     session.append('turn/start', { turn })
     session.append('user/message', createUserMessage({
@@ -454,6 +457,28 @@ describe('hybrid compatibility on the 0.2.3 engine', () => {
       }
       expect(harness.events).toContain('compaction/summary')
       expect(harness.events).toContain('compaction/end')
+    } finally {
+      await harness.dispose()
+    }
+  }, 120_000)
+
+  it('routes an unpinned summary to the model that last answered', async () => {
+    const summary = new SummarizerAdapter()
+    const harness = await mount(summary, { summarizationProvider: '', summarizationModel: '' })
+    try {
+      await seed(harness, 4)
+      const unanswered = new ChatAdapter()
+      harness.ctx.llm.registerAdapter(['unanswered'], unanswered)
+      harness.agent.session.append('request/header', {
+        header: { config: { provider: 'unanswered', model: 'unanswered' } },
+        reason: 'change',
+      })
+      await expect(harness.engine.compactNow(harness.agent, new AbortController().signal)).resolves.not.toBeNull()
+      expect(harness.chat.calls.filter(call => call.purpose === 'compaction')).toContainEqual(
+        expect.objectContaining({ provider: CHAT, model: CHAT }),
+      )
+      expect(unanswered.calls).toHaveLength(0)
+      expect(summary.calls).toHaveLength(0)
     } finally {
       await harness.dispose()
     }
@@ -1028,7 +1053,7 @@ describe('hybrid shared dispatch budget (Lane D)', () => {
     })
     const harness = await mountDetached(summarizer)
     try {
-      const session = oversizedSession(26, 350)
+      const session = await oversizedSession(26, 350)
       const agent = detachedAgent(session)
       const eventsBefore = session.snapshotEvents()
       const messagesBefore = session.deriveMessages()
