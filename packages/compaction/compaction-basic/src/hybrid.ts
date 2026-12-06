@@ -27,9 +27,15 @@
  *   transport retry.
  * - `cancelled`        — AbortSignal fired; propagate without split or retry.
  *
- * A split depth budget (default 4, so at most 2^4 = 16 leaves per top-level
- * chunk) bounds the recursion; an irresolvable chunk is rethrown once the
- * budget is exhausted.
+ * One split budget (default 4) is shared by the whole compaction invocation:
+ * every planned chunk and every split descendant draws from the same counter,
+ * so a wide tree of top-level chunks cannot fan out without bound. An
+ * irresolvable chunk is rethrown as a typed {@link ChunkIrresolvableError}
+ * once the budget is exhausted.
+ *
+ * Every actual provider dispatch is counted at the dispatch site, including
+ * refused parents and transport retries, so the totals remain exact even when
+ * compaction throws before a leaf record can be returned.
  *
  * @module @deepseek-ai/dsh-compaction-basic/hybrid
  */
@@ -51,11 +57,62 @@ const INSTRUCTION_MESSAGE = deepFreeze({
 } as const) as unknown as Message
 
 /**
- * Maximum split depth per top-level chunk (not per top-level summarize() call).
- * Each increment halves the chunk, so depth 4 allows at most 2^4 = 16 leaves
- * before the irresolvable chunk is rethrown.
+ * Maximum number of content splits one `summarize()` invocation may perform.
+ * The budget is shared by every planned chunk and every split descendant:
+ * each split anywhere consumes one unit, so one compaction can never fan out
+ * into more dispatches than this bound allows.
+ *
+ * Twenty-four halvings cover a full 73 955-estimated-token chunk down to
+ * ~2 400 estimated tokens (six levels) across up to four refused planned
+ * chunks, which is what the standard 27B route needs at its 2 048-token
+ * summary cap: a live-surface measurement on a real long session exhausted the
+ * former four-split bound with a single message still truncated. The bound
+ * remains global per compaction, so a pathological refusal loop is still
+ * bounded (at most 24 splits and 48 child dispatches).
  */
-const DEFAULT_SPLIT_DEPTH_BUDGET = 4
+const DEFAULT_SPLIT_BUDGET = 24
+
+/**
+ * The one split allowance shared by a single compaction invocation.
+ *
+ * Depth-first recursion alone does not bound a wide tree: each top-level
+ * chunk used to receive its own copy of the budget, so N chunks could perform
+ * N times the allowed splits. One counter per invocation makes the bound
+ * global instead of per branch.
+ */
+class SplitBudget {
+  private consumed = 0
+
+  constructor(readonly limit: number = DEFAULT_SPLIT_BUDGET) {}
+
+  /** Units left before the invocation must fail closed. */
+  get remaining(): number {
+    return this.limit - this.consumed
+  }
+
+  /** Take one unit; false when the invocation has already split `limit` times. */
+  consume(): boolean {
+    if (this.consumed >= this.limit) return false
+    this.consumed += 1
+    return true
+  }
+}
+
+/**
+ * Exact dispatch counters for one compaction invocation.
+ *
+ * The counters live at the real dispatch site rather than on per-leaf records,
+ * so refused parents, a successful left child followed by a failed right
+ * child, and a transport retry that ultimately fails are all counted.
+ */
+class DispatchAccounting {
+  /** Provider dispatches actually started; a transport retry is a second dispatch. */
+  dispatches = 0
+  /** Leaves that returned complete, nonempty summary text. */
+  successfulLeaves = 0
+  /** Content splits actually performed, equal to budget units consumed. */
+  splits = 0
+}
 
 /** One dispatched summary chunk, kept for the logger and the checkpoint receipt. */
 export interface HybridSummaryChunk {
@@ -79,6 +136,65 @@ export type ChunkFailureKind =
   | 'auth_error'
   | 'cancelled'
   | 'unknown'
+
+/**
+ * Typed terminal failure for a chunk that still cannot be dispatched after
+ * every split the invocation-wide budget allows. It carries the accounting
+ * observed up to that dispatch, so a caller sees how much work was consumed
+ * before fail-closed handling.
+ */
+export class ChunkIrresolvableError extends Error {
+  override readonly name = 'ChunkIrresolvableError'
+  /** Stable machine-routable failure class. */
+  readonly code = 'CHUNK_IRRESOLVABLE'
+
+  /**
+   * @param failureKind - refusal or truncation classification that survived splitting.
+   * @param messageCount - message count of the chunk no further split could rescue.
+   * @param dispatchAttempts - provider dispatches consumed by the whole invocation.
+   * @param splitBudget - total splits this invocation was allowed to perform.
+   */
+  constructor(
+    readonly failureKind: ChunkFailureKind,
+    readonly messageCount: number,
+    readonly dispatchAttempts: number,
+    readonly splitBudget: number,
+  ) {
+    super(
+      'hybrid compaction: chunk irresolvable after exhausting split depth budget'
+      + ` (${failureKind}; ${messageCount} message(s); ${dispatchAttempts} dispatch attempt(s); `
+      + `${splitBudget} split(s) allowed)`,
+    )
+  }
+}
+
+/**
+ * Surface the exact dispatch totals on a failure without replacing the error's
+ * identity, so callers can still match cancellation or terminal provider
+ * failures by their original object and code.
+ * @param error - the value thrown by the compaction invocation.
+ * @param accounting - counters observed when the failure escaped.
+ * @returns the same error, annotated when it is an extensible Error.
+ */
+function annotateDispatchFailure(error: unknown, accounting: DispatchAccounting): unknown {
+  if (!(error instanceof Error) || accounting.dispatches === 0) return error
+  if (!('dispatchAttempts' in error) && Object.isExtensible(error)) {
+    Object.defineProperty(error, 'dispatchAttempts', {
+      value: accounting.dispatches,
+      enumerable: false,
+      configurable: true,
+    })
+  }
+  // A cancelled turn keeps its original surface and message; the info log
+  // still reports the attempts consumed before cancellation.
+  const cancelled = classifyChunkFailure(error) === 'cancelled'
+  if (!cancelled
+    && !/dispatch attempt\(s\)/i.test(error.message)
+    && Object.getOwnPropertyDescriptor(error, 'message')?.writable !== false) {
+    error.message += ` [hybrid compaction: ${accounting.dispatches} dispatch attempt(s) consumed]`
+  }
+  return error
+}
 
 /**
  * Classify a thrown error into one of the five recognized failure categories.
@@ -203,7 +319,7 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
       )
     }
     const meter = this.ctx.tokenMeter
-    const instructionTokens = meter.estimateMessage(INSTRUCTION_MESSAGE as never)
+    const instructionTokens = meter.estimateMessage(INSTRUCTION_MESSAGE)
     const chunks: RequestMessage[][] = []
     let current: RequestMessage[] = []
     let currentTokens = 0
@@ -221,44 +337,52 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
     if (current.length > 0) chunks.push(current)
     if (chunks.length === 0) throw new Error('hybrid compaction: no messages to summarize')
 
+    // ONE budget and ONE accounting record for this whole summarize() call.
+    // The budget is shared across every planned chunk and split descendant;
+    // the counters are incremented at each real dispatch site so they stay
+    // exact even when a later failure prevents leaf records from returning.
+    const splitBudget = new SplitBudget()
+    const accounting = new DispatchAccounting()
     const requested: HybridSummaryChunk[] = []
     const rawOutput: ContentBlock[] = []
     let usage: TokenUsage | undefined
-    let totalAttempts = 0
-    let successfulLeaves = 0
-    for (const [index, messages] of chunks.entries()) {
-      const estimate = instructionTokens + messages.reduce(
-        (total, message) => total + meter.estimateMessage(message), 0,
-      )
-      requested.push({ index, messages: messages.length, estimatedInputTokens: estimate, maxTokens, planned: true })
-      const dispatched = await this.dispatchChunks(
-        agent, target, messages, maxTokens, DEFAULT_SPLIT_DEPTH_BUDGET, signal,
-      )
-      // Count attempts and successful leaves for diagnostics
-      for (const chunk of dispatched.chunks) {
-        totalAttempts += chunk.attempts ?? 1
-        if (chunk.success !== false) successfulLeaves++
+    try {
+      for (const [index, messages] of chunks.entries()) {
+        const estimate = instructionTokens + messages.reduce(
+          (total, message) => total + meter.estimateMessage(message), 0,
+        )
+        requested.push({ index, messages: messages.length, estimatedInputTokens: estimate, maxTokens, planned: true })
+        const dispatched = await this.dispatchChunks(
+          agent, target, messages, maxTokens, splitBudget, accounting, signal,
+        )
+        requested.push(...dispatched.chunks)
+        rawOutput.push(...dispatched.blocks)
+        if (dispatched.usage !== undefined) usage = mergeUsage(usage, dispatched.usage)
       }
-      requested.push(...dispatched.chunks)
-      rawOutput.push(...dispatched.blocks)
-      if (dispatched.usage !== undefined) usage = mergeUsage(usage, dispatched.usage)
-    }
-    const summary = rawOutput.filter((block): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')
-      .map(block => ({ ...block }))
-    if (!summary.some(block => block.text.trim().length > 0)) {
-      throw new Error('hybrid compaction: summarizer produced no summary text')
-    }
-    const plannedChunks = requested.filter(c => c.planned).length
-    this.ctx.logger.info(`compaction: hybrid summarized ${plannedChunks} planned chunk(s), `
-      + `${totalAttempts} total attempt(s), ${successfulLeaves} successful leaf/leaves`)
-    return {
-      summary,
-      rawOutput,
-      llmStreamCall: true,
-      provider: target.provider,
-      model: target.model,
-      maxTokens,
-      ...usage === undefined ? {} : { usage },
+      const summary = rawOutput.filter((block): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')
+        .map(block => ({ ...block }))
+      if (!summary.some(block => block.text.trim().length > 0)) {
+        throw new Error('hybrid compaction: summarizer produced no summary text')
+      }
+      const plannedChunks = requested.filter(c => c.planned).length
+      this.ctx.logger.info(`compaction: hybrid summarized ${plannedChunks} planned chunk(s), `
+        + `${accounting.dispatches} total attempt(s), ${accounting.successfulLeaves} successful leaf/leaves`)
+      return {
+        summary,
+        rawOutput,
+        llmStreamCall: true,
+        provider: target.provider,
+        model: target.model,
+        maxTokens,
+        ...usage === undefined ? {} : { usage },
+      }
+    } catch (error: unknown) {
+      // A failed compaction must still expose exactly how many dispatches it
+      // consumed, including refused parents and retries that never produced a
+      // chunk record.
+      this.ctx.logger.info(`compaction: hybrid dispatch stopped after ${accounting.dispatches} total attempt(s), `
+        + `${accounting.successfulLeaves} successful leaf/leaves, ${accounting.splits} split(s)`)
+      throw annotateDispatchFailure(error, accounting)
     }
   }
 
@@ -267,8 +391,9 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
    *
    * Failure routing:
    * - `context_refusal` or `output_truncated`: split the chunk and retry each
-   *   half, consuming one unit of `splitDepthBudget`.  When the budget reaches
-   *   zero the chunk is rethrown as irresolvable.
+   *   half, consuming one unit of the invocation-wide `splitBudget`.  When the
+   *   budget no longer has a unit, the chunk is rethrown as a typed
+   *   {@link ChunkIrresolvableError}.
    * - `transport_error`: re-dispatch the **same** chunk without splitting.
    *   Transport failures are not content problems; splitting on them would
    *   silently lose the second half when only the first half succeeds before
@@ -284,7 +409,8 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
    * @param target - configured summarizer route.
    * @param messages - one priced chunk of rendered turns.
    * @param maxTokens - completion cap reserved in the route window.
-   * @param splitDepthBudget - remaining split depth; 0 means no more splits.
+   * @param splitBudget - the one split allowance shared by this compaction invocation.
+   * @param accounting - exact dispatch counters shared by the whole invocation.
    * @param signal - current turn cancellation.
    * @returns the emitted text blocks, summed usage, and the split descendants.
    */
@@ -293,7 +419,8 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
     target: { provider: string; model: string },
     messages: RequestMessage[],
     maxTokens: number,
-    splitDepthBudget: number,
+    splitBudget: SplitBudget,
+    accounting: DispatchAccounting,
     signal: AbortSignal | undefined,
   ): Promise<{ blocks: ContentBlock[]; usage: TokenUsage | undefined; chunks: HybridSummaryChunk[] }> {
     // Check cancellation before initial dispatch
@@ -302,6 +429,9 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
     }
 
     const attempt = async (part: RequestMessage[]): Promise<{ blocks: ContentBlock[]; usage: TokenUsage | undefined }> => {
+      // The identical construction is used by the first dispatch and the
+      // transport retry, so the retry request is byte-for-byte the same
+      // provider, model, rendered messages, cap, session, and purpose.
       const options: GenerateOptions = {
         provider: target.provider,
         model: target.model,
@@ -313,6 +443,9 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
         purpose: 'compaction',
         ...signal === undefined ? {} : { signal },
       }
+      // Count the dispatch before awaiting the stream: a refusal, transport
+      // drop, or synchronous adapter throw is still a real attempt.
+      accounting.dispatches += 1
       const assembler = new BlockAssembler()
       for await (const chunk of this.ctx.llm.stream(options)) assembler.push(chunk)
       const error = finishError(assembler)
@@ -355,25 +488,27 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
         case 'context_refusal':
         case 'output_truncated': {
           // The chunk is too large for the route.  Split and retry each half,
-          // consuming one unit of the split depth budget.
-          if (splitDepthBudget <= 0) {
-            throw new Error(
-              'hybrid compaction: chunk irresolvable after exhausting split depth budget'
-              + ` (${kind}; ${messages.length} message(s))`,
-            )
+          // consuming one unit of the ONE budget shared by the whole invocation.
+          if (splitBudget.remaining <= 0) {
+            throw new ChunkIrresolvableError(kind, messages.length, accounting.dispatches, splitBudget.limit)
           }
           const parts = splitChunk(messages)
           if (parts === undefined) throw error
-          const nextBudget = splitDepthBudget - 1
+          splitBudget.consume()
+          accounting.splits += 1
           // Check cancellation before each split child dispatch
           if (signal?.aborted) {
             throw new Error('AbortError', { cause: signal.reason })
           }
-          const left = await this.dispatchChunks(agent, target, parts[0], maxTokens, nextBudget, signal)
+          const left = await this.dispatchChunks(
+            agent, target, parts[0], maxTokens, splitBudget, accounting, signal,
+          )
           if (signal?.aborted) {
             throw new Error('AbortError', { cause: signal.reason })
           }
-          const right = await this.dispatchChunks(agent, target, parts[1], maxTokens, nextBudget, signal)
+          const right = await this.dispatchChunks(
+            agent, target, parts[1], maxTokens, splitBudget, accounting, signal,
+          )
           return {
             blocks: [...left.blocks, ...right.blocks],
             usage: left.usage === undefined
@@ -399,6 +534,7 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
     if (!textBlocks.some(block => block.text.trim().length > 0)) {
       throw new Error('hybrid compaction: leaf chunk produced no summary text')
     }
+    accounting.successfulLeaves += 1
     return {
       ...result,
       chunks: [{ index: 0, messages: messages.length, estimatedInputTokens: estimate, maxTokens, attempts, success: true }],
