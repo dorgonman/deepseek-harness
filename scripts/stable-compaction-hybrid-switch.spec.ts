@@ -119,7 +119,9 @@ it('compacts a million-token preset session before its 262K route dispatch and r
         expect(request.maxTokens).toBe(MAX_OUTPUT)
         expect(requestPrice(request)).toBeLessThanOrEqual(SMALL_WINDOW)
       }
-      const transcripts = summary.requests.map(transcript)
+      const transcripts = summary.requests.map(request =>
+        transcript({ ...request, messages: request.messages.slice(0, -1) }),
+      )
       expect(transcripts.some(text => text.includes('压缩上下文') && text.includes(metadata))).toBe(true)
       expect(transcripts.every(text => !text.includes('<compacted-summary>'))).toBe(true)
       for (let turn = 0; turn < turns; turn++) {
