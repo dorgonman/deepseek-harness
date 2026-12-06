@@ -1042,15 +1042,6 @@ const SERVICE_ROLES: ServiceRole[] = [
     note: 'The basic backend consumes post-step pressure and request-error recovery events; there is no model-facing compact tool.',
   },
   {
-    key: 'compactionPolicyControl',
-    pkg: 'compaction-basic',
-    title: 'Preset summary policy Remote control',
-    mode: 'service',
-    implementations: ['agent-preset-registry'],
-    consumers: ['api-gateway'],
-    note: 'Defined by compaction-basic and mounted by agent-preset-registry when configEditor is available; owner Remote calls edit one preset summary policy through config-editor with revision checks and activation rollback.',
-  },
-  {
     key: 'subagents',
     pkg: 'subagent',
     title: 'Subagent provider and continuation service',

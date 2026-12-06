@@ -131,6 +131,37 @@ describe('mandatory V4 compaction restoration', () => {
     expect(() => reopen(ctx, compact().slice(0, 5))).not.toThrow()
   })
 
+  it('retains historical Hybrid summary receipts and the reconstructed checkpoint', () => {
+    const residentSelection = {
+      alias: 'qwen27@local',
+      gatewayId: 'local-kinf',
+      routeId: 'local-27b',
+      nodeId: 'node-a',
+      nodeName: 'local',
+      instance: 'managed',
+      servingVariantId: 'qwen27-mtp',
+      servingVariantRevision: 'chat-v1',
+      modelArtifact: 'qwen27-weights',
+      artifactRevision: 'weights-v1',
+      targetConfigRevision: 'config-1',
+      hostGeneration: 'host-1',
+      residentGeneration: 'resident-1',
+      reason: 'configured-preference',
+      projectionIds: ['a'.repeat(64)],
+    }
+    const chunkCalls = [{
+      groups: [{ eventSeqs: [1], toolBodiesOmitted: false }],
+      estimatedInputTokens: 100,
+      contextWindow: 256,
+      rawOutput: [{ type: 'text', text: 'summary' }],
+    }]
+    const summary = { model: residentSelection.alias, maxTokens: 32, chunkCalls, residentSelection }
+    const restored = reopen(change(compact(), 3, summary))
+    expect(restored.artifact.events[3]?.data).toMatchObject(summary)
+    expect(restored.messages).toEqual(reopen(compact()).messages)
+    expect(() => reopen(change(compact(), 3, { ...summary, chunkCalls: [] }))).toThrow(/compaction (?:chunk|resident selection)/)
+  })
+
   it.each([
     ['checkpoint identity', change(compact(), 4, { source: { kind: 'compact-checkpoint', compactionId: 'WRONG', sourceCommandId: 'cmd' } })],
     ['checkpoint command', change(compact(), 4, { source: { kind: 'compact-checkpoint', compactionId: 'c', sourceCommandId: 'WRONG' } })],

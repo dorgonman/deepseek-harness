@@ -40,7 +40,7 @@ changes:
 <a id="verification"></a>
 ## 验证
 
-node node_modules/vitest/vitest.mjs run --config vitest.config.ts packages/compaction/compaction-basic/tests/fact-extraction.spec.ts packages/compaction/compaction-basic/tests/fact-ledger.spec.ts packages/compaction/compaction-basic/tests/incremental.spec.ts scripts/stable-compaction-hybrid.spec.ts：53 个测试通过（抽取 6、账本 9、增量 8、Hybrid 30）。
+在此次变更中，Vitest 测试套件 `fact-extraction.spec.ts`、`fact-ledger.spec.ts`、`incremental.spec.ts` 和 `stable-compaction-hybrid.spec.ts` 共通过 53 项测试（抽取 6、账本 9、增量 8、Hybrid 30）。
 
 <a id="dev-note"></a>
 ## 开发备注
