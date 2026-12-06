@@ -7,7 +7,7 @@
 import { Context, Service } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-compaction-image-offload/projection'
 import z from '@deepseek-ai/schemastery'
-import type { LlmImageRequestPricing, LlmRuntime, Message, TokenUsage } from '@deepseek-ai/dsh-llm'
+import type { LlmImageRequestPricing, LlmRuntime, RequestMessage, TokenUsage, ToolSchema } from '@deepseek-ai/dsh-llm'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 import type {
   EpochHeader,
@@ -32,12 +32,12 @@ import type {
 import { contextBreakdownProjectionDefinition } from './breakdown-projection.ts'
 import { contextPressureProjectionDefinition, tokenUsageProjectionDefinition } from './usage-projection.ts'
 import type { ContextPressureState } from './usage-projection.ts'
-import { estimateMessage, estimateToolsTokens } from './estimate.ts'
+import { estimateMessage, estimateToolSchemasTokens, estimateToolsTokens } from './estimate.ts'
 import { advanceMeasurement, measurementProjectionDefinition } from './measurement-projection.ts'
 import type { MeasurementState } from './measurement-projection.ts'
 import { commitSurfaceTokens, planSurfaceTokens } from './surface-fold.ts'
 import type { MeterSurfaceNode } from './surface-fold.ts'
-import { priceSurface } from './route-pricing.ts'
+import { estimateRequestTokens, priceSurface } from './route-pricing.ts'
 
 export type * from './types.ts'
 
@@ -215,8 +215,33 @@ export class TokenMeter extends Service {
    * @param message - message to price without mutation.
    * @returns content and role-framing tokens under the fixed service heuristic.
    */
-  estimateMessage(message: Message): number {
+  estimateMessage(message: RequestMessage): number {
     return estimateMessage(message)
+  }
+
+  /**
+   * Heuristically price model-visible tool schemas (instance face of the pure
+   * `estimateToolSchemasTokens` export from `estimate.ts`).
+   * @param tools - tool schemas to price without mutation.
+   * @returns tool-schema tokens under the fixed service heuristic.
+   */
+  estimateTools(tools: readonly ToolSchema[] | undefined): number {
+    return estimateToolSchemasTokens(tools)
+  }
+
+  /**
+   * Estimate input tokens for the projected request sent to the adapter.
+   * @param messages - messages with files and text-only image substitutions already projected.
+   * @param tools - tool declarations sent with the request.
+   * @param pricing - image pricing from the prepared route, when declared.
+   * @returns estimated input tokens with declared visual charges where available.
+   */
+  estimateRequest(
+    messages: readonly RequestMessage[],
+    tools: readonly ToolSchema[] | undefined,
+    pricing?: LlmImageRequestPricing,
+  ): number {
+    return estimateRequestTokens(messages, tools, pricing)
   }
 
   /** Resolve one of the two header payloads retained by the rebuildable price cache. */

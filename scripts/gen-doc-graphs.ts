@@ -461,6 +461,14 @@ const SERVICE_ROLES: ServiceRole[] = [
     note: 'Rewrites oversized current tool results through replayable single-node surface replacements before summary compaction.',
   },
   {
+    key: 'decisionRelevance',
+    pkg: 'decision-relevance',
+    title: 'Decision-judged outbound tool-result relevance',
+    mode: 'core',
+    consumers: ['llm'],
+    note: 'Asks a separately configured Decision model whether each oversized tool result still serves the current goal, and elides judged-irrelevant bodies from the outbound projection only.',
+  },
+  {
     key: 'sessions',
     pkg: 'session',
     title: 'In-memory session store',
@@ -631,7 +639,7 @@ const SERVICE_ROLES: ServiceRole[] = [
     pkg: 'config-editor',
     title: 'Profile configuration edits',
     mode: 'core',
-    consumers: ['settings', 'agent-default-model'],
+    consumers: ['settings', 'agent-default-model', 'compaction-basic'],
     note: 'Persists profile config patches under the application file lock and HMR queue, then reconciles Loader entries.',
   },
   {
@@ -1032,6 +1040,15 @@ const SERVICE_ROLES: ServiceRole[] = [
     implementations: ['compaction-basic'],
     consumers: ['compaction-basic'],
     note: 'The basic backend consumes post-step pressure and request-error recovery events; there is no model-facing compact tool.',
+  },
+  {
+    key: 'compactionPolicyControl',
+    pkg: 'compaction-basic',
+    title: 'Preset summary policy Remote control',
+    mode: 'service',
+    implementations: ['agent-preset-registry'],
+    consumers: ['api-gateway'],
+    note: 'Defined by compaction-basic and mounted by agent-preset-registry when configEditor is available; owner Remote calls edit one preset summary policy through config-editor with revision checks and activation rollback.',
   },
   {
     key: 'subagents',

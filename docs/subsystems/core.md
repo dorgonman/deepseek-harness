@@ -396,6 +396,8 @@ type PreStepDecision =
   }
 ```
 
+`agent/request-admission` runs after the adapter resolves on a model switch and before the loop commits the new prompt, accepted input, or request header. `PendingAgentRequest.preview()` builds a detached Session with those messages, runtime context, tool declarations, and their delta. The loop reuses the checked prompt and messages when the expected Surface materializes. A listener can reject admission by throwing.
+
 `agent/request-error` runs after a failed model step closes and before its turn closes. Listeners can repair durable state or await policy work while the failed turn's signal is still live. A handling listener returns `{ kind: 'retry' }` without calling `next()`; the default `undefined` leaves the failure terminal.
 
 ```ts type-equiv
@@ -1052,6 +1054,65 @@ Reject a proposed step or replace the messages that enter it. Calling `next()` p
 ```
 
 Types: [Scoped](scope.md) · [UserMessage](session.md)
+
+Source: [`packages/core/agent/src/runtime-types.ts`](../../packages/core/agent/src/runtime-types.ts)
+
+<a id="agentrequest-admission--serial"></a>
+
+#### `agent/request-admission` — serial
+
+Price the pending host request after the destination adapter resolves and before the loop admits the prompt, input, and route. A rejected listener aborts admission.
+
+```ts cordis-catalog
+/**
+ * Price the pending host request after the destination adapter resolves
+ * and before the loop admits the prompt, input, and route. A rejected
+ * listener aborts admission.
+ * @param payload.agent - the agent whose route will change.
+ * @param payload.request - resolved destination and detached preview of pending input.
+ * @param payload.signal - the current turn's cancellation signal.
+ * @mode serial
+ */
+'agent/request-admission'(this: Scoped<Agent>, payload: { agent: Agent request: PendingAgentRequest signal: AbortSignal }): Promise<void> | void
+```
+
+Types: [Scoped](scope.md)
+
+Source: [`packages/core/agent/src/runtime-types.ts`](../../packages/core/agent/src/runtime-types.ts)
+
+<a id="agentrequest-envelope--serial"></a>
+
+#### `agent/request-envelope` — serial
+
+Price the request envelope before it is committed or dispatched. The `preview` phase runs before the step commits its admission, so a listener may commit a checkpoint (the loop then rebuilds the preview and re-admits); the `verify` phase runs on the frozen adapter-facing request after projection when the context window is known. A refusal prevents provider dispatch.
+
+```ts cordis-catalog
+/**
+ * Price the request envelope before it is committed or dispatched. The
+ * `preview` phase runs before the step commits its admission, so a listener
+ * may commit a checkpoint (the loop then rebuilds the preview and re-admits);
+ * the `verify` phase runs on the frozen adapter-facing request after
+ * projection when the context window is known. A refusal prevents provider dispatch.
+ * @param payload.agent - the agent whose request is being admitted.
+ * @param payload.header - the resolved envelope logged for this attempt.
+ * @param payload.contextWindow - the destination model's window when known.
+ * @param payload.completionMaxTokens - the output reservation bound to this attempt, when any.
+ * @param payload.completionSource - which layer supplied that reservation.
+ * @param payload.imagePricing - image pricing bound to the adapter registration.
+ * @param payload.phase - `preview` may compact; `verify` may only refuse.
+ * @param payload.view - detached preview Session, materialized on first call.
+ * @param payload.projectRequest - deterministic adapter projection available during preview.
+ * @param payload.request - the exact adapter input during verification.
+ * @param payload.flushReceipt - flush the receipt and require the original writer for a persisted Session.
+ * @param payload.turn - the verified request's owning turn.
+ * @param payload.step - the verified request's owning step.
+ * @param payload.signal - the current turn's cancellation signal.
+ * @mode serial
+ */
+'agent/request-envelope'(this: Scoped<Agent>, payload: { agent: Agent header: EpochHeader contextWindow?: number completionMaxTokens?: number completionSource: LlmCompletionReservation['source'] imagePricing?: LlmImageRequestPricing signal: AbortSignal } & ({ phase: 'preview' view: () => Session projectRequest?: PreparedLlmCall['projectRequest'] } | { phase: 'verify' request: GenerateOptions flushReceipt: () => Promise<void> turn: number step: number })): Promise<void> | void
+```
+
+Types: [EpochHeader](session.md) · [GenerateOptions](llm-streaming.md) · [LlmCompletionReservation](llm-streaming.md) · [LlmImageRequestPricing](llm-streaming.md) · [PreparedLlmCall](llm-streaming.md) · [Scoped](scope.md) · [Session](session.md)
 
 Source: [`packages/core/agent/src/runtime-types.ts`](../../packages/core/agent/src/runtime-types.ts)
 

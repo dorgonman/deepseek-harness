@@ -77,10 +77,12 @@ declare module '@deepseek-ai/cordis' {
      * Awaited parallel durability checkpoint: every listener runs and the
      * caller awaits all of them, with no waterfall veto. Scope-filtered dispatch
      * (`@deepseek-ai/dsh-scope`) reuses the session's owner scope.
+     * The storage listener returns its write handle after durable completion.
+     * Observers that do not persist the session return void.
      * @param session - the session whose buffered events must reach durable storage.
      * @mode parallel
      */
-    'session/flush'(this: Scoped<Session>, session: Session): Promise<void> | void
+    'session/flush'(this: Scoped<Session>, session: Session): Promise<object | void> | object | void
   }
 }
 

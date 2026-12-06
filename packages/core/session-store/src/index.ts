@@ -732,7 +732,7 @@ export class SessionStore extends Service implements SessionStoreInterface {
     }
   }
 
-  async flush(session: SessionInterface): Promise<boolean> {
+  async flush(session: SessionInterface, expectedWriter?: object): Promise<boolean> {
     const { carrier } = this.liveEntryFor(session)
     const callbackArgs: unknown[] = [session]
     const callbacks = collectSessionCallbacks(this.ctx, [carrier, 'session/flush', session])
@@ -748,7 +748,8 @@ export class SessionStore extends Service implements SessionStoreInterface {
     }))
     const failure = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
     if (failure !== undefined) throw failure.reason
-    return callbacks.length > 0
+    if (expectedWriter === undefined) return callbacks.length > 0
+    return results.some(result => result.status === 'fulfilled' && result.value === expectedWriter)
   }
 
   /** Return the exact live entry; detached/prepared objects reject. */

@@ -327,6 +327,8 @@ describe('compact configuration and defaults', () => {
       summarizationProvider: '',
       summarizationModel: '',
       maxTokens: 65_536,
+      summarizerInputPriceFactor: 1,
+      summarizerContextSafetyTokens: 0,
       compactionRetries: 1,
       maxOverflowRetries: 1,
       modelPolicies: [],

@@ -289,6 +289,8 @@
       "@deepseek-ai/dsh-api-remotes/types": ["./packages/api/remotes/src/types.ts"],
       "@deepseek-ai/dsh-compaction/checkpoint": ["./packages/compaction/compaction/src/checkpoint.ts"],
       "@deepseek-ai/dsh-compaction/types": ["./packages/compaction/compaction/src/types.ts"],
+      "@deepseek-ai/dsh-compaction-basic/types": ["./packages/compaction/compaction-basic/src/policy-types.ts"],
+      "@deepseek-ai/dsh-compaction-basic/hybrid": ["./packages/compaction/compaction-basic/src/hybrid.ts"],
       "@deepseek-ai/dsh-file-reference/grammar": ["./packages/context/file-reference/src/grammar.ts"],
       "@deepseek-ai/dsh-file-reference/types": ["./packages/context/file-reference/src/types.ts"],
       "@deepseek-ai/dsh-session-reference/types": ["./packages/context/session-reference/src/types.ts"],
@@ -521,6 +523,9 @@
       "@deepseek-ai/dsh-util-ripgrep": ["./packages/util/ripgrep/src"],
       "@deepseek-ai/dsh-util-bwrap": ["./packages/util/bwrap/src"],
       "@deepseek-ai/dsh-util-file-operations": ["./packages/util/file-operations/src"],
+      // context/ folders are role-named without the context- prefix their npm names carry,
+      // so this alias stays hand-written like dsh-util-crypto above.
+      "@deepseek-ai/dsh-context-decision-relevance": ["./packages/context/decision-relevance/src"],
       // session-log-export lives under session-query/, so the generated aliases map only its
       // bare name; the browser half needs this explicit subpath for source-mode dynamic imports.
       "@deepseek-ai/dsh-session-log-export/client": ["./packages/session-query/session-log-export/src/client"],
