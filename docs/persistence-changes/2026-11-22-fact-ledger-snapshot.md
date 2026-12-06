@@ -40,7 +40,7 @@ Existing records remain valid and keep their full-surface behavior. Absence of t
 <a id="verification"></a>
 ## Verification
 
-node node_modules/vitest/vitest.mjs run --config vitest.config.ts packages/compaction/compaction-basic/tests/fact-extraction.spec.ts packages/compaction/compaction-basic/tests/fact-ledger.spec.ts packages/compaction/compaction-basic/tests/incremental.spec.ts scripts/stable-compaction-hybrid.spec.ts: 53 tests passed (6 extraction, 9 ledger, 8 incremental, 30 hybrid).
+At this transition, the Vitest suites `fact-extraction.spec.ts`, `fact-ledger.spec.ts`, `incremental.spec.ts`, and `stable-compaction-hybrid.spec.ts` passed 53 tests (6 extraction, 9 ledger, 8 incremental, 30 Hybrid).
 
 <a id="dev-note"></a>
 ## Dev Note

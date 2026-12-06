@@ -289,6 +289,7 @@ export function turnGroups(messages: readonly Message[]): Message[][] {
   return groups
 }
 
+/** Summarizes turn-aligned chunks and commits a checkpoint after every required call succeeds. */
 export default class HybridCompactionEngine extends BasicCompactionEngine {
   protected override async summarize(
     input: SummarizationInput,
