@@ -707,7 +707,7 @@ async function main() {
       return {
         directBare: undefined,
         extensionEnabled: false,
-        version,
+        version: migration.version,
       }
     }
     if (
