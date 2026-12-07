@@ -15,7 +15,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-slots/client'
 // Type-only: the `conversation.input.right` slot declaration.
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
-import agentRemote from '@deepseek-ai/dsh-client-ui-agent-selection/remote'
+import agentRemote from '@deepseek-ai/dsh-acp-agent/remote'
 import { en, ja, es, fr, de, ru, pt, zh } from './locales.ts'
 import { AgentDirectoryResolver } from './service.ts'
 import type { AgentSelectInjected } from './slots.ts'

@@ -15,8 +15,11 @@ import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionBinding } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { RemoteError, type RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
+import type { TypertRemoteNamespaceMap } from '@deepseek-ai/dsh-typert-protocol'
+// Type-only: the generated `acpAgents` namespace the contract owner emits.
+import type {} from '@deepseek-ai/dsh-acp-agent/remote'
 import { WeakMapWithValues } from '@deepseek-ai/dsh-util-values'
-import type { AcpAgentBinding, AcpAgentRoster, AcpAgentsRemote } from '../types.ts'
+import type { AcpAgentBinding, AcpAgentRoster } from '../types.ts'
 import { AgentDirectory } from './directory.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -35,6 +38,9 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
 
 /** The Cordis service key of the mounted `acpAgents` Remote namespace. */
 const NAMESPACE_SERVICE = 'remote.acpAgents'
+
+/** The mounted `acpAgents` namespace, as the owner's generated contribution declares it. */
+type AcpAgentsRemote = TypertRemoteNamespaceMap['acpAgents']
 
 /** The `ctx.agentDirectories` agent directory service. */
 export class AgentDirectoryResolver extends Service {

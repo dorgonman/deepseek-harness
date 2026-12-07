@@ -375,7 +375,6 @@
     { "path": "./packages/experimental/session-titles-bundle" },
     { "path": "./packages/experimental/translator" },
     { "path": "./packages/experimental/acp-agent" },
-    { "path": "./packages/experimental/client-ui-agent-selection/tsconfig.host.json" },
     { "path": "./packages/client/product-analytics/tsconfig.host.json" },
     { "path": "./packages/experimental/frame-forwarding/tsconfig.host.json" },
     { "path": "./packages/experimental/client-ui-office-frame-forwarding/tsconfig.host.json" },
