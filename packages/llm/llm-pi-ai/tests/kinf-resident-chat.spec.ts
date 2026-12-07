@@ -4,7 +4,9 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import type { AttachmentId } from '@deepseek-ai/dsh-attachment'
 import LlmRuntime, { createAssistantMessage, createSystemMessage, createUserMessage, LlmAttemptId, ProviderRequestId, userAgent } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, LlmRequestAdmission, RequestMessage, StreamChunk } from '@deepseek-ai/dsh-llm'
-import SessionStore from '@deepseek-ai/dsh-session'
+import { createLiveSession, MemorySessionDataService, replaySessionFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -235,8 +237,9 @@ it('reopens a JSONL session with priced accept and refusal receipts linked to th
   try {
     await harness(server.url, true, ctx)
     await ctx.plugin(SessionStore)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(JsonlSessionPersistence, { root, compression: 'none' })
-    const session = ctx.sessions.create()
+    const session = await createLiveSession(ctx, { id: SessionId('kinf-admission-jsonl') })
     await ctx.sessionPersistence.create(session.header)
     const message = createUserMessage({
       content: [{ type: 'text', text: 'Private prompt fixture' }], source: { kind: 'user' },
@@ -257,14 +260,14 @@ it('reopens a JSONL session with priced accept and refusal receipts linked to th
     expect(await ctx.sessions.flush(session)).toBe(true)
     await ctx.fiber.dispose()
 
-    await cold.plugin(SessionStore)
+    await cold.plugin(MemorySessionDataService)
     await cold.plugin(JsonlSessionPersistence, { root, compression: 'none' })
     const reader = await cold.sessionPersistence.open(session.id, 'read')
     try {
       const { events, eventState } = await reader.read()
       expect(events).toEqual(eventsBeforeClose)
-      const restored = cold.sessions.prepare(session.id, {
-        seed: [...events], meta: structuredClone(reader.header), inheritedEventCount: reader.inheritedEventCount, eventState,
+      const restored = replaySessionFixture(cold, {
+        id: session.id, events, header: structuredClone(reader.header), inheritedEventCount: reader.inheritedEventCount, eventState,
       })
       expect(restored.snapshotEvents().slice(0, events.length)).toEqual(eventsBeforeClose)
       expect(restored.deriveMessages()).toEqual([message])

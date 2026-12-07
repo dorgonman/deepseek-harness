@@ -33,7 +33,7 @@ import type {
   RequestMessage,
   ToolResultMessage,
 } from '@deepseek-ai/dsh-llm'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { type Session, SessionId } from '@deepseek-ai/dsh-session'
 import { deadline } from '@deepseek-ai/dsh-timeout'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 import { codePointLength, DEFAULTS, isEffective, resolveConfig, truncateCodePoints } from './config.ts'

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { DatabaseSync } from 'node:sqlite'
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import { createLiveSession, MemorySessionDataService, replaySessionFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 import LlmRuntime, { createUserMessage, LlmAdapter, LlmAttemptId, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import type { PreparedAdapterCall, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { meta, oneTurnLog, runPersistenceContract } from '../../session-persistence/tests/contract.ts'
@@ -26,6 +27,7 @@ describe('request admission persistence', () => {
   it.each(['sqlite', 'jsonl'] as const)('restores the final refusal from a cold %s store', async (storage) => {
     const fixture = await persistenceFixture()
     const { context, persistence } = await fixture.mount(storage)
+    await context.plugin(MemorySessionDataService)
     await context.plugin(LlmRuntime)
     const price = {
       assurance: 'exact',
@@ -52,8 +54,8 @@ describe('request admission persistence', () => {
       }
     }
     context.llm.registerAdapter(['receipt-fixture'], new ReceiptAdapter())
-    const session = context.sessions.create(meta('cold-admission').id)
-    await persistence.create(session.header)
+    const session = await createLiveSession(context, { id: meta('cold-admission').id })
+    const writer = await persistence.create(session.header)
     const message = createUserMessage({
       content: [{ type: 'text', text: 'fixture prompt body' }], source: { kind: 'user' },
     })
@@ -71,8 +73,8 @@ describe('request admission persistence', () => {
     expect(chunks.at(-1)).toMatchObject({
       type: 'finish', reason: { kind: 'error', failure: { code: 'CONTEXT_WINDOW_EXCEEDED' } },
     })
-    expect(session.snapshotEvents().map(event => event.type)).toEqual(['user/message', 'request/admission'])
-    await expect(context.sessions.flush(session)).resolves.toBe(true)
+    expect((await session.readEvents()).map(event => event.type)).toEqual(['user/message', 'request/admission'])
+    await expect(context.sessions.flush(session, writer)).resolves.toBe(true)
     await context.fiber.dispose()
 
     const reopened = await fixture.mount(storage)
@@ -80,13 +82,15 @@ describe('request admission persistence', () => {
     try {
       const { events, eventState } = await reader.read()
       expect(events.map(event => event.type)).toEqual(['user/message', 'request/admission'])
-      const restored = reopened.context.sessions.prepare(session.id, {
-        seed: [...events],
-        meta: structuredClone(reader.header),
+      await reopened.context.plugin(MemorySessionDataService)
+      const restored = replaySessionFixture(reopened.context, {
+        id: session.id,
+        events,
+        header: reader.header,
         inheritedEventCount: reader.inheritedEventCount,
         eventState,
       })
-      const receipt = restored.snapshotEvents().find(event => event.type === 'request/admission')
+      const receipt = (await restored.readEvents()).find(event => event.type === 'request/admission')
       if (receipt?.type !== 'request/admission' || !('requestId' in receipt.data)) {
         throw new Error('expected the persisted priced admission receipt')
       }
@@ -150,7 +154,8 @@ describe('SQLite persistence plugin', () => {
   it('drains live Session events before provider disposal', async () => {
     const fixture = await persistenceFixture()
     const { persistence, context } = await fixture.mount('sqlite')
-    const session = context.sessions.create(meta('shutdown-drain').id)
+    await context.plugin(MemorySessionDataService)
+    const session = await createLiveSession(context, { id: meta('shutdown-drain').id })
     await persistence.create(session.header)
     const events = [
       session.append('turn/start', { turn: 1 }),

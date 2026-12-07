@@ -8,6 +8,7 @@
  * suite runs on every platform without a system `rg` install; the
  * fake-service suite (tools.spec.ts) carries the coverage gate.
  */
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { executeModelToolFixture, executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 
@@ -68,6 +69,7 @@ describe('search tools over the real subprocess service + the packaged rg', () =
     ctx = new Context()
 
     provideWorkingDirectoryFixture(ctx)
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
@@ -180,6 +182,14 @@ describe('search tools over the real subprocess service + the packaged rg', () =
       expect(argv?.filter(part => part === '--')).toHaveLength(1)
       expect(argv?.slice(-2)).toEqual(['--', '.'])
       expect(argv).not.toContain('--glob=!**')
+    })
+
+    it('resolves slash patterns relative to an explicit non-dot search root', async () => {
+      await mkdir(join(dir, 'sub', 'src'), { recursive: true })
+      await writeFile(join(dir, 'sub', 'src', 'only.ts'), '')
+      const result = await call('glob', { pattern: 'src/*.ts', path: 'sub' }, agent())
+      expect(result.isError).toBe(false)
+      expect(result.value).toEqual({ root: 'sub', paths: [join('sub', 'src', 'only.ts')] })
     })
 
     it('discovers files in a directory named dash without treating it as stdin', async () => {

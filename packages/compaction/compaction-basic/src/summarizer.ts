@@ -33,6 +33,23 @@ const SUMMARY_CLOSE_TAG = '</compacted-summary>'
  * front of it makes the auxiliary call a genuine prefix of the last routed
  * request, so the provider's KV cache is reused instead of invalidated.
  */
+const CHECKPOINT_INSTRUCTION = [
+  'You are performing a CONTEXT CHECKPOINT COMPACTION. Create a handoff summary for another LLM that will resume the task.',
+  '',
+  'Include:',
+  '- Current progress and key decisions made',
+  '- Important context, constraints, or user preferences',
+  '- What remains to be done (clear next steps)',
+  '- Any critical data, examples, or references needed to continue',
+  '',
+  'Be concise, structured, and focused on helping the next LLM seamlessly continue the work.',
+  '',
+  '- Output only the checkpoint text: do not call any tool.',
+  `- If the conversation contains an earlier ${SUMMARY_OPEN_TAG} block, preserve facts that are still true and merge newer information into this summary instead of copying it forward.`,
+  '',
+].join('\n')
+
+/** Structured checkpoint directive for the route-priced Hybrid summarizer. */
 export const COMPACTION_INSTRUCTION = [
   'You are now acting as a compaction engine for this AI coding assistant. Condense the conversation ABOVE into a structured checkpoint that lets another model resume the work with no loss of essential context.',
   '',
@@ -145,7 +162,7 @@ export async function summarizeWithLlm(
     ...input.messages,
     deepFreeze({
       role: 'user',
-      content: [{ type: 'text', text: COMPACTION_INSTRUCTION }],
+      content: [{ type: 'text', text: CHECKPOINT_INSTRUCTION }],
     }),
   ]
   const options: GenerateOptions = {

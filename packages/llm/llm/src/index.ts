@@ -401,14 +401,13 @@ export class LlmRuntime extends TypertRemoteService {
 
   /** Notify observers without letting a listener change the runtime outcome. */
   private emitObservation(...event: ['llm/adapters-updated'] | ['llm/request-admission', LlmRequestAdmission]): void {
-    // Cordis emit uses Array.map: one synchronous throw starves later
-    // listeners. Contain each non-vetoing callback independently.
+    // Cordis emit runs every observer but reports failures as an AggregateError.
+    // Enumerate callbacks so each failure stays contained and reported here.
     const [name, ...payload] = event
-    const args: unknown[] = [name, ...payload]
-    const listeners = this.ctx.events.dispatch('emit', args) as Array<(...payload: unknown[]) => unknown>
+    const listeners = this.ctx.events.dispatch('emit', [name, ...payload]) as Array<(...args: unknown[]) => unknown>
     for (const listener of listeners) {
       try {
-        const returned = listener(...args)
+        const returned = listener(...payload)
         if (returned != null && typeof (returned as PromiseLike<unknown>).then === 'function') {
           // An emit listener may still be an async function; its rejection
           // is contained here instead of becoming an unhandled rejection.

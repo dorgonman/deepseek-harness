@@ -357,34 +357,8 @@
       }
     },
     {
-      "type": "request/admission",
-      "seq": 20,
-      "time": 0,
-      "data": {
-        "turn": 1,
-        "step": 1,
-        "provider": "deepseek-official",
-        "model": "smoke-model",
-        "contextWindow": 1000000,
-        "inputTokens": 3872,
-        "completionMaxTokens": 256000,
-        "completionSource": "adapter-default"
-      },
-      "ignorable": true
-    },
-    {
-      "type": "session-log-deepseek/delivery-accepted",
-      "seq": 21,
-      "time": 0,
-      "data": {
-        "sessionId": "{{parent}}",
-        "sessionFormatVersion": 4,
-        "throughSeq": 20
-      }
-    },
-    {
       "type": "assistant/message",
-      "seq": 22,
+      "seq": 20,
       "time": 0,
       "data": {
         "turn": 1,
@@ -508,7 +482,7 @@
     },
     {
       "type": "tool/call",
-      "seq": 23,
+      "seq": 21,
       "time": 0,
       "data": {
         "turn": 1,
@@ -520,7 +494,7 @@
     },
     {
       "type": "tool/ptc-dispatch-start",
-      "seq": 24,
+      "seq": 22,
       "time": 0,
       "data": {
         "rootCallId": "advanced-code",
@@ -534,7 +508,7 @@
     },
     {
       "type": "job/registered",
-      "seq": 25,
+      "seq": 23,
       "time": 0,
       "data": {
         "jobId": "{{id:1}}",
@@ -550,7 +524,7 @@
     },
     {
       "type": "job/settled",
-      "seq": 26,
+      "seq": 24,
       "time": 0,
       "data": {
         "jobId": "{{id:1}}",
@@ -570,7 +544,7 @@
     },
     {
       "type": "tool/ptc-dispatch",
-      "seq": 27,
+      "seq": 25,
       "time": 0,
       "data": {
         "rootCallId": "advanced-code",
@@ -591,7 +565,7 @@
     },
     {
       "type": "tool/result",
-      "seq": 28,
+      "seq": 26,
       "time": 0,
       "data": {
         "turn": 1,
@@ -614,13 +588,13 @@
         }
       },
       "sourceEventSeqs": [
-        23
+        21
       ],
       "surfaceOp": "append"
     },
     {
       "type": "step/end",
-      "seq": 29,
+      "seq": 27,
       "time": 0,
       "data": {
         "turn": 1,
@@ -629,7 +603,7 @@
     },
     {
       "type": "step/start",
-      "seq": 30,
+      "seq": 28,
       "time": 0,
       "data": {
         "turn": 1,
@@ -637,34 +611,8 @@
       }
     },
     {
-      "type": "request/admission",
-      "seq": 31,
-      "time": 0,
-      "data": {
-        "turn": 1,
-        "step": 2,
-        "provider": "deepseek-official",
-        "model": "smoke-model",
-        "contextWindow": 1000000,
-        "inputTokens": 3919,
-        "completionMaxTokens": 256000,
-        "completionSource": "adapter-default"
-      },
-      "ignorable": true
-    },
-    {
-      "type": "session-log-deepseek/delivery-accepted",
-      "seq": 32,
-      "time": 0,
-      "data": {
-        "sessionId": "{{parent}}",
-        "sessionFormatVersion": 4,
-        "throughSeq": 31
-      }
-    },
-    {
       "type": "assistant/message",
-      "seq": 33,
+      "seq": 29,
       "time": 0,
       "data": {
         "turn": 1,
@@ -788,7 +736,7 @@
     },
     {
       "type": "tool/call",
-      "seq": 34,
+      "seq": 30,
       "time": 0,
       "data": {
         "turn": 1,
@@ -800,7 +748,7 @@
     },
     {
       "type": "tool/ptc-dispatch-start",
-      "seq": 35,
+      "seq": 31,
       "time": 0,
       "data": {
         "rootCallId": "advanced-denied-ptc",
@@ -814,7 +762,7 @@
     },
     {
       "type": "tool/ptc-dispatch",
-      "seq": 36,
+      "seq": 32,
       "time": 0,
       "data": {
         "rootCallId": "advanced-denied-ptc",
@@ -840,7 +788,7 @@
     },
     {
       "type": "tool/result",
-      "seq": 37,
+      "seq": 33,
       "time": 0,
       "data": {
         "turn": 1,
@@ -863,13 +811,13 @@
         }
       },
       "sourceEventSeqs": [
-        34
+        30
       ],
       "surfaceOp": "append"
     },
     {
       "type": "step/end",
-      "seq": 38,
+      "seq": 34,
       "time": 0,
       "data": {
         "turn": 1,
@@ -878,7 +826,7 @@
     },
     {
       "type": "step/start",
-      "seq": 39,
+      "seq": 35,
       "time": 0,
       "data": {
         "turn": 1,
@@ -886,34 +834,8 @@
       }
     },
     {
-      "type": "request/admission",
-      "seq": 40,
-      "time": 0,
-      "data": {
-        "turn": 1,
-        "step": 3,
-        "provider": "deepseek-official",
-        "model": "smoke-model",
-        "contextWindow": 1000000,
-        "inputTokens": 3994,
-        "completionMaxTokens": 256000,
-        "completionSource": "adapter-default"
-      },
-      "ignorable": true
-    },
-    {
-      "type": "session-log-deepseek/delivery-accepted",
-      "seq": 41,
-      "time": 0,
-      "data": {
-        "sessionId": "{{parent}}",
-        "sessionFormatVersion": 4,
-        "throughSeq": 40
-      }
-    },
-    {
       "type": "assistant/message",
-      "seq": 42,
+      "seq": 36,
       "time": 0,
       "data": {
         "turn": 1,
@@ -1021,7 +943,7 @@
     },
     {
       "type": "step/end",
-      "seq": 43,
+      "seq": 37,
       "time": 0,
       "data": {
         "turn": 1,
@@ -1030,7 +952,7 @@
     },
     {
       "type": "command/run",
-      "seq": 44,
+      "seq": 38,
       "time": 0,
       "data": {
         "commandId": "{{command:1}}",
@@ -1042,7 +964,7 @@
     },
     {
       "type": "feedback/record",
-      "seq": 45,
+      "seq": 39,
       "time": 0,
       "data": {
         "text": "The session needs a clearer explanation."
@@ -1050,7 +972,7 @@
     },
     {
       "type": "command/done",
-      "seq": 46,
+      "seq": 40,
       "time": 0,
       "data": {
         "commandId": "{{command:1}}",
@@ -1060,7 +982,7 @@
     },
     {
       "type": "feedback/record",
-      "seq": 47,
+      "seq": 41,
       "time": 0,
       "data": {
         "category": "other"
@@ -1068,7 +990,7 @@
     },
     {
       "type": "feedback/message-put",
-      "seq": 48,
+      "seq": 42,
       "time": 0,
       "data": {
         "sessionId": "{{parent}}",
@@ -1085,7 +1007,7 @@
     },
     {
       "type": "feedback/message-put",
-      "seq": 49,
+      "seq": 43,
       "time": 0,
       "data": {
         "sessionId": "{{parent}}",
@@ -1101,7 +1023,7 @@
     },
     {
       "type": "feedback/message-delete",
-      "seq": 50,
+      "seq": 44,
       "time": 0,
       "data": {
         "sessionId": "{{parent}}",
@@ -1110,7 +1032,7 @@
     },
     {
       "type": "turn/end",
-      "seq": 51,
+      "seq": 45,
       "time": 0,
       "data": {
         "turn": 1,
@@ -1583,46 +1505,8 @@
       "payload": {
         "sessionId": "{{parent}}",
         "event": {
-          "type": "request/admission",
-          "seq": 20,
-          "time": 0,
-          "data": {
-            "turn": 1,
-            "step": 1,
-            "provider": "deepseek-official",
-            "model": "smoke-model",
-            "contextWindow": 1000000,
-            "inputTokens": 3872,
-            "completionMaxTokens": 256000,
-            "completionSource": "adapter-default"
-          },
-          "ignorable": true
-        }
-      }
-    },
-    {
-      "method": "session.event",
-      "payload": {
-        "sessionId": "{{parent}}",
-        "event": {
-          "type": "session-log-deepseek/delivery-accepted",
-          "seq": 21,
-          "time": 0,
-          "data": {
-            "sessionId": "{{parent}}",
-            "sessionFormatVersion": 4,
-            "throughSeq": 20
-          }
-        }
-      }
-    },
-    {
-      "method": "session.event",
-      "payload": {
-        "sessionId": "{{parent}}",
-        "event": {
           "type": "assistant/message",
-          "seq": 22,
+          "seq": 20,
           "time": 0,
           "data": {
             "turn": 1,
@@ -1752,7 +1636,7 @@
         "sessionId": "{{parent}}",
         "event": {
           "type": "tool/call",
-          "seq": 23,
+          "seq": 21,
           "time": 0,
           "data": {
             "turn": 1,
@@ -1770,7 +1654,7 @@
         "sessionId": "{{parent}}",
         "event": {
           "type": "tool/ptc-dispatch-start",
-          "seq": 24,
+          "seq": 22,
           "time": 0,
           "data": {
             "rootCallId": "advanced-code",
@@ -1790,7 +1674,7 @@
         "sessionId": "{{parent}}",
         "event": {
           "type": "job/registered",
-          "seq": 25,
+          "seq": 23,
           "time": 0,
           "data": {
             "jobId": "{{id:1}}",
@@ -1812,7 +1696,7 @@
         "sessionId": "{{parent}}",
         "event": {
           "type": "job/settled",
-          "seq": 26,
+          "seq": 24,
           "time": 0,
           "data": {
             "jobId": "{{id:1}}",
@@ -1838,7 +1722,7 @@
         "sessionId": "{{parent}}",
         "event": {
           "type": "tool/ptc-dispatch",
-          "seq": 27,
+          "seq": 25,
           "time": 0,
           "data": {
             "rootCallId": "advanced-code",
@@ -1865,7 +1749,7 @@
         "sessionId": "{{parent}}",
         "event": {
           "type": "tool/result",
-          "seq": 28,
+          "seq": 26,
           "time": 0,
           "data": {
             "turn": 1,
@@ -1888,7 +1772,7 @@
             }
           },
           "sourceEventSeqs": [
-            23
+            21
           ],
           "surfaceOp": "append"
         }
@@ -1900,7 +1784,7 @@
         "sessionId": "{{parent}}",
         "event": {
           "type": "step/end",
-          "seq": 29,
+          "seq": 27,
           "time": 0,
           "data": {
             "turn": 1,
@@ -1915,7 +1799,7 @@
         "sessionId": "{{parent}}",
         "event": {
           "type": "step/start",
-          "seq": 30,
+          "seq": 28,
           "time": 0,
           "data": {
             "turn": 1,
@@ -1929,46 +1813,8 @@
       "payload": {
         "sessionId": "{{parent}}",
         "event": {
-          "type": "request/admission",
-          "seq": 31,
-          "time": 0,
-          "data": {
-            "turn": 1,
-            "step": 2,
-            "provider": "deepseek-official",
-            "model": "smoke-model",
-            "contextWindow": 1000000,
-            "inputTokens": 3919,
-            "completionMaxTokens": 256000,
-            "completionSource": "adapter-default"
-          },
-          "ignorable": true
-        }
-      }
-    },
-    {
-      "method": "session.event",
-      "payload": {
-        "sessionId": "{{parent}}",
-        "event": {
-          "type": "session-log-deepseek/delivery-accepted",
-          "seq": 32,
-          "time": 0,
-          "data": {
-            "sessionId": "{{parent}}",
-            "sessionFormatVersion": 4,
-            "throughSeq": 31
-          }
-        }
-      }
-    },
-    {
-      "method": "session.event",
-      "payload": {
-        "sessionId": "{{parent}}",
-        "event": {
           "type": "assistant/message",
-          "seq": 33,
+          "seq": 29,
           "time": 0,
           "data": {
             "turn": 1,
@@ -2098,7 +1944,7 @@
         "sessionId": "{{parent}}",
         "event": {
           "type": "tool/call",
-          "seq": 34,
+          "seq": 30,
           "time": 0,
           "data": {
             "turn": 1,
@@ -2116,7 +1962,7 @@
         "sessionId": "{{parent}}",
         "event": {
           "type": "tool/ptc-dispatch-start",
-          "seq": 35,
+          "seq": 31,
           "time": 0,
           "data": {
             "rootCallId": "advanced-denied-ptc",
@@ -2136,7 +1982,7 @@
         "sessionId": "{{parent}}",
         "event": {
           "type": "tool/ptc-dispatch",
-          "seq": 36,
+          "seq": 32,
           "time": 0,
           "data": {
             "rootCallId": "advanced-denied-ptc",
@@ -2168,7 +2014,7 @@
         "sessionId": "{{parent}}",
         "event": {
           "type": "tool/result",
-          "seq": 37,
+          "seq": 33,
           "time": 0,
           "data": {
             "turn": 1,
@@ -2191,7 +2037,7 @@
             }
           },
           "sourceEventSeqs": [
-            34
+            30
           ],
           "surfaceOp": "append"
         }
@@ -2203,7 +2049,7 @@
         "sessionId": "{{parent}}",
         "event": {
           "type": "step/end",
-          "seq": 38,
+          "seq": 34,
           "time": 0,
           "data": {
             "turn": 1,
@@ -2218,7 +2064,7 @@
         "sessionId": "{{parent}}",
         "event": {
           "type": "step/start",
-          "seq": 39,
+          "seq": 35,
           "time": 0,
           "data": {
             "turn": 1,
@@ -2232,46 +2078,8 @@
       "payload": {
         "sessionId": "{{parent}}",
         "event": {
-          "type": "request/admission",
-          "seq": 40,
-          "time": 0,
-          "data": {
-            "turn": 1,
-            "step": 3,
-            "provider": "deepseek-official",
-            "model": "smoke-model",
-            "contextWindow": 1000000,
-            "inputTokens": 3994,
-            "completionMaxTokens": 256000,
-            "completionSource": "adapter-default"
-          },
-          "ignorable": true
-        }
-      }
-    },
-    {
-      "method": "session.event",
-      "payload": {
-        "sessionId": "{{parent}}",
-        "event": {
-          "type": "session-log-deepseek/delivery-accepted",
-          "seq": 41,
-          "time": 0,
-          "data": {
-            "sessionId": "{{parent}}",
-            "sessionFormatVersion": 4,
-            "throughSeq": 40
-          }
-        }
-      }
-    },
-    {
-      "method": "session.event",
-      "payload": {
-        "sessionId": "{{parent}}",
-        "event": {
           "type": "assistant/message",
-          "seq": 42,
+          "seq": 36,
           "time": 0,
           "data": {
             "turn": 1,
@@ -2385,7 +2193,7 @@
         "sessionId": "{{parent}}",
         "event": {
           "type": "step/end",
-          "seq": 43,
+          "seq": 37,
           "time": 0,
           "data": {
             "turn": 1,
@@ -2400,7 +2208,7 @@
         "sessionId": "{{parent}}",
         "event": {
           "type": "command/run",
-          "seq": 44,
+          "seq": 38,
           "time": 0,
           "data": {
             "commandId": "{{command:1}}",
@@ -2418,7 +2226,7 @@
         "sessionId": "{{parent}}",
         "event": {
           "type": "feedback/record",
-          "seq": 45,
+          "seq": 39,
           "time": 0,
           "data": {
             "text": "The session needs a clearer explanation."
@@ -2432,7 +2240,7 @@
         "sessionId": "{{parent}}",
         "event": {
           "type": "command/done",
-          "seq": 46,
+          "seq": 40,
           "time": 0,
           "data": {
             "commandId": "{{command:1}}",
@@ -2448,7 +2256,7 @@
         "sessionId": "{{parent}}",
         "event": {
           "type": "feedback/record",
-          "seq": 47,
+          "seq": 41,
           "time": 0,
           "data": {
             "category": "other"
@@ -2462,7 +2270,7 @@
         "sessionId": "{{parent}}",
         "event": {
           "type": "feedback/message-put",
-          "seq": 48,
+          "seq": 42,
           "time": 0,
           "data": {
             "sessionId": "{{parent}}",
@@ -2485,7 +2293,7 @@
         "sessionId": "{{parent}}",
         "event": {
           "type": "feedback/message-put",
-          "seq": 49,
+          "seq": 43,
           "time": 0,
           "data": {
             "sessionId": "{{parent}}",
@@ -2507,7 +2315,7 @@
         "sessionId": "{{parent}}",
         "event": {
           "type": "feedback/message-delete",
-          "seq": 50,
+          "seq": 44,
           "time": 0,
           "data": {
             "sessionId": "{{parent}}",
@@ -2522,7 +2330,7 @@
         "sessionId": "{{parent}}",
         "event": {
           "type": "turn/end",
-          "seq": 51,
+          "seq": 45,
           "time": 0,
           "data": {
             "turn": 1,
