@@ -1153,6 +1153,24 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     ],
   },
   {
+    key: 'decisionRelevance',
+    summary: 'Bounded background relevance filter.',
+    description: 'Bounded background relevance filter.\n\nThe filter never selects or mutates the conversation model: it resolves its own explicit Decision route and fails open on every uncertainty, error or cancellation, so a background judgment can only ever remove content that was positively judged irrelevant.',
+    methods: [
+      {
+        signature: 'readonly config: ResolvedConfig',
+        description: 'Resolved and immutable execution controls.',
+        parameters: [],
+      },
+      {
+        signature: 'async project( messages: readonly RequestMessage[], sessionId: string, conversation: { provider: string; model: string }, signal: AbortSignal | undefined, ): Promise<{ messages: readonly RequestMessage[] } & ProjectionResult>',
+        description: 'Shape one outbound request by eliding tool results judged irrelevant.\n\nReturns the original list untouched when the feature is inactive, when no eligible candidate exists, when the session is not live, or when every evaluation failed open. Message identity is preserved for every retained message.',
+        parameters: [{ name: 'messages', description: 'the resolved outbound message list.' }, { name: 'sessionId', description: 'the session identity the loop stamped on the request.' }, { name: 'conversation', description: 'the conversation route, recorded with the evidence.' }, { name: 'signal', description: 'caller cancellation, fused with each evaluation deadline.' }],
+        returns: 'the projected list and the bounded judgments recorded.',
+      },
+    ],
+  },
+  {
     key: 'deepseekAccount',
     summary: 'Account login, credentials, and client-safe Remote operations.',
     description: 'Account login, credentials, and client-safe Remote operations.',
@@ -4084,8 +4102,8 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       },
       {
         signature: '@Remote(\'selectModel\') selectModel(request: SessionSelectModelRequest): Promise<SessionSelectModelValue>',
-        description: 'Select one Session-local model after explicitly resuming the Session; save the default in the background.',
-        parameters: [{ name: 'request', description: 'Session identity and requested model selection.' }],
+        description: 'Select one Session-local model after explicitly resuming it; save the default unless explicitly disabled.',
+        parameters: [{ name: 'request', description: 'Session identity, requested model selection, and optional default-persistence choice.' }],
         returns: 'the normalized selection installed for the Session, without waiting for default persistence.',
       },
       {
@@ -4565,10 +4583,10 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         throws: ['if the session is not live or its announcement already began, including a reentrant call from a creation listener.'],
       },
       {
-        signature: 'flush(session: Session): Promise<boolean>',
+        signature: 'flush(session: Session, expectedWriter?: object): Promise<boolean>',
         description: 'Dispatch the awaited `session/flush` durability checkpoint for `session`, with the carrier captured at enter. THE flush entry point: the store owns the carrier, so callers (the checkpoint policy\'s per-request barrier, goal-round-driver\'s idle checkpoint, teardown drains, and consumers that flush themselves before reading storage) must come through here rather than dispatch a raw `ctx.parallel(\'session/flush\', …)` — one owner and one spelling.',
-        parameters: [{ name: 'session', description: 'the session whose buffered events must reach durable storage.' }],
-        returns: 'whether at least one durability listener participated, after every listener has settled successfully.',
+        parameters: [{ name: 'session', description: 'the session whose buffered events must reach durable storage.' }, { name: 'expectedWriter', description: 'optional write handle whose acknowledgement is required.' }],
+        returns: 'after all listeners settle, whether the expected handle acknowledged the flush, or whether any listener ran when no handle was supplied.',
         throws: ['the first registered listener failure after every listener settles.'],
       },
       {
@@ -5547,10 +5565,22 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'a detached deeply immutable pressure and surface measurement.',
       },
       {
-        signature: 'estimateMessage(message: Message): number',
+        signature: 'estimateMessage(message: RequestMessage): number',
         description: 'Heuristically price one model-visible message (instance face of the pure `estimateMessage` export from `estimate.ts`).',
         parameters: [{ name: 'message', description: 'message to price without mutation.' }],
         returns: 'content and role-framing tokens under the fixed service heuristic.',
+      },
+      {
+        signature: 'estimateTools(tools: readonly ToolSchema[] | undefined): number',
+        description: 'Heuristically price model-visible tool schemas (instance face of the pure `estimateToolSchemasTokens` export from `estimate.ts`).',
+        parameters: [{ name: 'tools', description: 'tool schemas to price without mutation.' }],
+        returns: 'tool-schema tokens under the fixed service heuristic.',
+      },
+      {
+        signature: 'estimateRequest( messages: readonly RequestMessage[], tools: readonly ToolSchema[] | undefined, pricing?: LlmImageRequestPricing, ): number',
+        description: 'Estimate input tokens for the projected request sent to the adapter.',
+        parameters: [{ name: 'messages', description: 'messages with files and text-only image substitutions already projected.' }, { name: 'tools', description: 'tool declarations sent with the request.' }, { name: 'pricing', description: 'image pricing from the prepared route, when declared.' }],
+        returns: 'estimated input tokens with declared visual charges where available.',
       },
     ],
   },
@@ -6940,9 +6970,9 @@ export const EVENT_API: readonly EventApiEntry[] = [
   {
     name: 'session/flush',
     mode: 'parallel',
-    signature: '\'session/flush\'(this: Scoped<Session>, session: Session): Promise<void> | void',
+    signature: '\'session/flush\'(this: Scoped<Session>, session: Session): Promise<object | void> | object | void',
     summary: 'Awaited parallel durability checkpoint: every listener runs and the caller awaits all of them, with no waterfall veto.',
-    description: 'Awaited parallel durability checkpoint: every listener runs and the caller awaits all of them, with no waterfall veto. Scope-filtered dispatch (`@deepseek-ai/dsh-scope`) reuses the session\'s owner scope.',
+    description: 'Awaited parallel durability checkpoint: every listener runs and the caller awaits all of them, with no waterfall veto. Scope-filtered dispatch (`@deepseek-ai/dsh-scope`) reuses the session\'s owner scope. The storage listener returns its write handle after durable completion. Observers that do not persist the session return void.',
     parameters: [{ name: 'session', description: 'the session whose buffered events must reach durable storage.' }],
   },
   {
@@ -9123,7 +9153,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'GenerateOptions',
-    declaration: 'export interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {\n    provider: string;\n    model: string;\n    reasoningEffort?: ReasoningEffortId;\n    messages: RequestMessage[];\n    system?: string;\n    tools?: ToolSchema[];\n    toolHistory?: ToolHistory;\n    temperature?: number;\n    maxTokens?: number;\n    stop?: string[];\n    signal?: AbortSignal;\n    sessionId?: Branded<\'SessionId\'>;\n    purpose?: Purpose;\n}',
+    declaration: 'export interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {\n    provider: string;\n    model: string;\n    reasoningEffort?: ReasoningEffortId;\n    messages: RequestMessage[];\n    system?: string;\n    tools?: ToolSchema[];\n    toolHistory?: ToolHistory;\n    temperature?: number;\n    maxTokens?: number;\n    residentBinding?: ResidentCallBinding;\n    stop?: string[];\n    signal?: AbortSignal;\n    sessionId?: Branded<\'SessionId\'>;\n    purpose?: Purpose;\n}',
   },
   {
     name: 'GenericCallView',
@@ -9899,7 +9929,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'LlmResolvedModelInfo',
-    declaration: 'export interface LlmResolvedModelInfo extends LlmModelInfo {\n    context?: LlmModelContext;\n    defaultMaxTokens?: number;\n    reasoning?: LlmModelReasoningInfo;\n    systemPromptUpdate?: SystemPromptUpdate;\n    toolUpdate?: ToolUpdate;\n}',
+    declaration: 'export interface LlmResolvedModelInfo extends LlmModelInfo {\n    nativeTools?: boolean;\n    inputProjectionPolicy?: \'reject\';\n    requestProtocol?: \'kinf-decision-v1\';\n    context?: LlmModelContext;\n    defaultMaxTokens?: number;\n    transportMaxTokens?: number;\n    reasoning?: LlmModelReasoningInfo;\n    systemPromptUpdate?: SystemPromptUpdate;\n    toolUpdate?: ToolUpdate;\n}',
   },
   {
     name: 'LlmRuntime',
@@ -10790,6 +10820,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type ProjectionKeySelection = readonly Extract<keyof SessionProjectionMap, string>[] | ReadonlySet<Extract<keyof SessionProjectionMap, string>>;',
   },
   {
+    name: 'ProjectionResult',
+    declaration: 'export interface ProjectionResult {\n    readonly applied: boolean;\n    readonly judgments: readonly RelevanceJudgment[];\n}',
+  },
+  {
     name: 'ProjectionSnapshot',
     declaration: 'export interface ProjectionSnapshot {\n    asOfSeq: SessionSeqCursor;\n    values: Partial<SessionProjectionMap>;\n}',
   },
@@ -10982,6 +11016,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface RelayPublishView {\n    readonly ok: boolean;\n    readonly blocking: boolean;\n    readonly error?: string;\n}',
   },
   {
+    name: 'RelevanceDisposition',
+    declaration: 'export type RelevanceDisposition = \'retained-relevant\' | \'elided-irrelevant\' | \'retained-limit\' | \'retained-uncertain\' | \'retained-error\';',
+  },
+  {
+    name: 'RelevanceJudgment',
+    declaration: 'export interface RelevanceJudgment {\n    readonly messageId: MessageId;\n    readonly callId: ToolCallId;\n    readonly candidateChars: number;\n    readonly inputChars: number;\n    readonly disposition: RelevanceDisposition;\n    readonly reason: string;\n    readonly requested: {\n        readonly provider: string;\n        readonly model: string;\n    };\n    readonly served?: {\n        readonly model: string;\n        readonly mode: string;\n        readonly instance: string;\n    };\n    readonly score?: number;\n    readonly label?: \'yes\' | \'no\';\n}',
+  },
+  {
     name: 'Reload',
     declaration: 'export interface Reload {\n    filename: string;\n    modules: ReloadModules;\n    runtime?: Plugin.Runtime | undefined;\n}',
   },
@@ -11130,12 +11172,12 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface RequestUserInput {\n    readonly role: \'user\';\n    readonly content: UserMessage[\'content\'];\n    readonly id?: never;\n    readonly source?: never;\n}',
   },
   {
-    name: 'ResolvedAlwaysRetryPolicy',
-    declaration: 'export interface ResolvedAlwaysRetryPolicy extends ResolvedRetryBackoff {\n    readonly mode: \'always\';\n}',
+    name: 'ResidentCallBinding',
+    declaration: 'export interface ResidentCallBinding {\n    readonly schema: string;\n    readonly instance: string;\n    readonly hostGeneration: string;\n    readonly servingVariantId: string;\n    readonly servingVariantRevision: string;\n    readonly modelArtifact: string;\n    readonly artifactRevision: string;\n    readonly targetConfigRevision: string;\n    readonly residentGeneration: string;\n    readonly projectionId: string;\n    readonly observedOrigin?: string;\n}',
   },
   {
-    name: 'ResolvedConfig',
-    declaration: 'export interface ResolvedConfig {\n    readonly thresholdChars: number;\n    readonly headChars: number;\n    readonly tailChars: number;\n}',
+    name: 'ResolvedAlwaysRetryPolicy',
+    declaration: 'export interface ResolvedAlwaysRetryPolicy extends ResolvedRetryBackoff {\n    readonly mode: \'always\';\n}',
   },
   {
     name: 'ResolvedCredential',
@@ -11983,7 +12025,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionSelectModelRequest',
-    declaration: 'export interface SessionSelectModelRequest extends ModelSelection {\n    readonly sessionId: SessionId;\n}',
+    declaration: 'export interface SessionSelectModelRequest extends ModelSelection {\n    readonly sessionId: SessionId;\n    readonly persistDefault?: boolean;\n}',
   },
   {
     name: 'SessionSelectModelValue',
