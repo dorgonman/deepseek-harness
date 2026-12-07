@@ -5,7 +5,7 @@
  * @module @deepseek-ai/dsh-experimental-acp-agent/session-owner
  */
 
-import { appendPluginRecord } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type { ContentBlock as AcpContentBlock, SessionUpdate, StopReason } from '@agentclientprotocol/sdk'
 import { AcpAgentClient } from './acp-client.ts'

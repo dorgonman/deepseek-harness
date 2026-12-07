@@ -5,7 +5,7 @@
  * @module @deepseek-ai/dsh-experimental-acp-agent/records
  */
 
-import { pluginRecordOf } from '@deepseek-ai/dsh-session'
+import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
 import type { Session } from '@deepseek-ai/dsh-session'
 import { BINDING_RECORD, EXTERNAL_SESSION_RECORD } from './types.ts'
 
