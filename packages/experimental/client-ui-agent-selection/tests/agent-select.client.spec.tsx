@@ -3,17 +3,16 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-import type { DocumentPortalProps } from '@deepseek-ai/dsh-client-ui-renderer/client'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { createPortal } from 'react-dom'
-import type { ComponentProps, FC } from 'react'
+import type { ComponentProps, FC, ReactNode } from 'react'
 import type { AgentDirectoryState } from '../src/client/directory.ts'
 import { AgentSelect } from '../src/client/AgentSelect.tsx'
 import { zh } from '../src/client/locales.ts'
 
 /** The renderer's portal into this test document, as a mounted Slot receives it. */
-const Portal: FC<DocumentPortalProps> = ({ children }) => createPortal(children, document.body)
+const Portal: FC<{ children?: ReactNode }> = ({ children }) => createPortal(children, document.body)
 
 /** The Session the picker's seat belongs to. */
 const sessionId = brandString<SessionId>('agent-select')

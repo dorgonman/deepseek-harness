@@ -4,7 +4,7 @@
  */
 
 import type { Session } from '@deepseek-ai/dsh-session'
-import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
+import { appendPluginRecord, pluginRecordOf } from '@deepseek-ai/dsh-session-store'
 import { describe, expect, it, vi } from 'vitest'
 import { AcpSessionOwner } from '../src/session-owner.ts'
 import { EXTERNAL_SESSION_RECORD } from '../src/types.ts'
@@ -45,7 +45,10 @@ describe('AcpSessionOwner', () => {
 
       expect(owner.sessionId).toBe('mock-external-session')
       expect(server.requests.map(request => request.method)).toEqual(['session/new'])
-      const records = session.snapshotEvents().filter(event => event.type === EXTERNAL_SESSION_RECORD)
+      const records = session.snapshotEvents().flatMap((event) => {
+        const record = pluginRecordOf(event)
+        return record?.type === EXTERNAL_SESSION_RECORD ? [record] : []
+      })
       expect(records).toHaveLength(1)
       expect(records[0]?.data).toEqual({ sessionId: 'mock-external-session' })
     } finally {
@@ -84,7 +87,10 @@ describe('AcpSessionOwner', () => {
         second.owner.close()
       }
 
-      const records = session.snapshotEvents().filter(event => event.type === EXTERNAL_SESSION_RECORD)
+      const records = session.snapshotEvents().flatMap((event) => {
+        const record = pluginRecordOf(event)
+        return record?.type === EXTERNAL_SESSION_RECORD ? [record] : []
+      })
       expect(records).toHaveLength(1)
       expect(server.requests.map(request => request.method)).toEqual(['session/new', 'session/load'])
     } finally {

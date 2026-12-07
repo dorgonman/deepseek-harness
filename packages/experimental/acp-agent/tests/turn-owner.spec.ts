@@ -8,7 +8,8 @@ import { Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentTurnContext, AssistantStreamFrame } from '@deepseek-ai/dsh-agent'
 import { unsupportedInbox, unsupportedModel } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type { UserMessage } from '@deepseek-ai/dsh-llm/types'
+import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
+import type { MessageId, UserMessage } from '@deepseek-ai/dsh-llm/types'
 import type {
   Session,
   SessionEvent,
@@ -16,8 +17,10 @@ import type {
   SessionId,
 } from '@deepseek-ai/dsh-session'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
 import { AcpSessionOwner } from '../src/session-owner.ts'
 import { AcpTurnOwner } from '../src/turn-owner.ts'
+import { EXTERNAL_SESSION_RECORD } from '../src/types.ts'
 import { startMockAcpServer, type MockAcpServer } from './mock-acp-http-server.ts'
 import { makeSession } from './session.ts'
 
@@ -45,7 +48,7 @@ async function stubAgent(id: string): Promise<Agent> {
 /** Build one user message the turn owner claims. */
 function userMessage(text: string): UserMessage {
   return {
-    id: brandString<'message'>(`user-${text}`),
+    id: brandString<MessageId>(`user-${text}`),
     role: 'user',
     source: { kind: 'user' },
     content: [{ type: 'text', text }],
@@ -118,10 +121,11 @@ function makeTurnContext(
   agent: Agent,
   signal: AbortSignal,
   messages: readonly UserMessage[],
+  turn = 1,
 ): AgentTurnContext {
   return {
     agent,
-    turn: 1,
+    turn,
     step: 1,
     signal,
     claim: () => messages,
@@ -254,7 +258,16 @@ describe('AcpTurnOwner', () => {
       const image = userMessage('look')
       const context = makeTurnContext(agent, new AbortController().signal, [{
         ...image,
-        content: [{ type: 'image', source: { kind: 'inline', data: 'AAAA', mediaType: 'image/png' } }],
+        content: [{
+          type: 'image',
+          attachment: {
+            attachmentId: brandString<ImageAttachmentRef['attachmentId']>('att-1'),
+            mediaType: 'image/png',
+            bytes: 4,
+            width: 1,
+            height: 1,
+          },
+        }],
       }])
 
       await expect(turnOwner.runTurn(context)).rejects.toThrow(
@@ -313,12 +326,14 @@ describe('AcpTurnOwner', () => {
     try {
       await turnOwner.runTurn(makeTurnContext(agent, new AbortController().signal, [userMessage('first')]))
       const second = makeTurnContext(agent, new AbortController().signal, [userMessage('second')])
-      second.turn = 2
 
       await turnOwner.runTurn(second)
 
       expect(server.requests.map(request => request.method)).toEqual(['session/new', 'session/prompt', 'session/prompt'])
-      const external = agent.session.snapshotEvents().filter(event => event.type === 'plugin:acp-agent/external-session')
+      const external = agent.session.snapshotEvents().flatMap((event) => {
+        const record = pluginRecordOf(event)
+        return record?.type === EXTERNAL_SESSION_RECORD ? [record] : []
+      })
       expect(external).toHaveLength(1)
       expect(eventsOfType(agent.session, 'turn/end')).toHaveLength(2)
     } finally {
