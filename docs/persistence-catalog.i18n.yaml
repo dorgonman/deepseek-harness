@@ -27,8 +27,8 @@
   en: 9188862058c6986b
   zh: 9188862058c6986b
 /session-persistence-event-catalog/events/agent/agent-inbox-spliced-log-only:
-  en: 481727894895b43b
-  zh: 098bc9788bf88968
+  en: 63358c0a5ef0fc67
+  zh: 6df5d896f48e5ff8
 /session-persistence-event-catalog/events/agent-preset:
   en: 49891ca9be5ac123
   zh: 49891ca9be5ac123
@@ -153,8 +153,8 @@
   en: 9edf4ef31e60e880
   zh: 9edf4ef31e60e880
 /session-persistence-event-catalog/events/model/model-selection-log-only:
-  en: c2a60ec7d297ed79
-  zh: a2f6b2d3c733ce96
+  en: 0fac437c01ac6e90
+  zh: 4daf34f2fc6e7b96
 /session-persistence-event-catalog/events/permission:
   en: 19917bc5438e60af
   zh: 19917bc5438e60af
@@ -1293,8 +1293,8 @@
   en: 65a618e2ec94bbc4
   zh: 622197f4b127068b
 /session-persistence-event-catalog/resolved-persistence-types/modelselection:
-  en: 6e301c0ea35d9e0e
-  zh: 6fbf1d318db9a4e0
+  en: c20fd87ef60c0931
+  zh: 5b9abbcf021139a6
 /session-persistence-event-catalog/resolved-persistence-types/oneshotscheduledispatchchange:
   en: c1eb536fc54d2f9a
   zh: 50f6b4ce47c8482a
@@ -1749,8 +1749,8 @@
   en: cfabb78fe2c9f810
   zh: c7a79c7ae4b9de90
 /session-persistence-event-catalog/resolved-persistence-types/inserted-outcome-removedcount-start:
-  en: e731f073ec90ad61
-  zh: fad627e91d06195e
+  en: dd019544eb712463
+  zh: 7650a7b98ad05ec5
 /session-persistence-event-catalog/resolved-persistence-types/instance-mode-model:
   en: ad56fb22a1ee3891
   zh: 4462851144ae3b5d

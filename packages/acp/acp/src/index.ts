@@ -54,6 +54,17 @@ import { AcpMcpConfigError } from './mcp.ts'
 import { AcpModelConfigError } from './model-control.ts'
 import { AcpSession } from './session.ts'
 
+// The client-side translator is the opposite direction of this server: a
+// harness that drives an external ACP agent records that agent's turn through
+// it. It ships from this package so a consumer reuses one translation.
+export {
+  AcpTurnInFlightError,
+  AcpTurnTranslator,
+  turnEndReason,
+  type AcpClientSignal,
+  type AcpTurnTranslatorOptions,
+} from './client.ts'
+
 const DEFAULT_SESSION_LIST_PAGE_SIZE = 100
 
 export const name = 'acp'

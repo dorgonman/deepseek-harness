@@ -74,6 +74,7 @@
     { "path": "./packages/experimental/client-ui-voice-input" },
     { "path": "./packages/experimental/client-ui-read-aloud" },
     { "path": "./packages/experimental/client-ui-claude-code-mods" },
+    { "path": "./packages/experimental/client-ui-agent-selection/tsconfig.client.json" },
 
     { "path": "./packages/client/ui-sidebar-terminal" },
     { "path": "./packages/api/terminal-controller/tsconfig.client.json" },

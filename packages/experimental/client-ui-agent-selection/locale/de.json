@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Agentenauswahl",
+    "description": "Zeigt die auswählbaren Agenten einer Sitzung im Eingabebereich an und bindet die Sitzung an den gewählten Agenten."
+  }
+}

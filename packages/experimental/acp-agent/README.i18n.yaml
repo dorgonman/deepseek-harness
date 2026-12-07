@@ -1,0 +1,46 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/experimental/acp-agent/README.md
+/:
+  en: 30417f785a4a1d7d
+  zh: 9154423954d6c4d3
+/deepseek-ai-dsh-acp-agent:
+  en: 1e0d24c1441836de
+  zh: f0df7a376cf4dc95
+/deepseek-ai-dsh-acp-agent/summary:
+  en: 6d8851cdb8a4fbd8
+  zh: ca0288bea65248cb
+/deepseek-ai-dsh-acp-agent/table-of-contents:
+  en: d152484eb41ac6b4
+  zh: 2f8a621b991260a1
+/deepseek-ai-dsh-acp-agent/use-this-package:
+  en: c5e08a7c453ed53d
+  zh: 1e4f676361704db1
+/deepseek-ai-dsh-acp-agent/understand-the-implementation:
+  en: 6bb1f6393a64fba7
+  zh: 72a4e505fa8c49a4
+/deepseek-ai-dsh-acp-agent/further-exploration:
+  en: 06cdb17816dfe7db
+  zh: 8c95d8cafa7acdaa
+/deepseek-ai-dsh-acp-agent/model-experience:
+  en: 215e7ba838619b7b
+  zh: a311da3843709f90
+/deepseek-ai-dsh-acp-agent/model-experience/external-agent-turns:
+  en: 03727cae50961147
+  zh: e03f7781af59374c
+/deepseek-ai-dsh-acp-agent/model-experience/external-agent-turns/what-the-model-sees:
+  en: 2a8fb8b570e02b2f
+  zh: 58c7deb4dbb034ef
+/deepseek-ai-dsh-acp-agent/model-experience/external-agent-turns/token-effect:
+  en: 0b22897b72e118be
+  zh: e50afbcb63db5d28
+/deepseek-ai-dsh-acp-agent/model-experience/external-agent-turns/kv-cache-effect:
+  en: 20c27db0677d0254
+  zh: 2d7f5db9e8e68b07
+/deepseek-ai-dsh-acp-agent/known-limitations-and-deferred-work:
+  en: e8e0a6b502ca532d
+  zh: 89a26dbd08484734
+/deepseek-ai-dsh-acp-agent/known-limitations-and-deferred-work/dev-note:
+  en: e67f633dc6fe7773
+  zh: 3bb0c20c93f16f98

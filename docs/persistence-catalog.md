@@ -203,7 +203,7 @@ Source: [`packages/interaction/action-cards/src/types.ts:71`](../packages/intera
 }
 ```
 
-Source: [`packages/core/agent/src/types.ts:110`](../packages/core/agent/src/types.ts)
+Source: [`packages/core/agent/src/types.ts:149`](../packages/core/agent/src/types.ts)
 
 ### `agent-preset/*`
 
@@ -730,7 +730,7 @@ Source: [`packages/llm/llm-retry/src/types.ts:11`](../packages/llm/llm-retry/src
 'model/selection': ModelSelection
 ```
 
-Source: [`packages/core/agent/src/types.ts:121`](../packages/core/agent/src/types.ts)
+Source: [`packages/core/agent/src/types.ts:160`](../packages/core/agent/src/types.ts)
 
 ### `permission/*`
 
@@ -4848,7 +4848,7 @@ Sources: [`packages/llm/llm/src/message.ts:23`](../packages/llm/llm/src/message.
 
 SHA-256: `f09e5e7acf5ff5ccd193ff2eeec015fa2ff7c29d98bc465f8c3302058d47e29b`
 
-Sources: [`packages/core/agent/src/types.ts:79`](../packages/core/agent/src/types.ts)
+Sources: [`packages/core/agent/src/types.ts:118`](../packages/core/agent/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|
@@ -7273,7 +7273,7 @@ Sources: [`packages/core/session/src/types.ts:446`](../packages/core/session/src
 
 SHA-256: `634e5d3a901603c92508022868f0297369d921ee824ebb5f1dfde3e9c8aafdbc`
 
-Sources: [`packages/core/agent/src/types.ts:110`](../packages/core/agent/src/types.ts)
+Sources: [`packages/core/agent/src/types.ts:149`](../packages/core/agent/src/types.ts)
 
 | Property | Presence | Type |
 |---|---|---|

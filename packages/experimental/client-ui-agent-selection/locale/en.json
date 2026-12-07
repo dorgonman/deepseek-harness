@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Agent picker",
+    "description": "Shows the selectable agents of a Session in the composer and binds the Session to the chosen agent."
+  }
+}

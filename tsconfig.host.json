@@ -374,6 +374,7 @@
     { "path": "./packages/experimental/badge-skill-bundle" },
     { "path": "./packages/experimental/session-titles-bundle" },
     { "path": "./packages/experimental/translator" },
+    { "path": "./packages/experimental/acp-agent" },
     { "path": "./packages/client/product-analytics/tsconfig.host.json" },
     { "path": "./packages/experimental/frame-forwarding/tsconfig.host.json" },
     { "path": "./packages/experimental/client-ui-office-frame-forwarding/tsconfig.host.json" },

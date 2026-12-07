@@ -16,7 +16,7 @@ Each package entry labels its data with three identifiers: `inject` lists the se
 
 - `inject`: `agents` · `llm` · `sessionPersistence` · `sessions`
 - `refs`: `Stream` (`@agentclientprotocol/sdk`)
-- `source`: [`packages/acp/acp/src/index.ts:74`](../packages/acp/acp/src/index.ts)
+- `source`: [`packages/acp/acp/src/index.ts:85`](../packages/acp/acp/src/index.ts)
 
 ```ts config-catalog
 /** Plugin config: the provider/model selection used for each ACP-created agent. */
@@ -32,6 +32,35 @@ export interface AcpConfig {
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-acp -->
+
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-acp-agent -->
+<a id="deepseek-aidsh-acp-agent"></a>
+
+## `@deepseek-ai/dsh-acp-agent`
+
+- `inject`: `agents`
+- `source`: [`packages/experimental/acp-agent/src/index.ts:32`](../packages/experimental/acp-agent/src/index.ts)
+
+```ts config-catalog
+/** The configuration of the external ACP agent this plugin drives. */
+export interface Config {
+  /** The ACP endpoint URL of the external agent. */
+  endpoint?: string
+  /** Headers sent with every request to the endpoint. */
+  headers?: Record<string, string>
+  /** The identity the external agent is selected by. */
+  id?: string
+  /** The display name of the external agent. */
+  name?: string
+  /** The provider route recorded on the external agent's messages. */
+  provider?: string
+  /** The model id recorded on the external agent's messages. */
+  model?: string
+  /** How permission requests from the external agent are answered. */
+  permission?: 'reject' | 'allow'
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-acp-agent -->
 
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-action-cards -->
 <a id="deepseek-aidsh-action-cards"></a>
@@ -6588,6 +6617,7 @@ Imported as libraries by other packages; a `cordis.yml` cannot load them.
 | `@deepseek-ai/dsh-chunked-list` | — | [`packages/util/chunked-list/src/index.ts`](../packages/util/chunked-list/src/index.ts) |
 | `@deepseek-ai/dsh-client-store` | — | [`packages/client/store/src/index.ts`](../packages/client/store/src/index.ts) |
 | `@deepseek-ai/dsh-client-test-runtime` | — | [`packages/test-support/client-runtime/src/index.ts`](../packages/test-support/client-runtime/src/index.ts) |
+| `@deepseek-ai/dsh-client-ui-agent-selection` | — | [`packages/experimental/client-ui-agent-selection/src/index.ts`](../packages/experimental/client-ui-agent-selection/src/index.ts) |
 | `@deepseek-ai/dsh-client-web` | — | [`packages/client/web/src/index.ts`](../packages/client/web/src/index.ts) |
 | `@deepseek-ai/dsh-cmdline` | — | [`packages/boot/cmdline/src/index.ts`](../packages/boot/cmdline/src/index.ts) |
 | `@deepseek-ai/dsh-cua-bundle` | — | [`packages/experimental/cua-bundle/src/index.ts`](../packages/experimental/cua-bundle/src/index.ts) |
