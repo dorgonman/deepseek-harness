@@ -3,17 +3,13 @@
  * agent and the opaque external session identity that agent owns.
  */
 
-import { brandString } from '@deepseek-ai/dsh-brand'
-import { appendPluginRecord, Session, type SessionId } from '@deepseek-ai/dsh-session'
+import type { Session } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import { describe, expect, it, vi } from 'vitest'
 import { AcpSessionOwner } from '../src/session-owner.ts'
 import { EXTERNAL_SESSION_RECORD } from '../src/types.ts'
 import { startMockAcpServer, type MockAcpServer } from './mock-acp-http-server.ts'
-
-/** Build one detached session the owner records its reference in. */
-function makeSession(id: string): Session {
-  return Session.create(brandString<SessionId>(id))
-}
+import { makeSession } from './session.ts'
 
 /**
  * Build one owner over the mock endpoint.
@@ -40,7 +36,7 @@ function makeOwner(server: MockAcpServer, session: Session): {
 describe('AcpSessionOwner', () => {
   it('records the external session reference it created', async () => {
     const server = await startMockAcpServer()
-    const session = makeSession('created')
+    const session = await makeSession('created')
     const { owner } = makeOwner(server, session)
     try {
       expect(owner.sessionId).toBeUndefined()
@@ -60,7 +56,7 @@ describe('AcpSessionOwner', () => {
 
   it('recovers the external session it recorded instead of creating a new one', async () => {
     const server = await startMockAcpServer()
-    const session = makeSession('recovered')
+    const session = await makeSession('recovered')
     appendPluginRecord(session, EXTERNAL_SESSION_RECORD, { sessionId: 'recorded-session' })
     const { owner } = makeOwner(server, session)
     try {
@@ -76,7 +72,7 @@ describe('AcpSessionOwner', () => {
 
   it('records the external session reference once and reuses it on the next turn', async () => {
     const server = await startMockAcpServer()
-    const session = makeSession('reused')
+    const session = await makeSession('reused')
     const first = makeOwner(server, session)
     try {
       await first.owner.ensureSession()
@@ -99,7 +95,7 @@ describe('AcpSessionOwner', () => {
 
   it('opens the connection once for the turns that follow', async () => {
     const server = await startMockAcpServer()
-    const session = makeSession('one-connection')
+    const session = await makeSession('one-connection')
     const { owner } = makeOwner(server, session)
     try {
       await owner.ensureSession()
@@ -114,7 +110,7 @@ describe('AcpSessionOwner', () => {
 
   it('reports the updates the external agent streams during a prompt', async () => {
     const server = await startMockAcpServer({ text: 'streamed answer' })
-    const session = makeSession('prompt')
+    const session = await makeSession('prompt')
     const { owner } = makeOwner(server, session)
     try {
       const updates: string[] = []
@@ -134,7 +130,7 @@ describe('AcpSessionOwner', () => {
 
   it('cancels the running turn of the external session', async () => {
     const server = await startMockAcpServer({ hang: true })
-    const session = makeSession('cancel')
+    const session = await makeSession('cancel')
     const { owner } = makeOwner(server, session)
     try {
       await owner.ensureSession()
@@ -150,7 +146,7 @@ describe('AcpSessionOwner', () => {
 
   it('cancels nothing before the connection opened', async () => {
     const server = await startMockAcpServer()
-    const session = makeSession('cancel-early')
+    const session = await makeSession('cancel-early')
     const { owner } = makeOwner(server, session)
     try {
       await owner.cancel()
@@ -164,7 +160,7 @@ describe('AcpSessionOwner', () => {
 
   it('refuses to prompt on a connection that is not open', async () => {
     const server = await startMockAcpServer()
-    const session = makeSession('closed')
+    const session = await makeSession('closed')
     const { owner } = makeOwner(server, session)
     const ensure = vi.spyOn(AcpSessionOwner.prototype, 'ensureSession').mockResolvedValue('external-1')
     try {
@@ -179,7 +175,7 @@ describe('AcpSessionOwner', () => {
 
   it('closes the transport it opened', async () => {
     const server = await startMockAcpServer()
-    const session = makeSession('closed-transport')
+    const session = await makeSession('closed-transport')
     const { owner } = makeOwner(server, session)
     try {
       await owner.ensureSession()
@@ -195,7 +191,7 @@ describe('AcpSessionOwner', () => {
   })
 
   it('reports the failure when the connection cannot be opened', async () => {
-    const session = makeSession('unreachable')
+    const session = await makeSession('unreachable')
     const owner = new AcpSessionOwner({
       // Nothing listens on this port, so the connection cannot be opened.
       endpoint: 'http://127.0.0.1:1/acp',
@@ -219,7 +215,7 @@ describe('AcpSessionOwner', () => {
 
   it('reports that the transport ended before the external agent answered', async () => {
     const server = await startMockAcpServer({ hang: true })
-    const session = makeSession('transport-ended')
+    const session = await makeSession('transport-ended')
     const { owner, closed } = makeOwner(server, session)
     try {
       await owner.ensureSession()

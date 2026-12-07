@@ -9,16 +9,17 @@ import type { Agent, AgentTurnOwner } from '@deepseek-ai/dsh-agent'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import { unsupportedInbox, unsupportedModel } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { Session, type SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { describe, expect, it, onTestFinished } from 'vitest'
+import { makeSession } from './session.ts'
 
 /** Build one structural Agent over a detached Session. */
-function stubAgent(id: string): Agent {
+async function stubAgent(id: string): Promise<Agent> {
   const sessionId = brandString<SessionId>(id)
   return {
     id: sessionId,
-    session: Session.create(sessionId),
+    session: await makeSession(id),
     options: {},
     model: unsupportedModel(),
     inbox: unsupportedInbox(),
@@ -51,7 +52,7 @@ async function setup(): Promise<Context> {
 describe('AgentRegistry turn owners', () => {
   it('publishes the owner that runs an agent turns', async () => {
     const ctx = await setup()
-    const agent = stubAgent('owned')
+    const agent = await stubAgent('owned')
     const owner = stubTurnOwner()
 
     ctx.agents.setTurnOwner(agent.id, owner)
@@ -61,14 +62,14 @@ describe('AgentRegistry turn owners', () => {
 
   it('leaves the native model loop in charge until an owner is registered', async () => {
     const ctx = await setup()
-    const agent = stubAgent('native')
+    const agent = await stubAgent('native')
 
     expect(ctx.agents.turnOwnerOf(agent.id)).toBeUndefined()
   })
 
   it('restores the native owner when the registration is disposed', async () => {
     const ctx = await setup()
-    const agent = stubAgent('disposed')
+    const agent = await stubAgent('disposed')
     const owner = stubTurnOwner()
 
     const dispose = ctx.agents.setTurnOwner(agent.id, owner)
@@ -79,7 +80,7 @@ describe('AgentRegistry turn owners', () => {
 
   it('keeps the later owner when an earlier registration is disposed', async () => {
     const ctx = await setup()
-    const agent = stubAgent('replaced')
+    const agent = await stubAgent('replaced')
     const first = stubTurnOwner()
     const second = stubTurnOwner()
 
@@ -92,7 +93,7 @@ describe('AgentRegistry turn owners', () => {
 
   it('drops the owner when the agent leaves the registry', async () => {
     const ctx = await setup()
-    const agent = stubAgent('left')
+    const agent = await stubAgent('left')
     const dispose = await ctx.agents.register(agent)
     ctx.agents.setTurnOwner(agent.id, stubTurnOwner())
 

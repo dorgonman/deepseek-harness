@@ -9,7 +9,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import { unsupportedInbox, unsupportedModel } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { Session, type SessionId } from '@deepseek-ai/dsh-session'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { AcpAgentService, NATIVE_AGENT_ID } from '../src/index.ts'
@@ -17,13 +17,14 @@ import { readBoundAgentId } from '../src/records.ts'
 import type { AcpTurnOwner } from '../src/turn-owner.ts'
 import { BINDING_RECORD } from '../src/types.ts'
 import { startMockAcpServer } from './mock-acp-http-server.ts'
+import { makeSession } from './session.ts'
 
 /** Build one structural Agent over a detached Session. */
-function stubAgent(id: string): Agent {
+async function stubAgent(id: string): Promise<Agent> {
   const sessionId = brandString<SessionId>(id)
   return {
     id: sessionId,
-    session: Session.create(sessionId),
+    session: await makeSession(id),
     options: {},
     model: unsupportedModel(),
     inbox: unsupportedInbox(),
@@ -115,7 +116,7 @@ describe('AcpAgentService roster', () => {
 describe('AcpAgentService binding', () => {
   it('reports the native agent for a Session that never bound an external agent', async () => {
     const { service } = await setup()
-    const agent = stubAgent('unbound')
+    const agent = await stubAgent('unbound')
 
     await expect(service.remoteExportBinding(agent)).resolves.toEqual({
       sessionId: agent.id,
@@ -125,7 +126,7 @@ describe('AcpAgentService binding', () => {
 
   it('reports the external agent a Session is bound to', async () => {
     const { service } = await setup()
-    const agent = stubAgent('bound')
+    const agent = await stubAgent('bound')
 
     await service.remoteExportSelect(agent, 'vela')
 
@@ -139,7 +140,7 @@ describe('AcpAgentService binding', () => {
 describe('AcpAgentService select', () => {
   it('commits the binding record and attaches the external turn owner', async () => {
     const { ctx, service } = await setup()
-    const agent = stubAgent('selected')
+    const agent = await stubAgent('selected')
 
     const binding = await service.remoteExportSelect(agent, 'vela')
 
@@ -151,7 +152,7 @@ describe('AcpAgentService select', () => {
 
   it('refuses an agent identity that is not in the roster', async () => {
     const { service } = await setup()
-    const agent = stubAgent('unknown')
+    const agent = await stubAgent('unknown')
 
     await expect(service.remoteExportSelect(agent, 'ghost')).rejects.toMatchObject({
       code: 'acp-agent/not-found',
@@ -162,7 +163,7 @@ describe('AcpAgentService select', () => {
 
   it('refuses a Session that already started a turn', async () => {
     const { service } = await setup()
-    const agent = stubAgent('locked')
+    const agent = await stubAgent('locked')
     agent.session.append('turn/start', { turn: 1 })
 
     await expect(service.remoteExportSelect(agent, 'vela')).rejects.toMatchObject({
@@ -174,7 +175,7 @@ describe('AcpAgentService select', () => {
 
   it('attaches the external turn owner to an agent that was bound before it appeared', async () => {
     const { ctx, service } = await setup()
-    const agent = stubAgent('bound-before')
+    const agent = await stubAgent('bound-before')
     await service.remoteExportSelect(agent, 'vela')
 
     await ctx.agents.register(agent)
@@ -184,7 +185,7 @@ describe('AcpAgentService select', () => {
 
   it('releases the external turn owner when the agent leaves the registry', async () => {
     const { ctx, service } = await setup()
-    const agent = stubAgent('disposed')
+    const agent = await stubAgent('disposed')
     const dispose = await ctx.agents.register(agent)
     await service.remoteExportSelect(agent, 'vela')
     expect(hasTurnOwner(ctx, agent.id)).toBe(true)
@@ -196,7 +197,7 @@ describe('AcpAgentService select', () => {
 
   it('detaches the external turn owner when the Session returns to the native agent', async () => {
     const { ctx, service } = await setup()
-    const agent = stubAgent('back-to-native')
+    const agent = await stubAgent('back-to-native')
     await service.remoteExportSelect(agent, 'vela')
     expect(hasTurnOwner(ctx, agent.id)).toBe(true)
 
@@ -215,7 +216,7 @@ describe('AcpAgentService select', () => {
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(AgentRegistry)
     const service = new AcpAgentService(ctx, {})
-    const agent = stubAgent('defaults')
+    const agent = await stubAgent('defaults')
 
     await service.remoteExportSelect(agent, 'vela')
 
@@ -225,7 +226,7 @@ describe('AcpAgentService select', () => {
   it('reports the transport close to the turn owner it attached', async () => {
     const server = await startMockAcpServer({ hang: true })
     const { ctx, service } = await setup({ endpoint: server.url })
-    const agent = stubAgent('transport-close')
+    const agent = await stubAgent('transport-close')
     await service.remoteExportSelect(agent, 'vela')
     const turnOwner = ctx.agents.turnOwnerOf(agent.id) as AcpTurnOwner
     try {

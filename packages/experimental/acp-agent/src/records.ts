@@ -22,7 +22,8 @@ export function readBoundAgentId(session: Session): string | undefined {
     if (record?.type !== BINDING_RECORD) continue
     const agentId = readAgentId(record.data)
     if (agentId === undefined) continue
-    bound = agentId
+    // A record that names no agent returns the Session to the native model loop.
+    bound = agentId ?? undefined
   }
   return bound
 }
@@ -47,11 +48,13 @@ export function readExternalSessionId(session: Session): string | undefined {
 /**
  * Validate the payload of one binding record.
  * @param data - the record payload as committed.
- * @returns the bound agent identity, or undefined when the payload names no agent.
+ * @returns the bound agent identity, null when the record returns the Session to
+ *   the native model loop, or undefined when the payload names no agent.
  */
-function readAgentId(data: unknown): string | undefined {
+function readAgentId(data: unknown): string | null | undefined {
   if (typeof data !== 'object' || data === null) return undefined
   const agentId = (data as { readonly agentId?: unknown }).agentId
+  if (agentId === null) return null
   if (typeof agentId !== 'string' || agentId.length === 0) return undefined
   return agentId
 }

@@ -9,23 +9,24 @@ import type { Agent, AgentTurnContext, AssistantStreamFrame } from '@deepseek-ai
 import { unsupportedInbox, unsupportedModel } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { UserMessage } from '@deepseek-ai/dsh-llm/types'
-import {
+import type {
   Session,
-  type SessionEvent,
-  type SessionEventType,
-  type SessionId,
+  SessionEvent,
+  SessionEventType,
+  SessionId,
 } from '@deepseek-ai/dsh-session'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { AcpSessionOwner } from '../src/session-owner.ts'
 import { AcpTurnOwner } from '../src/turn-owner.ts'
 import { startMockAcpServer, type MockAcpServer } from './mock-acp-http-server.ts'
+import { makeSession } from './session.ts'
 
 /** Build one structural Agent over a detached Session. */
-function stubAgent(id: string): Agent {
+async function stubAgent(id: string): Promise<Agent> {
   const sessionId = brandString<SessionId>(id)
   return {
     id: sessionId,
-    session: Session.create(sessionId),
+    session: await makeSession(id),
     options: {},
     model: unsupportedModel(),
     inbox: unsupportedInbox(),
@@ -80,10 +81,10 @@ interface TurnHarness {
  * @param server - the mock endpoint.
  * @returns the wired harness.
  */
-function makeTurnHarness(server: MockAcpServer): TurnHarness {
+async function makeTurnHarness(server: MockAcpServer): Promise<TurnHarness> {
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
-  const agent = stubAgent('turn-owner')
+  const agent = await stubAgent('turn-owner')
   const frames: AssistantStreamFrame[] = []
   const errors: unknown[] = []
   ctx.on('agent/assistant-stream', ({ frame }) => { frames.push(frame) })
@@ -130,7 +131,7 @@ function makeTurnContext(
 describe('AcpTurnOwner', () => {
   it('records one durable assistant message and one terminal turn end', async () => {
     const server = await startMockAcpServer({ text: 'external answer' })
-    const { agent, turnOwner } = makeTurnHarness(server)
+    const { agent, turnOwner } = await makeTurnHarness(server)
     try {
       const context = makeTurnContext(agent, new AbortController().signal, [userMessage('hello')])
 
@@ -157,7 +158,7 @@ describe('AcpTurnOwner', () => {
 
   it('publishes the streamed text as live assistant-stream frames', async () => {
     const server = await startMockAcpServer({ text: 'streamed answer' })
-    const { agent, turnOwner, frames } = makeTurnHarness(server)
+    const { agent, turnOwner, frames } = await makeTurnHarness(server)
     try {
       const context = makeTurnContext(agent, new AbortController().signal, [userMessage('hello')])
 
@@ -175,7 +176,7 @@ describe('AcpTurnOwner', () => {
     const server = await startMockAcpServer({
       toolCall: { id: 'external-call-1', title: 'read file', output: 'external tool output' },
     })
-    const { agent, turnOwner } = makeTurnHarness(server)
+    const { agent, turnOwner } = await makeTurnHarness(server)
     try {
       const context = makeTurnContext(agent, new AbortController().signal, [userMessage('hello')])
 
@@ -207,7 +208,7 @@ describe('AcpTurnOwner', () => {
 
   it('ends a cancelled turn as an aborted turn with a user cause', async () => {
     const server = await startMockAcpServer({ hang: true })
-    const { agent, turnOwner, errors } = makeTurnHarness(server)
+    const { agent, turnOwner, errors } = await makeTurnHarness(server)
     try {
       const controller = new AbortController()
       const context = makeTurnContext(agent, controller.signal, [userMessage('hello')])
@@ -228,7 +229,7 @@ describe('AcpTurnOwner', () => {
 
   it('ends the turn as interrupted when the transport dies mid-turn', async () => {
     const server = await startMockAcpServer({ hang: true })
-    const { agent, turnOwner } = makeTurnHarness(server)
+    const { agent, turnOwner } = await makeTurnHarness(server)
     try {
       const context = makeTurnContext(agent, new AbortController().signal, [userMessage('hello')])
       const running = turnOwner.runTurn(context)
@@ -248,7 +249,7 @@ describe('AcpTurnOwner', () => {
 
   it('refuses a claimed input the external prompt cannot carry', async () => {
     const server = await startMockAcpServer()
-    const { agent, turnOwner } = makeTurnHarness(server)
+    const { agent, turnOwner } = await makeTurnHarness(server)
     try {
       const image = userMessage('look')
       const context = makeTurnContext(agent, new AbortController().signal, [{
@@ -269,7 +270,7 @@ describe('AcpTurnOwner', () => {
 
   it('reports a failure that is not an error and ends the turn without completing it', async () => {
     const server = await startMockAcpServer()
-    const { agent, turnOwner } = makeTurnHarness(server)
+    const { agent, turnOwner } = await makeTurnHarness(server)
     const prompt = vi.spyOn(AcpSessionOwner.prototype, 'prompt').mockRejectedValue('the agent vanished')
     try {
       const context = makeTurnContext(agent, new AbortController().signal, [userMessage('hello')])
@@ -286,7 +287,7 @@ describe('AcpTurnOwner', () => {
 
   it('still settles the turn when the external agent cannot be told to stop', async () => {
     const server = await startMockAcpServer({ hang: true })
-    const { agent, turnOwner } = makeTurnHarness(server)
+    const { agent, turnOwner } = await makeTurnHarness(server)
     const cancel = vi.spyOn(AcpSessionOwner.prototype, 'cancel').mockRejectedValue(new Error('the transport is gone'))
     try {
       const controller = new AbortController()
@@ -308,7 +309,7 @@ describe('AcpTurnOwner', () => {
 
   it('keeps the external session reference for the turns that follow', async () => {
     const server = await startMockAcpServer({ text: 'external answer' })
-    const { agent, turnOwner } = makeTurnHarness(server)
+    const { agent, turnOwner } = await makeTurnHarness(server)
     try {
       await turnOwner.runTurn(makeTurnContext(agent, new AbortController().signal, [userMessage('first')]))
       const second = makeTurnContext(agent, new AbortController().signal, [userMessage('second')])
