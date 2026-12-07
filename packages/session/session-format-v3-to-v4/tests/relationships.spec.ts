@@ -156,10 +156,10 @@ describe('mandatory V4 compaction restoration', () => {
       rawOutput: [{ type: 'text', text: 'summary' }],
     }]
     const summary = { model: residentSelection.alias, maxTokens: 32, chunkCalls, residentSelection }
-    const restored = reopen(change(compact(), 3, summary))
+    const restored = reopen(ctx, change(compact(), 3, summary))
     expect(restored.artifact.events[3]?.data).toMatchObject(summary)
-    expect(restored.messages).toEqual(reopen(compact()).messages)
-    expect(() => reopen(change(compact(), 3, { ...summary, chunkCalls: [] }))).toThrow(/compaction (?:chunk|resident selection)/)
+    expect(restored.messages).toEqual(reopen(ctx, compact()).messages)
+    expect(() => reopen(ctx, change(compact(), 3, { ...summary, chunkCalls: [] }))).toThrow(/compaction (?:chunk|resident selection)/)
   })
 
   it.each([
