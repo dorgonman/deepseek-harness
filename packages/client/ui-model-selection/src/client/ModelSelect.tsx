@@ -440,7 +440,9 @@ export function ModelSelect(
 
   const choose = (selection: ModelSelection): void => {
     if (state.current?.provider === selection.provider && state.current.model === selection.model) {
-      closeAfterSelection()
+      // A restored choice carries no permission to use a manual model on this Host.
+      if (currentChoice?.model.manualChatOnly) submit(state.current)
+      else closeAfterSelection()
       return
     }
     submit(selection)

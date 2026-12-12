@@ -84,6 +84,13 @@ declare module '@deepseek-ai/cordis' {
      * @mode emit
      */
     'llm/request-admission'(receipt: LlmRequestAdmission): void
+
+    /**
+     * Consume permission for one manually selected Chat request. Missing permission denies dispatch.
+     * @param options - exact Session, route and turn signal about to reach the provider.
+     * @mode bail
+     */
+    'llm/manual-chat'(options: GenerateOptions): boolean | undefined
   }
 }
 
@@ -305,6 +312,16 @@ export abstract class LlmAdapter {
    */
   modelPendingReason(_provider: string, _model: string): string | undefined {
     return undefined
+  }
+
+  /**
+   * Identify models limited to an explicit, tool-free Session selection.
+   * @param _provider - registered route.
+   * @param _model - exact model id.
+   * @returns whether automatic use and default persistence are forbidden.
+   */
+  modelManualChatOnly(_provider: string, _model: string): boolean {
+    return false
   }
 
   /**
@@ -816,6 +833,16 @@ export class LlmRuntime extends TypertRemoteService {
    */
   modelPendingReason(provider: string, model: string): string | undefined {
     return this.adapters.get(provider)?.adapter.modelPendingReason(provider, model)
+  }
+
+  /**
+   * Read the current manual Chat restriction synchronously before changing a default or queuing input.
+   * @param provider - registered route.
+   * @param model - exact model id.
+   * @returns whether the adapter requires an explicit Chat-only selection.
+   */
+  modelManualChatOnly(provider: string, model: string): boolean {
+    return this.adapters.get(provider)?.adapter.modelManualChatOnly(provider, model) === true
   }
 
   /**

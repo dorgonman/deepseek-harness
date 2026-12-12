@@ -140,6 +140,7 @@ async function uploadHarness(
   }> => Promise.resolve({ provider: 'fixture', id: 'fixture-model', name: 'Fixture' }))
   ctx.provide('llm', {
     modelPendingReason: () => undefined,
+    modelManualChatOnly: () => false,
     listModels: async () => [{ id: 'fixture-model', name: 'Model' }],
     listProviders: () => [{ id: 'fixture', name: 'Fixture' }],
     resolveModelInfo,

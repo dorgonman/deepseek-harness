@@ -250,6 +250,8 @@ export interface ResolvedPiAiProviderProfile
   piProvider?: Provider
   /** Models advertised independently of credentials and executable descriptors. */
   pendingModels: RouteCatalog['pendingModels']
+  /** Present only on profiles that restrict one or more models to manual Chat. */
+  manualChatModels?: RouteCatalog['manualChatModels']
   /** First model diagnostic, or the route failure when no model diagnostic is available. */
   catalogError?: string
   /** Per-model failures reported before attempting a request. */
@@ -361,6 +363,7 @@ const reasoningEfforts = z.dict(
 const modelFields = {
   name: z.string(),
   pendingReason: z.string(),
+  manualChatOnly: z.boolean(),
   contextWindow: z.number().step(1).min(1),
   maxTokens: z.number().step(1).min(1),
   // No explicit default, unlike the route's `defaultInput`: schemastery
@@ -614,6 +617,9 @@ export function resolveProfiles(
       if (validation === 'strict' || !(error instanceof PiAiCatalogError)) throw error
       catalogError ??= error.message
     }
+    if (catalog !== undefined && catalog.manualChatModels.size > 0 && source.kinfResidentInstance !== undefined) {
+      throw new Error(`llm-pi-ai: provider "${provider}" cannot use manual Chat models for resident requests`)
+    }
     const { apiKeyEnv, retryPolicy, models: _models, displayName: _displayName, requestImageMaxBytes, ...rest } = source
     resolved.set(provider, {
       ...rest,
@@ -632,6 +638,7 @@ export function resolveProfiles(
       ...rest.thinkingBudgets === undefined ? {} : { thinkingBudgets: { ...rest.thinkingBudgets } },
       configuredMaxTokens: catalog?.configuredMaxTokens ?? new Map(),
       pendingModels: catalog?.pendingModels ?? new Map(),
+      ...catalog !== undefined && catalog.manualChatModels.size > 0 ? { manualChatModels: catalog.manualChatModels } : {},
       modelErrors: catalog?.modelErrors ?? new Map(),
       ...piProvider === undefined ? {} : { piProvider },
       ...catalogError === undefined ? {} : { catalogError },

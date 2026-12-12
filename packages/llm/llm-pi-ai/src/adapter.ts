@@ -91,6 +91,8 @@ interface PiAiSnapshot {
 export interface PiAiAdapterOptions {
   /** Current validated profiles by provider route; called once per operation. */
   profiles: () => ReadonlyMap<string, ResolvedPiAiProviderProfile>
+  /** Consume a one-turn permission from the Session owner. Missing permission denies manual Chat. */
+  admitManualChat?: (options: GenerateOptions) => boolean
   /**
    * Resolve the credential for one already-resolved profile; called once per
    * stream call and frozen for that call, and by `listModels`, which offers only
@@ -366,6 +368,10 @@ export class PiAiAdapter extends LlmAdapter {
     return this.current().profiles.get(provider)?.pendingModels.get(model)?.reason
   }
 
+  override modelManualChatOnly(provider: string, model: string): boolean {
+    return this.current().profiles.get(provider)?.manualChatModels?.has(model) === true
+  }
+
   override listModels(provider: string): Promise<readonly LlmModelInfo[]> {
     return Promise.resolve().then(async () => {
       const snapshot = this.current()
@@ -383,6 +389,10 @@ export class PiAiAdapter extends LlmAdapter {
         provider,
         id: model.id,
         name: model.name,
+        ...profile.manualChatModels?.has(model.id) ? {
+          badge: { text: 'Manual Chat only', tone: 'warning' },
+          description: 'Select this model in a Chat only session. Tools and automatic use are disabled.',
+        } : {},
         inputModalities: profile.kinfResidentInstance === undefined ? [...model.input] : ['text'],
       }))
       return [...executable, ...pending]
@@ -432,6 +442,7 @@ export class PiAiAdapter extends LlmAdapter {
       id: model,
       name: resolvedModel.name,
       inputModalities: [...resolvedModel.input],
+      ...profile.manualChatModels?.has(model) ? { nativeTools: false, inputProjectionPolicy: 'reject' as const } : {},
       context: { contextWindow: resolvedModel.contextWindow },
       ...configuredMaxTokens === undefined ? {} : { defaultMaxTokens: configuredMaxTokens },
       ...reasoningInfo(resolvedModel, defaultLevel),
@@ -501,6 +512,11 @@ export class PiAiAdapter extends LlmAdapter {
     const profile = this.profileOf(snapshot, options.provider)
     if (profile.kinfResidentInstance !== undefined) this.requireKinfPricing()
     const model = this.modelOf(snapshot, options.provider, options.model)
+    if (profile.manualChatModels?.has(options.model)
+      && (options.sessionId === undefined || (options as GenerateOptions<string>).purpose !== undefined || options.tools?.length
+        || this.config.admitManualChat?.(options) !== true)) {
+      throw new LlmError('This model needs an explicit Chat only selection and a new owner message.', 'UNSUPPORTED_OPTION')
+    }
     const updates = conversationUpdates(model)
     // pi-ai collapses Anthropic tool updates without an initially active declaration.
     const tools = options.tools ?? []

@@ -27,6 +27,8 @@ Use `@deepseek-ai/dsh-llm` to stream model calls through configured provider ada
 
 `listModels` describes models offered by catalog-driven interfaces. Core resolution and streaming can still accept unlisted ids. The GUI requires catalog membership for selection, which `isModelInCatalog(provider, model)` reports. Adapters that advertise pending models expose their reason synchronously through `modelPendingReason(provider, model)` and reject dispatch with `MODEL_PENDING`. The base implementation returns an empty list and therefore offers no GUI models. An entry's optional `badge` holds selector text (one literal, or translations keyed by lowercase language id that include `en`) and a `neutral`, `info`, `success`, or `warning` tone. `resolveModelInfo` omits it, and no model request carries it. Providers publish `llm/models-updated(provider)` when their advertised catalog changes. Clients reload the complete catalog, including omitted badges.
 
+`modelManualChatOnly(provider, model)` identifies routes that require explicit owner selection. The `llm/manual-chat` event checks one dispatch against the active Session. A missing listener cannot authorize a request.
+
 Any composition that calls a model provider — an agent loop, a session-title generator, a compaction summarizer — streams its requests through this service. Mount it together with at least one provider adapter; the service itself has no configuration and no provider wire code.
 
 Import message, tool-call, provider-request, attempt, and reasoning-effort identifier types from `@deepseek-ai/dsh-llm/types` or the package root using `import type`. Brand strings with `brandString<IdentifierType>(value)` from `@deepseek-ai/dsh-brand`; branding preserves the string without validation.

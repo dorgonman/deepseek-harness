@@ -85,6 +85,14 @@ function latestCompletedPrefixBoundary(events: readonly SessionEvent[]): Session
 
 /** Implements Session business commands delegated by the Session Controller Remote service. */
 export class SessionCommandController {
+  /** Never inherit consent from a default, a fork, a replayed selection or a previous Host. */
+  private readonly manual = new WeakMap<Agent, {
+    provider: string
+    model: string
+    message?: MessageId
+    turn?: AbortSignal
+  }>()
+
   /** First-insertion facts cached per exact Session; the log remains the recovery source. */
   private readonly promptReceipts = new WeakMap<Session, {
     offset: SessionLogOffset
@@ -97,6 +105,32 @@ export class SessionCommandController {
   /** Register complete-history empty-prompt eligibility. @returns when command admission is ready. */
   async initialize(): Promise<void> {
     this.continuation = await this.ctx.sessionProjections.register(continuationProjectionDefinition)
+    this.ctx.on('agent/pre-step', ({ agent, messages, modelSelection, signal }, next) => {
+      const { provider, model } = modelSelection
+      if (!this.ctx.llm.modelManualChatOnly(provider, model)) return next()
+      const permission = this.manual.get(agent)
+      const input = messages[0]
+      if (permission === undefined || permission.provider !== provider || permission.model !== model
+        || input === undefined || messages.length !== 1 || input.id !== permission.message
+        || !this.toolFreeChat(agent)) return Promise.resolve({ kind: 'reject' as const })
+      delete permission.message
+      permission.turn = signal
+      return next()
+    })
+    this.ctx.on('llm/manual-chat', ({ sessionId, provider, model, signal }) => {
+      if (sessionId === undefined || signal === undefined || signal.aborted) return false
+      const agent = this.ctx.agents.get(sessionId)
+      if (agent === undefined) return false
+      const permission = this.manual.get(agent)
+      if (permission === undefined || permission.provider !== provider || permission.model !== model
+        || permission.turn !== signal || !this.toolFreeChat(agent)) return false
+      delete permission.turn
+      return true
+    })
+  }
+
+  private toolFreeChat(agent: Agent): boolean {
+    return this.agents.presetForSession(agent.session) === 'chat-only' && this.ctx.get('tools')?.getAll(agent).length === 0
   }
 
   /**
@@ -158,11 +192,12 @@ export class SessionCommandController {
   }
 
   /**
-   * Record one Session selection. Save a non-pending choice in the background unless explicitly disabled.
+   * Record one Session selection. Save an unrestricted choice in the background unless explicitly disabled.
    * @param request - Session identity, requested model selection, and optional default-persistence choice.
+   * @param owner - authenticated Host owner selected this exact model through the Session Remote.
    * @returns the normalized selection recorded for the Session, without waiting for default persistence.
    */
-  async selectModel(request: SessionSelectModelRequest): Promise<SessionSelectModelValue> {
+  async selectModel(request: SessionSelectModelRequest, owner = false): Promise<SessionSelectModelValue> {
     const agent = await this.resolveAgent(request.sessionId)
     return this.agents.serializeImageAdmission(agent, async () => {
       try {
@@ -175,8 +210,12 @@ export class SessionCommandController {
             : { reasoningEffort: brandString<ReasoningEffortId>(request.reasoningEffort) }),
         }
         await this.ctx.llm.resolveCallConfig(selected)
+        const manual = this.ctx.llm.modelManualChatOnly(selected.provider, selected.model)
+        const pending = this.ctx.llm.modelPendingReason(selected.provider, selected.model) !== undefined
         agent.model.select(selected)
-        if (request.persistDefault !== false && this.ctx.llm.modelPendingReason(selected.provider, selected.model) === undefined) {
+        this.manual.delete(agent)
+        if (manual && owner && !pending) this.manual.set(agent, { provider: selected.provider, model: selected.model })
+        if (request.persistDefault !== false && !manual && !pending) {
           void this.ctx.agentDefaultModel.saveSelection(selected).catch((error: unknown) => {
             this.ctx.logger.warn(
               `session-controller: model selection changed for the Session but the default was not saved: ${String(error)}`,
@@ -340,16 +379,17 @@ export class SessionCommandController {
    * has already validated the content and built the durable message source.
    * @param request - Session identity, prompt content, and delivery mode.
    * @param source - caller metadata recorded on the accepted ordinary or retry user message.
+   * @param owner - authenticated Host owner submitted the prompt through the Session Remote.
    * @returns acknowledgement that the Agent accepted the prompt.
    */
-  async prompt(request: SessionPromptRequest, source: MessageSource): Promise<SessionPromptValue> {
+  async prompt(request: SessionPromptRequest, source: MessageSource, owner = false): Promise<SessionPromptValue> {
     const agent = await this.resolveAgent(request.sessionId)
     if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
-    this.requireExecutableSelection(agent)
+    this.requireExecutableSelection(agent, request, source, owner)
     if (request.content.length === 0) {
       try {
         return await agent.runMaintenance(() => {
-          this.requireExecutableSelection(agent)
+          this.requireExecutableSelection(agent, request, source, owner)
           const inbox = agent.inbox
           if (request.mode !== 'queue' || this.continuation.stateOf(agent.session).ending === null
             || inbox.nextTurn.length > 0 || inbox.nextStep.some(message => message.source.kind === 'user')) {
@@ -388,7 +428,7 @@ export class SessionCommandController {
         }
         const content = await this.ctx.attachments.admitPromptContent(admission.content)
         if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
-        this.requireExecutableSelection(agent)
+        this.requireExecutableSelection(agent, request, source, owner)
         const message: UserMessage = createUserMessage({ content, source })
         if (this.ctx.agents.get(agent.id) !== agent) {
           throw new RemoteError(
@@ -398,6 +438,8 @@ export class SessionCommandController {
           )
         }
         using binding = this.ctx.fileUploads.bindPrompt(agent, admission.receiptIds, request.requestId)
+        const permission = this.manual.get(agent)
+        if (permission !== undefined) permission.message = message.id
         if (request.mode === 'steer') agent.steer(message)
         else agent.followup(message)
         binding.commit()
@@ -449,7 +491,7 @@ export class SessionCommandController {
   }
 
   /** Stop before inbox writes and model-switch compaction, including selection changes during attachment admission. */
-  private requireExecutableSelection(agent: Agent): void {
+  private requireExecutableSelection(agent: Agent, request: SessionPromptRequest, source: MessageSource, owner: boolean): void {
     const selected = agent.model.current()
     if (selected === undefined) return
     const { provider, model } = selected
@@ -458,6 +500,15 @@ export class SessionCommandController {
       throw new RemoteError('session/model-pending', `Model "${provider}/${model}" is pending. ${reason}`,
         { provider, model, reason })
     }
+    if (!this.ctx.llm.modelManualChatOnly(provider, model)) return
+    const permission = this.manual.get(agent)
+    if (owner && source.kind === 'user' && 'rpcId' in source && source.rpcId === request.requestId
+      && request.mode === 'queue' && request.content.length > 0 && request.content.every(part => part.type === 'text')
+      && permission?.provider === provider && permission.model === model && agent.status === 'idle'
+      && agent.inbox.nextTurn.length === 0 && agent.inbox.nextStep.length === 0 && this.toolFreeChat(agent)) return
+    throw new RemoteError('session/manual-chat-required',
+      `Select "${provider}/${model}" in an idle Chat only session and send a new text message. Automatic use and tools are disabled.`,
+      { provider, model })
   }
 
   /**

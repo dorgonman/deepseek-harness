@@ -89,7 +89,12 @@ export class AgentDefaultModelConfig extends Service {
       provider: next.provider, model: next.model,
       ...next.reasoningEffort === undefined ? {} : { reasoningEffort: String(next.reasoningEffort) },
     }
-    const saved = this.saves.then(() => editor.edit(entry, () => config))
+    const saved = this.saves.then(() => editor.edit(entry, () => {
+      if (this.ctx.get('llm')?.modelManualChatOnly(config.provider, config.model)) {
+        throw new Error('A manual Chat model cannot be saved as the deployment default.')
+      }
+      return config
+    }))
     this.saves = saved.catch(() => {})
     await saved
   }

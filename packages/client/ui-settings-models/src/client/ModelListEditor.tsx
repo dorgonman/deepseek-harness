@@ -340,10 +340,12 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
     const listed = new Map(candidates?.map(candidate => [candidate.id, candidate.name]))
     const names = new Map<string, string>()
     const pending = new Map<string, string>()
+    const manual = new Set<string>()
     for (const model of models) {
       const id = textOf(model, 'id')
       if (!id) continue
       names.set(id, textOf(model, 'name'))
+      if (model['manualChatOnly'] === true) manual.add(id)
       const reason = textOf(model, 'pendingReason')
       if (reason) pending.set(id, reason)
     }
@@ -353,6 +355,7 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
       const labels: string[] = []
       if (!listed.has(id)) labels.push(t('fetchUnlisted'))
       if (reason !== undefined) labels.push(t('fetchPending'))
+      else if (manual.has(id)) labels.push(t('fetchManual'))
       if (labels.length === 0) editable.add(id)
       const status = labels.join(' · ')
       const title = [...new Set([id, names.get(id), listed.get(id), reason].filter(Boolean))].join('\n')

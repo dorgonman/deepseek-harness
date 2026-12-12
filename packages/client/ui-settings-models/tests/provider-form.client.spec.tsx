@@ -37,6 +37,7 @@ const PiAiConfig = Schema.object({
       id: Schema.string().required(),
       name: Schema.string(),
       pendingReason: Schema.string(),
+      manualChatOnly: Schema.boolean(),
       contextWindow: Schema.number(),
       maxTokens: Schema.number(),
       reasoningEfforts: Schema.union([
@@ -913,10 +914,11 @@ describe('endpoint interrogation', () => {
       { id: 'held', name: 'Local draft', pendingReason: 'Host under maintenance', contextWindow: 98304 },
       { id: 'not-published', name: 'Metal Q8_0', pendingReason: 'Waiting for hardware' },
       { id: 'custom', maxTokens: 512 },
+      { id: 'manual', manualChatOnly: true, contextWindow: 98304 },
     ]
     const discover = vi.fn(() => Promise.resolve(ok([
       { id: 'held', name: 'Remote name', contextWindow: 262144 },
-      { id: 'held', name: 'Remote name' }, { id: 'new-chat' }, { id: 'rerank' },
+      { id: 'held', name: 'Remote name' }, { id: 'new-chat' }, { id: 'rerank' }, { id: 'manual' },
     ])))
     const { mutate } = await mountSection({
       discover, declaredRoutes: ['gateway'],
@@ -927,13 +929,14 @@ describe('endpoint interrogation', () => {
     const dialog = await screen.findByRole('dialog')
     const picker = within(dialog)
     const box = (name: string) => picker.getByRole<HTMLInputElement>('checkbox', { name })
-    expect(picker.getAllByRole('checkbox')).toHaveLength(5)
+    expect(picker.getAllByRole('checkbox')).toHaveLength(6)
     for (const { id } of registered) {
       expect(box(id).disabled).toBe(true)
       expect(box(id).checked).toBe(true)
     }
     expect(box('held').getAttribute('aria-description')).toBe(en.fetchPending + ' · Host under maintenance')
     expect(box('custom').getAttribute('aria-description')).toBe(en.fetchUnlisted)
+    expect(box('manual').getAttribute('aria-description')).toBe(en.fetchManual)
     expect(box('not-published').closest('label')?.title).toContain('Waiting for hardware')
     expect(box('not-published').closest('label')?.textContent).toContain(en.fetchUnlisted + ' · ' + en.fetchPending)
     expect(box('rerank').checked).toBe(false)

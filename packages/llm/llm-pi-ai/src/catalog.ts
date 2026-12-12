@@ -698,6 +698,8 @@ export interface PiAiModelProfile {
   id: string
   /** Nonblank reason to list this model without a dispatchable descriptor or inferred capacities. */
   pendingReason?: string
+  /** Restrict this model to owner-selected, tool-free Chat turns. */
+  manualChatOnly?: boolean
   /** Display name for selectors; defaults to the catalog name, then the id. */
   name?: string
   /** Maximum combined request and response context in tokens. */
@@ -927,6 +929,8 @@ export interface RouteCatalog {
   models: readonly Model<Api>[]
   /** Exact catalog-only identities, excluded from the provider's inference models. */
   pendingModels: ReadonlyMap<string, { name: string; reason: string }>
+  /** Models that cannot run as defaults, background jobs, or auxiliary requests. */
+  manualChatModels: ReadonlySet<string>
   /** Models that cannot be resolved, retained as diagnostics during stored-config reads. */
   modelErrors: ReadonlyMap<string, string>
   /**
@@ -1006,11 +1010,13 @@ export function resolveRouteModels(
   const seen = new Set<string>()
   const configuredMaxTokens = new Map<string, number>()
   const pendingModels = new Map<string, { name: string; reason: string }>()
+  const manualChatModels = new Set<string>()
   const resolveEntry = (entry: PiAiModelProfile): Model<Api> | undefined => {
     assertOfferedCompatFields(provider, `model "${entry.id}"`, entry.compat)
     if (entry.id.length === 0) invalid(provider, 'has a model with an empty id')
     if (seen.has(entry.id)) invalid(provider, `lists model "${entry.id}" more than once`)
     seen.add(entry.id)
+    if (entry.manualChatOnly === true) manualChatModels.add(entry.id)
     const base = defaults.get(entry.id)
     if (entry.pendingReason !== undefined) {
       const reason = entry.pendingReason
@@ -1090,5 +1096,5 @@ export function resolveRouteModels(
     invalid(provider, `sets compat "${field}", but no model on the route speaks a protocol that takes it;`
       + ` it exists on ${takers.join(', ')}`)
   }
-  return { models: serviceableModels, pendingModels, configuredMaxTokens, modelErrors }
+  return { models: serviceableModels, pendingModels, manualChatModels, configuredMaxTokens, modelErrors }
 }

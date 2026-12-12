@@ -941,6 +941,7 @@ describe('sessions.prompt synchronous rejection', () => {
     ) as never)
     ctx.provide('llm', {
       modelPendingReason: () => undefined,
+      modelManualChatOnly: () => false,
       listModels: async () => [{ id: 'm', name: 'Model' }],
       listProviders: () => [{ id: 'p', name: 'Provider' }],
       resolveModelInfo: () => Promise.resolve({
