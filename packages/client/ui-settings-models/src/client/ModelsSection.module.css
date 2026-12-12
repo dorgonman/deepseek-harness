@@ -1256,14 +1256,27 @@ select.input {
   cursor: pointer;
 }
 
-.candidateId {
+.candidateLabel:has(input:disabled) {
+  cursor: default;
+}
+
+.candidateInfo {
+  display: flex;
   flex: 1 1 auto;
+  flex-direction: column;
   min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.candidateId {
   font-family: var(--ds-font-family-code);
   font-size: 13px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.candidateStatus {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 18px;
 }
 
 .candidateEmpty {
