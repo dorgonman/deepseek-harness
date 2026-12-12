@@ -696,6 +696,8 @@ function assertOfferedCompatFields(
 export interface PiAiModelProfile {
   /** Model id sent to the provider and accepted by {@link GenerateOptions.model}. */
   id: string
+  /** Nonblank reason to list this model without a dispatchable descriptor or inferred capacities. */
+  pendingReason?: string
   /** Display name for selectors; defaults to the catalog name, then the id. */
   name?: string
   /** Maximum combined request and response context in tokens. */
@@ -923,6 +925,8 @@ function resolveModelCompat(
 export interface RouteCatalog {
   /** The materialized models in configuration order. */
   models: readonly Model<Api>[]
+  /** Exact catalog-only identities, excluded from the provider's inference models. */
+  pendingModels: ReadonlyMap<string, { name: string; reason: string }>
   /** Models that cannot be resolved, retained as diagnostics during stored-config reads. */
   modelErrors: ReadonlyMap<string, string>
   /**
@@ -1001,12 +1005,22 @@ export function resolveRouteModels(
   assertOfferedCompatFields(provider, 'route', request.compat)
   const seen = new Set<string>()
   const configuredMaxTokens = new Map<string, number>()
-  const resolveEntry = (entry: PiAiModelProfile): Model<Api> => {
+  const pendingModels = new Map<string, { name: string; reason: string }>()
+  const resolveEntry = (entry: PiAiModelProfile): Model<Api> | undefined => {
     assertOfferedCompatFields(provider, `model "${entry.id}"`, entry.compat)
     if (entry.id.length === 0) invalid(provider, 'has a model with an empty id')
     if (seen.has(entry.id)) invalid(provider, `lists model "${entry.id}" more than once`)
     seen.add(entry.id)
     const base = defaults.get(entry.id)
+    if (entry.pendingReason !== undefined) {
+      const reason = entry.pendingReason
+      const name = entry.name ?? base?.name ?? entry.id
+      if (typeof reason !== 'string' || !reason.trim() || !name.trim()) {
+        invalid(provider, `model "${entry.id}" needs a nonblank name and pendingReason`)
+      }
+      pendingModels.set(entry.id, { name, reason })
+      return undefined
+    }
     const api = request.api ?? base?.api ?? routeApi
     if (api === undefined) {
       invalid(provider, `model "${entry.id}" needs an api; the installed catalog does not describe it, so set the`
@@ -1053,18 +1067,17 @@ export function resolveRouteModels(
   }
   const models: Model<Api>[] = []
   for (const entry of entries) {
-    let model: Model<Api>
     try {
-      model = resolveEntry(entry)
+      const model = resolveEntry(entry)
+      if (model !== undefined) models.push(model)
     } catch (error) {
       if (validation === 'strict' || !(error instanceof PiAiCatalogError)) throw error
       modelErrors.set(entry.id, error.message)
-      continue
     }
-    models.push(model)
   }
   // A later duplicate invalidates the id, including an earlier resolved entry.
   const serviceableModels = models.filter(model => !modelErrors.has(model.id))
+  for (const id of modelErrors.keys()) pendingModels.delete(id)
   // Per field, not per block: a route may default a switch its completions
   // models take beside one only its anthropic models do, and neither should
   // fail for the other's sake. What is refused is a route default no model on
@@ -1072,8 +1085,10 @@ export function resolveRouteModels(
   for (const [field] of configuredCompatEntries(request.compat)) {
     const takers = compatProtocols(field)
     if (serviceableModels.some(model => takers.includes(model.api))) continue
+    // A temporarily suspended route keeps its declared protocol and compatibility settings for promotion.
+    if (pendingModels.size > 0 && request.api !== undefined && takers.includes(request.api)) continue
     invalid(provider, `sets compat "${field}", but no model on the route speaks a protocol that takes it;`
       + ` it exists on ${takers.join(', ')}`)
   }
-  return { models: serviceableModels, configuredMaxTokens, modelErrors }
+  return { models: serviceableModels, pendingModels, configuredMaxTokens, modelErrors }
 }

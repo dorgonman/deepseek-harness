@@ -72,6 +72,35 @@ async function harness(config: LlmPiAi.Options): Promise<Context> {
 }
 
 describe('hand-declared providers', () => {
+  it('suspends every model on a configured route without resolving credentials or exposing default budgets', async () => {
+    const provider = 'acme-gateway'
+    const model = 'exact'
+    const config = gateway('https://example.invalid', {
+      compat: { maxTokensField: 'max_tokens' },
+      models: [{ id: model, pendingReason: 'Await owner admission' }],
+    })
+    const profiles = resolveProfiles(config.providers)
+    expect(profiles.get(provider)?.piProvider).toBeUndefined()
+    const resolveApiKey = vi.fn(async () => undefined)
+    const adapter = new PiAiAdapter({ profiles: () => profiles, resolveApiKey, auth: memoryAuth() })
+    expect(await adapter.listModels(provider)).toMatchObject([{ id: model, description: 'Await owner admission' }])
+    expect(await adapter.resolveModel(provider, model)).toEqual({ provider, id: model, name: model, description: 'Await owner admission' })
+    await expect(async () => adapter.prepareCall(provider, model)).rejects.toMatchObject({ code: 'MODEL_PENDING' })
+    expect(resolveApiKey).not.toHaveBeenCalled()
+  })
+
+  it('rejects empty pending reasons and duplicate identities without leaving a dispatchable model', () => {
+    expect(() => resolveProfiles({ future: { models: [{ id: 'a', pendingReason: ' ' }] } }))
+      .toThrow(/nonblank name and pendingReason/)
+    const profile = resolveProfiles({ future: {
+      api: 'openai-completions', baseURL: 'https://example.invalid',
+      models: [{ id: 'a', pendingReason: 'Await hardware' }, { id: 'a' }],
+    } }, 'deferred').get('future')!
+    expect(profile.modelErrors.get('a')).toContain('more than once')
+    expect(profile.pendingModels.size).toBe(0)
+    expect(profile.piProvider).toBeUndefined()
+  })
+
   it('serves a route pi-ai has never heard of from its own declaration', async () => {
     const server = await mockServer([{ events: textEvents }])
     const ctx = await harness(gateway(`${server.url}/v1`))

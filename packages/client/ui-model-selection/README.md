@@ -11,7 +11,7 @@ Desktop product events use the optional [product analytics service](../product-a
 
 ## Summary
 
-The Web GUI lets users switch the model and reasoning effort for an existing session through either the `/model` popup or the composer's model control. Both surfaces present the same provider-grouped choices, and the selected model determines the available effort names and default. Local continuable subagents offer both controls without changing the parent or user default. A complete selection applies to the next request; a running step keeps the model and effort it started with.
+Use `/model` or the composer to switch models and reasoning effort for a session. Both controls group models by provider and show the selected model's effort options and default. When a provider supplies a description, the composer exposes it to assistive technology and shows it alongside the exact model ID in option and selection tooltips. Changes apply to the next request and leave the running step unchanged. Local continuable subagents offer both controls without changing the parent or user default.
 
 ## Table of Contents
 

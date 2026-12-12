@@ -157,6 +157,7 @@ function registrationFacts(profiles: ReadonlyMap<string, ResolvedPiAiProviderPro
       provider,
       displayName: profile.displayName,
       retryPolicy: profile.retryPolicy,
+      pendingModels: [...profile.pendingModels],
     }))
     .sort((left, right) => left.provider.localeCompare(right.provider))
 }

@@ -989,6 +989,13 @@ declare abstract class LlmAdapter {
    */
   listModels(_provider: string): Promise<readonly LlmModelInfo[]>;
   /**
+   * Identify a catalog-only model synchronously, without credential lookup or I/O.
+   * @param _provider - registered route.
+   * @param _model - exact model id.
+   * @returns the deployment's pending reason, or undefined without a pending declaration.
+   */
+  modelPendingReason(_provider: string, _model: string): string | undefined;
+  /**
    * Resolve all metadata available for one exact model. This query is
    * independent of the advisory catalog and does not validate request routing.
    * @param provider - one provider route owned by this adapter.
@@ -1204,6 +1211,14 @@ async listModels(provider: string): Promise<LlmModelInfo[]>
  * @throws the provider's catalog failure, unchanged.
  */
 async isModelInCatalog(provider: string, model: string): Promise<boolean>
+
+/**
+ * Check for an explicit pending declaration before queuing work. Other route checks stay with dispatch.
+ * @param provider - selected provider route.
+ * @param model - selected model id.
+ * @returns a pending reason, or undefined for undeclared and non-pending routes.
+ */
+modelPendingReason(provider: string, model: string): string | undefined
 
 /**
  * Resolve and validate all metadata from the adapter that owns one exact

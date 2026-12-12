@@ -167,7 +167,7 @@ describe('ModelSelect catalog badges', () => {
       id: 'deepseek-official',
       name: 'DeepSeek',
       models: [
-        { id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash', badge: BADGE },
+        { id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash', badge: BADGE, description: 'Awaiting hardware' },
         { id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro' },
       ],
     }],
@@ -179,12 +179,18 @@ describe('ModelSelect catalog badges', () => {
       load={vi.fn()} resolveText={chinese} select={vi.fn()} t={t} />)
     const trigger = screen.getByRole('button', { name: '选择模型，当前 DeepSeek-V4.1-Flash' })
     expect(trigger.textContent).toBe('新 DeepSeek-V4.1-Flash')
+    expect(trigger.title).toBe('DeepSeek-V4.1-Flash\ndeepseek-flash\nAwaiting hardware')
+    expect(trigger.getAttribute('aria-description')).toBe('Awaiting hardware')
     expect(screen.getByText('新').getAttribute('data-tone')).toBe('info')
     fireEvent.click(trigger)
     const current = screen.getByRole('menuitem', { name: /^模型/ })
     expect(current.textContent).toContain('DeepSeek-V4.1-Flash 新')
     fireEvent.click(current)
     expect(screen.getAllByRole('menuitemradio').map(row => row.textContent)).toEqual(['DeepSeek-V4.1-Flash 新', 'DeepSeek-V4-Pro'])
+    const [first, second] = screen.getAllByRole('menuitemradio')
+    expect(first?.title).toBe(trigger.title)
+    expect(first?.getAttribute('aria-description')).toBe('Awaiting hardware')
+    expect(second?.title).toBe('DeepSeek-V4-Pro')
   })
 
   it('hands the badge to a label contribution, which replaces the default rendering', async () => {

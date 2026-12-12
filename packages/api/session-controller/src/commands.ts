@@ -158,7 +158,7 @@ export class SessionCommandController {
   }
 
   /**
-   * Validate and record one Session model selection; save the default in the background unless explicitly disabled.
+   * Record one Session selection. Save a non-pending choice in the background unless explicitly disabled.
    * @param request - Session identity, requested model selection, and optional default-persistence choice.
    * @returns the normalized selection recorded for the Session, without waiting for default persistence.
    */
@@ -176,7 +176,7 @@ export class SessionCommandController {
         }
         await this.ctx.llm.resolveCallConfig(selected)
         agent.model.select(selected)
-        if (request.persistDefault !== false) {
+        if (request.persistDefault !== false && this.ctx.llm.modelPendingReason(selected.provider, selected.model) === undefined) {
           void this.ctx.agentDefaultModel.saveSelection(selected).catch((error: unknown) => {
             this.ctx.logger.warn(
               `session-controller: model selection changed for the Session but the default was not saved: ${String(error)}`,
@@ -345,9 +345,11 @@ export class SessionCommandController {
   async prompt(request: SessionPromptRequest, source: MessageSource): Promise<SessionPromptValue> {
     const agent = await this.resolveAgent(request.sessionId)
     if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
+    this.requireExecutableSelection(agent)
     if (request.content.length === 0) {
       try {
         return await agent.runMaintenance(() => {
+          this.requireExecutableSelection(agent)
           const inbox = agent.inbox
           if (request.mode !== 'queue' || this.continuation.stateOf(agent.session).ending === null
             || inbox.nextTurn.length > 0 || inbox.nextStep.some(message => message.source.kind === 'user')) {
@@ -386,6 +388,7 @@ export class SessionCommandController {
         }
         const content = await this.ctx.attachments.admitPromptContent(admission.content)
         if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
+        this.requireExecutableSelection(agent)
         const message: UserMessage = createUserMessage({ content, source })
         if (this.ctx.agents.get(agent.id) !== agent) {
           throw new RemoteError(
@@ -442,6 +445,18 @@ export class SessionCommandController {
     if (!await modelAvailable(this.ctx, selection)) {
       throw new RemoteError('session/model-unavailable', 'Select an available model before sending a message.',
         { provider: selection.provider, model: selection.model })
+    }
+  }
+
+  /** Stop before inbox writes and model-switch compaction, including selection changes during attachment admission. */
+  private requireExecutableSelection(agent: Agent): void {
+    const selected = agent.model.current()
+    if (selected === undefined) return
+    const { provider, model } = selected
+    const reason = this.ctx.llm.modelPendingReason(provider, model)
+    if (reason !== undefined) {
+      throw new RemoteError('session/model-pending', `Model "${provider}/${model}" is pending. ${reason}`,
+        { provider, model, reason })
     }
   }
 

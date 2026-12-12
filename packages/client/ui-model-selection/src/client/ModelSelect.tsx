@@ -65,6 +65,12 @@ const EFFORT_PANE: DrilledPane = { kind: 'effort' }
 // disabled give poor results, so the seat offers it only as the model's default.
 const OFF_HIDDEN_PROVIDERS: ReadonlySet<string> = new Set(['deepseek-account', 'deepseek-official'])
 
+/** Keep the exact id and the catalog's explanation available even when the label is truncated. */
+function modelTitle(label: string, model?: ModelLabelOwner['model']): string {
+  if (!model?.description) return label
+  return `${label}\n${model.id}\n${model.description}`
+}
+
 /** One dynamic effort row; undefined means preserve the provider default. */
 interface EffortChoice {
   key: string
@@ -522,7 +528,8 @@ export function ModelSelect(
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? `${id}-menu` : undefined}
-        title={triggerLabel}
+        title={modelTitle(triggerLabel, currentChoice?.model)}
+        aria-description={currentChoice?.model.description}
         aria-busy={busy}
         data-selection-focus={selectionFocus ? '' : undefined}
         onBlur={() => { setSelectionFocus(false) }}
@@ -659,7 +666,8 @@ export function ModelSelect(
                               else itemRefs.current[index]?.focus()
                             }}
                             key={model.id}
-                            title={model.name}
+                            title={modelTitle(model.name, model)}
+                            aria-description={model.description}
                             disabled={busy}
                             onClick={() => { choose({ provider: group.id, model: model.id }) }}
                           >
