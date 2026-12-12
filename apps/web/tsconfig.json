@@ -61,6 +61,7 @@
     "tests/diff-context.e2e.ts",
     "tests/search-empty-include.e2e.ts",
     "tests/code-card-layout.e2e.ts",
+    "tests/chat-only.snapshot.ts",
     "tests/code-language.snapshot.ts",
     "tests/scaffold.ts",
     "tests/subagent-summary.e2e.ts",

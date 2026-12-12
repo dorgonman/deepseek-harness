@@ -18,8 +18,11 @@
   en: e0caf0279fcf62c9
   zh: 88f9265d298762c7
 /configure-models/select-a-model:
-  en: e92ca9bb46f87505
-  zh: f392a3c5ad1fea89
+  en: eff6aefa890516eb
+  zh: b949256dfd9a73ef
+/configure-models/select-a-model/chat-without-tools:
+  en: 05ebf2c1ede70c14
+  zh: 9aebb3e7c14c4af8
 /configure-models/advanced-configuration:
   en: 217be2655684ec9f
   zh: 50bb9ce264c545f3
