@@ -1260,8 +1260,8 @@
   en: 9125b41687e86841
   zh: 049b5e949cd664ed
 /session-persistence-event-catalog/resolved-persistence-types/llmrequestprice:
-  en: 09966465a0b4ef1c
-  zh: 96edff1e28123a38
+  en: f78e92998e1af14a
+  zh: 28c9b92460cd63ce
 /session-persistence-event-catalog/resolved-persistence-types/llmretryeventdata:
   en: 6dbe099c62f7c226
   zh: 6fd788f63c038c91
@@ -1512,8 +1512,8 @@
   en: 1bcbb9b46010fce3
   zh: 32b249013c544256
 /session-persistence-event-catalog/resolved-persistence-types/string:
-  en: 6d979802b071ecd9
-  zh: db6750049dea2322
+  en: d1b144061a545688
+  zh: 55c9afaf9b2ce5cc
 /session-persistence-event-catalog/resolved-persistence-types/string~2:
   en: 0089620bf4638263
   zh: 1922bef1713094bb
@@ -1647,8 +1647,8 @@
   en: ea81c8f03a1d7b19
   zh: 2a8cf2b73b812829
 /session-persistence-event-catalog/resolved-persistence-types/clienttimezone-kind-user-principal-rpcid:
-  en: 7029f355862120f5
-  zh: 554f9b85d759f835
+  en: 30268b421f020901
+  zh: d0fcfa5fb17bcbfd
 /session-persistence-event-catalog/resolved-persistence-types/code-name-reason:
   en: 5c12123f91d2ad80
   zh: 8a6054df571549a2
@@ -1983,8 +1983,8 @@
   en: f58bccca3df9c2ad
   zh: 5c92b6edeb7ce020
 /session-persistence-event-catalog/resolved-persistence-types/kind-retry:
-  en: d74b5ec6ea6f6ef1
-  zh: d0a01c21010d7da2
+  en: 7bc5f9f9de4cc230
+  zh: c53ae8dc878f79ce
 /session-persistence-event-catalog/resolved-persistence-types/kind-runtime-context:
   en: 68b5598e21cf8ba2
   zh: 95ef1685af64a5f4
