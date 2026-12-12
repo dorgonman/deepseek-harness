@@ -26,6 +26,7 @@ const snapshotAdapters = [
   'apps/web/tests/code-language.snapshot.ts',
   'apps/web/tests/message-feedback-protocol.snapshot.ts',
   'apps/web/tests/minimal-preset.snapshot.ts',
+  'apps/web/tests/pending-model.snapshot.ts',
   'apps/web/tests/preset-migration.snapshot.ts',
   'apps/web/tests/session-send-message.snapshot.ts',
   'apps/web/tests/subagent-fork-schedule.snapshot.ts',
