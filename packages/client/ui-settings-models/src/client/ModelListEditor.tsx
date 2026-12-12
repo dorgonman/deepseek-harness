@@ -47,6 +47,11 @@ function textOf(model: ModelDraft, key: string): string {
   return typeof value === 'string' ? value : ''
 }
 
+/** Editing or removing a restricted row can make its original id look unrestricted on the next fetch. */
+function restricted(model: ModelDraft): boolean {
+  return model['manualChatOnly'] === true || textOf(model, 'pendingReason').length > 0
+}
+
 /** A row's numeric field, or `undefined` when unset or not a number. */
 function numberOf(model: ModelDraft, key: string): number | undefined {
   const value = model[key]
@@ -431,7 +436,7 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
             <button
               type="button"
               className={styles['textAction']}
-              disabled={disabled}
+              disabled={disabled || models.some(restricted)}
               onClick={() => { rowState.reset(); props.onReset?.() }}
             >
               {t('resetModels')}
@@ -479,7 +484,7 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
             inputLoading={catalogProvider !== undefined && catalog === undefined}
             reasoningLevels={props.reasoningLevels}
             reasoningLevelsOnly={props.reasoningLevelsOnly}
-            disabled={disabled}
+            disabled={disabled || restricted(model)}
             t={t}
             models={models}
             onChange={onChange}

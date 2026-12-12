@@ -58,6 +58,15 @@ export class AgentDefaultModelConfig extends Service {
   constructor(private readonly ownerContext: Context, private config: Config) {
     super(ownerContext, 'agentDefaultModel')
 
+    // The editor and generic settings writes both validate the same parsed candidate.
+    ownerContext.on('internal/config', (fiber, next) => {
+      const candidate = next() as Config
+      if (fiber === ownerContext.fiber
+        && ownerContext.get('llm')?.modelManualChatOnly(candidate.provider.get(), candidate.model.get())) {
+        throw new Error('A manual Chat model cannot be saved as the deployment default.')
+      }
+      return candidate
+    }, { prepend: true })
     ownerContext.inject(['settings'], (child) => { child.effect(() => child.settings.configure({ auto: false }, ownerContext.fiber)) })
   }
 
@@ -89,12 +98,7 @@ export class AgentDefaultModelConfig extends Service {
       provider: next.provider, model: next.model,
       ...next.reasoningEffort === undefined ? {} : { reasoningEffort: String(next.reasoningEffort) },
     }
-    const saved = this.saves.then(() => editor.edit(entry, () => {
-      if (this.ctx.get('llm')?.modelManualChatOnly(config.provider, config.model)) {
-        throw new Error('A manual Chat model cannot be saved as the deployment default.')
-      }
-      return config
-    }))
+    const saved = this.saves.then(() => editor.edit(entry, () => config))
     this.saves = saved.catch(() => {})
     await saved
   }

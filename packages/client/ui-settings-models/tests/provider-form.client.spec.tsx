@@ -925,6 +925,13 @@ describe('endpoint interrogation', () => {
       providers: { gateway: { api: 'openai-completions', baseURL: 'https://proxy.example/v1', models: registered } },
     })
     openEditor('gateway')
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: en.resetModels }).disabled).toBe(true)
+    for (const position of [1, 2, 4]) {
+      expandModel(position)
+      expect(screen.getByLabelText<HTMLInputElement>(`${en.modelId} ${position}`).disabled).toBe(true)
+      expect(screen.getByLabelText<HTMLButtonElement>(`${en.removeModel} ${position}`).disabled).toBe(true)
+    }
+    expect(screen.getByLabelText<HTMLButtonElement>(`${en.removeModel} 3`).disabled).toBe(false)
     fireEvent.click(screen.getByText(en.fetchModels))
     const dialog = await screen.findByRole('dialog')
     const picker = within(dialog)

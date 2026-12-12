@@ -44,6 +44,10 @@ it('rejects a manual Chat default even when the caller bypasses the picker', asy
   }())
   const before = ctx.agentDefaultModel.currentSelection()
   await expect(ctx.agentDefaultModel.saveSelection({ provider: 'manual', model: 'exact' })).rejects.toThrow(/manual Chat/)
+  await expect(ctx.settings.update('default-model', { provider: 'manual', model: 'exact' })).rejects.toThrow(/manual Chat/)
+  await expect(ctx.settings.replace('default-model', { provider: 'manual', model: 'exact' })).rejects.toThrow(/manual Chat/)
+  await expect(ctx.settings.mutate('default-model', [{ op: 'set', path: ['provider'], value: 'manual' }]))
+    .rejects.toThrow(/manual Chat/)
   expect(ctx.agentDefaultModel.currentSelection()).toEqual(before)
 })
 
