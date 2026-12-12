@@ -1,0 +1,37 @@
+# Requires a separately configured kinf-resident-summary provider.
+# Add only to a profile whose Host includes the chat-only registry.
+- insert:
+    - id: preset-chat-only
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: chat-only
+        name: Chat only
+        description: Text conversation without tools or workspace actions.
+        order: 5
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: You are a chat assistant. Answer in text. You cannot use tools or access the workspace.
+              complete: true
+              includeRuntimeContext: false
+          - id: chat-only-tools
+            name: '@deepseek-ai/dsh-tool-registry-native/chat-only'
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic/hybrid'
+                config:
+                  summarizationProvider: kinf-resident-summary
+                  summarizationModel: chat-qwen-27b-llamacpp-gguf-dflash2
+                  summarizationFallback: error
+                  maxTokens: 2048
+                  headroomTokens: 32768
+                  summarizerInputPriceFactor: 1.26
+                  summarizerContextSafetyTokens: 4096
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'

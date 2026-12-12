@@ -29,6 +29,8 @@ kind: "package-reference"
 
 `models.catalog()` 返回可用的提供方和模型、默认选择、推理强度以及各提供方的独立失败。`models.initializeDefaultModel()` 在账号登录后、其他提供方均未配置 API key 时，将第一个可用账号模型保存为默认模型，已保存的默认模型若是账号目录仍列出的模型，则连同其推理强度一并保留；凭据检查使用已配置的引用，不依赖模型是否可用。提供方没有可用模型时，初始化以 `models/provider-models-unavailable` 拒绝；缺少 settings 或凭据服务时，以 `models/provider-credentials-unavailable` 拒绝。
 
+`manualChatOnly: true` 的模型在 Host 重启后必须由所有者重新选择。客户端通过该字段判断要求，无需解析名称或角标。
+
 `settings.describe()` 返回部署信息，以及在 `redactSecrets: true` 下读取的所有 namespace。`settings.update`、`settings.replace` 与 `settings.mutate` 暴露 settings 服务的三种写入操作，并返回该 namespace 的新脱敏视图；陈旧写入使用 `settings-conflict`，其他提供方拒绝使用 `settings-rejected`。
 
 `settings.openSettingsDocument()` 准备提供方持有的文档，并用原生文本编辑器打开；该方法不接受浏览器提供的文件系统目标。

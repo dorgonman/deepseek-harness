@@ -341,6 +341,8 @@ async function installControllers(
   }
   if (ctx.get('llm') === undefined) {
     ctx.provide('llm', {
+      modelPendingReason: () => undefined,
+      modelManualChatOnly: () => false,
       listModels: async () => {
         const selection = defaults.defaultModelSelection()
         return [{ id: selection.model, name: selection.model }]

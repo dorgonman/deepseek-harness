@@ -989,6 +989,20 @@ declare abstract class LlmAdapter {
    */
   listModels(_provider: string): Promise<readonly LlmModelInfo[]>;
   /**
+   * Identify a catalog-only model synchronously, without credential lookup or I/O.
+   * @param _provider - registered route.
+   * @param _model - exact model id.
+   * @returns the deployment's pending reason, or undefined without a pending declaration.
+   */
+  modelPendingReason(_provider: string, _model: string): string | undefined;
+  /**
+   * Identify models limited to an explicit, tool-free Session selection.
+   * @param _provider - registered route.
+   * @param _model - exact model id.
+   * @returns whether automatic use and default persistence are forbidden.
+   */
+  modelManualChatOnly(_provider: string, _model: string): boolean;
+  /**
    * Resolve all metadata available for one exact model. This query is
    * independent of the advisory catalog and does not validate request routing.
    * @param provider - one provider route owned by this adapter.
@@ -1206,6 +1220,22 @@ async listModels(provider: string): Promise<LlmModelInfo[]>
 async isModelInCatalog(provider: string, model: string): Promise<boolean>
 
 /**
+ * Check for an explicit pending declaration before queuing work. Other route checks stay with dispatch.
+ * @param provider - selected provider route.
+ * @param model - selected model id.
+ * @returns a pending reason, or undefined for undeclared and non-pending routes.
+ */
+modelPendingReason(provider: string, model: string): string | undefined
+
+/**
+ * Read the current manual Chat restriction synchronously before changing a default or queuing input.
+ * @param provider - registered route.
+ * @param model - exact model id.
+ * @returns whether the adapter requires an explicit Chat-only selection.
+ */
+modelManualChatOnly(provider: string, model: string): boolean
+
+/**
  * Resolve and validate all metadata from the adapter that owns one exact
  * route. The result is detached from adapter-owned objects; catalog
  * membership remains advisory and does not control request routing.
@@ -1304,6 +1334,23 @@ The provider topology changed: an adapter registered or unregistered routes, or 
 ```
 
 Source: [`packages/llm/llm/src/types.ts`](../../packages/llm/llm/src/types.ts)
+
+<a id="llmmanual-chat--bail"></a>
+
+#### `llm/manual-chat` — bail
+
+Consume permission for one manually selected Chat request. Missing permission denies dispatch.
+
+```ts cordis-catalog
+/**
+ * Consume permission for one manually selected Chat request. Missing permission denies dispatch.
+ * @param options - exact Session, route and turn signal about to reach the provider.
+ * @mode bail
+ */
+'llm/manual-chat'(options: GenerateOptions): boolean | undefined
+```
+
+Source: [`packages/llm/llm/src/index.ts`](../../packages/llm/llm/src/index.ts)
 
 <a id="llmmodels-updated--emit"></a>
 

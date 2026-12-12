@@ -35,6 +35,10 @@ Choose this adapter when the same composition serves several providers, when a r
 
 ### Configure provider routes
 
+A model with a nonblank `pendingReason` stays selectable with a warning badge and its reason even when the provider's named credential is missing. A provider listing only pending models needs no endpoint, protocol or key. Pending models have no inferred capacity, use no credentials and reject inference with `MODEL_PENDING`. Remove the reason only when the exact model has a qualified route and validated settings. The next request uses the updated profile.
+
+Set `manualChatOnly: true` on a model that requires an explicit owner selection in a Chat only Session. The adapter rejects tools, auxiliary calls, and dispatches without a matching one-turn permission. This flag grants no GPU access. A separate operator must hold the exact deployment and admit resources. A pending reason still prevents dispatch, and a resident summarizer cannot use a manual model.
+
 Each profile may set a `retryPolicy`; omission uses normal mode with five retries. `apiKeyEnv` is a credential reference resolved per request through the harness credential seam, so no secret enters the configuration file; a reference that resolves to nothing fails the request with `MISSING_CREDENTIAL`. Omitting it leaves the route configured-but-keyless, which for an installed catalog route defers to pi-ai's provider-native ambient discovery.
 
 ```yaml

@@ -86,6 +86,18 @@ async function bootConfigured(credentials: object) {
 }
 
 describe('models catalog', () => {
+  it('exposes manual Chat selection requirements independently of display labels', async () => {
+    const { ctx, models } = await boot()
+    try {
+      ctx.llm.registerAdapter(['gateway'], new class extends CatalogAdapter {
+        override modelManualChatOnly(): boolean { return true }
+      }('Gateway', [{ provider: 'gateway', id: 'exact', name: 'Chat' }]))
+      expect((await models.catalog()).groups[0]?.models).toEqual([{ id: 'exact', name: 'Chat', manualChatOnly: true }])
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('groups successful providers and isolates provider failures', async () => {
     const { ctx, models } = await boot()
     ctx.llm.registerAdapter(['deepseek-official'], new CatalogAdapter('DeepSeek', [

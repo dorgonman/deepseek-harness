@@ -1,0 +1,131 @@
+/** A text-only Session keeps the ordinary coding preset and resident summary command available. */
+import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { readFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { expect, it, onTestFinished } from 'vitest'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import { credentialRef } from '@deepseek-ai/dsh-credentials'
+import { createUserMessage, type GenerateOptions } from '@deepseek-ai/dsh-llm'
+import type { SessionId } from '@deepseek-ai/dsh-session'
+import { fixtureUserPrompts, launchWebScaffold, webSnapshotMode } from './scaffold.ts'
+
+const directory = fileURLToPath(new URL('../../../snapshots/web/chat-only/', import.meta.url))
+const fixture = join(directory, 'session.v4.jsonl')
+const overlay = fileURLToPath(new URL('../../cli/config/examples/kinf-chat-only.overlay.yml', import.meta.url))
+
+it.skipIf(webSnapshotMode() === 'record')('requires an owner selection and a fresh Chat only message for each manual dispatch', async () => {
+  const scaffold = await launchWebScaffold({ extraOverlayPath: overlay })
+  onTestFinished(() => scaffold.close())
+  const { ctx } = scaffold
+  const requests: unknown[] = []
+  const server = createServer((request, response) => {
+    let body = ''
+    request.setEncoding('utf8')
+    request.on('data', (chunk: string) => { body += chunk })
+    request.on('end', () => {
+      requests.push(JSON.parse(body))
+      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      response.end('data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"Hello"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+    })
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  onTestFinished(() => { server.close(); server.closeAllConnections() })
+  const address = server.address()
+  if (address === null || typeof address === 'string') throw new Error('Missing test listener')
+  const apiKeyEnv = credentialRef('MANUAL_CHAT_FIXTURE_KEY')
+  await ctx.credentials.set(apiKeyEnv, randomUUID())
+  const selected = { provider: 'manual-gateway', model: 'text-only' }
+  await ctx.settings.update('llm-pi-ai', { providers: { [selected.provider]: {
+    baseURL: `http://127.0.0.1:${String(address.port)}/v1`, api: 'openai-completions', apiKeyEnv,
+    retryPolicy: { mode: 'normal', maxRetries: 0 },
+    models: [{ id: selected.model, manualChatOnly: true, input: ['text'], contextWindow: 98304, maxTokens: 512 }],
+  } } })
+  const prior = ctx.agentDefaultModel.currentSelection()
+  async function rpc(method: string, request: Record<string, unknown>) {
+    const response = await scaffold.hostFetch(`/api/session/${method}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'client-request', rpcId: randomUUID(), method: `session/${method}`, payload: { args: { request } } }),
+    })
+    expect(response.ok).toBe(true)
+    return (await response.json() as { result: { ok: boolean; value?: { sessionId?: string } } }).result
+  }
+  const prompt = (sessionId: SessionId) => rpc('prompt', {
+    sessionId, mode: 'queue', content: [{ type: 'text', text: 'Greet me.' }], requestId: randomUUID(),
+  })
+  for (const agentPreset of ['standard', 'chat-only']) {
+    const created = await rpc('create', { cwd: scaffold.workspaceCwd, agentPreset })
+    if (created.value?.sessionId === undefined) throw new Error('Missing test Session')
+    const sessionId = brandString<SessionId>(created.value.sessionId)
+    const agent = ctx.agents.get(sessionId)
+    if (agent === undefined) throw new Error('Missing test Agent')
+    agent.model.select(selected)
+    const before = agent.session.seq
+    expect(await prompt(sessionId)).toMatchObject({ ok: false, error: { code: 'session/manual-chat-required' } })
+    expect(agent.session.seq).toBe(before)
+    expect(await rpc('selectModel', { sessionId, ...selected, persistDefault: true })).toMatchObject({ ok: true })
+    if (agentPreset === 'standard') {
+      expect(await prompt(sessionId)).toMatchObject({ ok: false, error: { code: 'session/manual-chat-required' } })
+      expect(agent.session.seq).toBe(before)
+      continue
+    }
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Automated input' }], source: { kind: 'user' } }))
+    await agent.whenIdle()
+    expect(requests).toHaveLength(0)
+    expect(await prompt(sessionId)).toMatchObject({ ok: true })
+    await agent.whenIdle()
+    expect(requests).toHaveLength(1)
+    expect(requests[0]).toMatchObject({ model: selected.model })
+    expect(requests[0]).not.toHaveProperty('tools')
+    expect(agent.session.deriveMessages().at(-1)).toMatchObject({ role: 'assistant' })
+  }
+  expect(ctx.agentDefaultModel.currentSelection()).toEqual(prior)
+})
+
+it.skipIf(webSnapshotMode() === 'record')('offers Chat only alongside coding presets and logs a request without tools', async () => {
+  const scaffold = await launchWebScaffold({ extraOverlayPath: overlay, replayFixture: fixture })
+  const { ctx } = scaffold
+  onTestFinished(() => scaffold.close())
+  const { presets: roster } = await ctx.agentPresets.remoteExportList()
+  expect(roster.map(row => row.id).sort()).toEqual(['chat-only', 'cordis', 'minimal', 'ptc', 'standard'])
+  expect(roster.filter(row => row.broken !== undefined)).toEqual([])
+  expect(ctx.agentPresets.defaultId).toBe('standard')
+  expect(roster.find(row => row.id === 'chat-only')).toMatchObject({ name: 'Chat only', isDefault: false })
+  const selection = ctx.agentDefaultModel.currentSelection()
+  const requests: GenerateOptions[] = []
+  ctx.on('llm/stream', (options, next) => {
+    requests.push(options)
+    return next()
+  })
+  const chat = await ctx.agents.create({
+    sessionId: brandString<SessionId>('chat-only-replay'),
+    meta: { cwd: scaffold.workspaceCwd, agentPreset: 'chat-only' },
+    agentOptions: { provider: 'deepseek-official', model: 'deepseek-v4-flash' },
+    setup: agentCtx => ctx.agentPresets.mount(agentCtx, 'chat-only').then(() => undefined),
+  })
+  onTestFinished(() => chat.dispose())
+  const coding = await ctx.agents.create({
+    sessionId: brandString<SessionId>('coding-beside-chat'),
+    meta: { cwd: scaffold.workspaceCwd, agentPreset: 'standard' },
+    setup: agentCtx => ctx.agentPresets.mount(agentCtx, 'standard').then(() => undefined),
+  })
+  onTestFinished(() => coding.dispose())
+  expect(ctx.tools.get('read', coding.agent)).toBeDefined()
+  expect(ctx.tools.getAll(chat.agent)).toEqual([])
+  expect(ctx.commands.find(chat.agent, 'compact')).toBeDefined()
+  const prompts = fixtureUserPrompts(await readFile(fixture, 'utf8'))
+  expect(prompts).toHaveLength(1)
+  chat.agent.followup(createUserMessage({
+    content: [{ type: 'text', text: prompts[0]! }], source: { kind: 'user' },
+  }))
+  await chat.agent.whenIdle()
+  expect(requests).toHaveLength(1)
+  expect(requests[0]?.tools).toBeUndefined()
+  expect(chat.agent.session.requestHeader()).toBeDefined()
+  expect(chat.agent.session.requestHeader()?.tools).toBeUndefined()
+  expect(ctx.tools.get('read', coding.agent)).toBeDefined()
+  expect(ctx.agentDefaultModel.currentSelection()).toEqual(selection)
+})

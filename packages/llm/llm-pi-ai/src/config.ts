@@ -245,9 +245,13 @@ export interface ResolvedPiAiProviderProfile
   retryPolicy: ResolvedRetryPolicy
   /**
    * The pi-ai provider containing this route's serviceable models. Absent when
-   * a stored route cannot be constructed; its configuration remains editable.
+   * the route is pending-only or a stored route cannot be constructed.
    */
   piProvider?: Provider
+  /** Models advertised independently of credentials and executable descriptors. */
+  pendingModels: RouteCatalog['pendingModels']
+  /** Present only on profiles that restrict one or more models to manual Chat. */
+  manualChatModels?: RouteCatalog['manualChatModels']
   /** First model diagnostic, or the route failure when no model diagnostic is available. */
   catalogError?: string
   /** Per-model failures reported before attempting a request. */
@@ -358,6 +362,8 @@ const reasoningEfforts = z.dict(
 /** The fields a `models` entry and a `modelOverrides` value share; only the id's home differs. */
 const modelFields = {
   name: z.string(),
+  pendingReason: z.string(),
+  manualChatOnly: z.boolean(),
   contextWindow: z.number().step(1).min(1),
   maxTokens: z.number().step(1).min(1),
   // No explicit default, unlike the route's `defaultInput`: schemastery
@@ -597,17 +603,22 @@ export function resolveProfiles(
         defaultMaxTokens: source.defaultMaxTokens ?? DEFAULT_MAX_TOKENS,
       }, validation)
       catalogError = catalog.modelErrors.values().next().value
-      piProvider = buildProvider({
-        provider,
-        displayName,
-        ...source.api === undefined ? {} : { api: source.api },
-        ...source.baseURL === undefined ? {} : { baseURL: source.baseURL },
-        models: catalog.models,
-        namesCredential: source.apiKeyEnv !== undefined,
-      })
+      if (catalog.models.length > 0) {
+        piProvider = buildProvider({
+          provider,
+          displayName,
+          ...source.api === undefined ? {} : { api: source.api },
+          ...source.baseURL === undefined ? {} : { baseURL: source.baseURL },
+          models: catalog.models,
+          namesCredential: source.apiKeyEnv !== undefined,
+        })
+      }
     } catch (error) {
       if (validation === 'strict' || !(error instanceof PiAiCatalogError)) throw error
       catalogError ??= error.message
+    }
+    if (catalog !== undefined && catalog.manualChatModels.size > 0 && source.kinfResidentInstance !== undefined) {
+      throw new Error(`llm-pi-ai: provider "${provider}" cannot use manual Chat models for resident requests`)
     }
     const { apiKeyEnv, retryPolicy, models: _models, displayName: _displayName, requestImageMaxBytes, ...rest } = source
     resolved.set(provider, {
@@ -626,6 +637,8 @@ export function resolveProfiles(
       ...rest.headers === undefined ? {} : { headers: { ...rest.headers } },
       ...rest.thinkingBudgets === undefined ? {} : { thinkingBudgets: { ...rest.thinkingBudgets } },
       configuredMaxTokens: catalog?.configuredMaxTokens ?? new Map(),
+      pendingModels: catalog?.pendingModels ?? new Map(),
+      ...catalog !== undefined && catalog.manualChatModels.size > 0 ? { manualChatModels: catalog.manualChatModels } : {},
       modelErrors: catalog?.modelErrors ?? new Map(),
       ...piProvider === undefined ? {} : { piProvider },
       ...catalogError === undefined ? {} : { catalogError },

@@ -84,6 +84,13 @@ declare module '@deepseek-ai/cordis' {
      * @mode emit
      */
     'llm/request-admission'(receipt: LlmRequestAdmission): void
+
+    /**
+     * Consume permission for one manually selected Chat request. Missing permission denies dispatch.
+     * @param options - exact Session, route and turn signal about to reach the provider.
+     * @mode bail
+     */
+    'llm/manual-chat'(options: GenerateOptions): boolean | undefined
   }
 }
 
@@ -295,6 +302,26 @@ export abstract class LlmAdapter {
    */
   listModels(_provider: string): Promise<readonly LlmModelInfo[]> {
     return Promise.resolve([])
+  }
+
+  /**
+   * Identify a catalog-only model synchronously, without credential lookup or I/O.
+   * @param _provider - registered route.
+   * @param _model - exact model id.
+   * @returns the deployment's pending reason, or undefined without a pending declaration.
+   */
+  modelPendingReason(_provider: string, _model: string): string | undefined {
+    return undefined
+  }
+
+  /**
+   * Identify models limited to an explicit, tool-free Session selection.
+   * @param _provider - registered route.
+   * @param _model - exact model id.
+   * @returns whether automatic use and default persistence are forbidden.
+   */
+  modelManualChatOnly(_provider: string, _model: string): boolean {
+    return false
   }
 
   /**
@@ -796,6 +823,26 @@ export class LlmRuntime extends TypertRemoteService {
   async isModelInCatalog(provider: string, model: string): Promise<boolean> {
     if (!this.adapters.has(provider)) return false
     return (await this.listModels(provider)).some(entry => entry.id === model)
+  }
+
+  /**
+   * Check for an explicit pending declaration before queuing work. Other route checks stay with dispatch.
+   * @param provider - selected provider route.
+   * @param model - selected model id.
+   * @returns a pending reason, or undefined for undeclared and non-pending routes.
+   */
+  modelPendingReason(provider: string, model: string): string | undefined {
+    return this.adapters.get(provider)?.adapter.modelPendingReason(provider, model)
+  }
+
+  /**
+   * Read the current manual Chat restriction synchronously before changing a default or queuing input.
+   * @param provider - registered route.
+   * @param model - exact model id.
+   * @returns whether the adapter requires an explicit Chat-only selection.
+   */
+  modelManualChatOnly(provider: string, model: string): boolean {
+    return this.adapters.get(provider)?.adapter.modelManualChatOnly(provider, model) === true
   }
 
   /**
