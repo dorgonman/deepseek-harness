@@ -41,6 +41,7 @@ async function buildModelCatalog(ctx: Context): Promise<ModelCatalog> {
         return {
           id: model.id,
           name: model.name,
+          ...ctx.llm.modelManualChatOnly(provider.id, model.id) ? { manualChatOnly: true } : {},
           ...(model.description === undefined ? {} : { description: model.description }),
           ...(reasoning === undefined ? {} : { reasoning }),
           ...(model.badge === undefined ? {} : { badge: model.badge }),

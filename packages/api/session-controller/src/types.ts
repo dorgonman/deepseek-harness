@@ -130,6 +130,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     /** No state arrived before the deadline; a timeout after a state returns its value instead. */
     'session/wait-timeout': Record<string, never>
     'session/model-unavailable': { readonly provider: string; readonly model: string }
+    'session/model-pending': { readonly provider: string; readonly model: string; readonly reason: string }
+    'session/manual-chat-required': { readonly provider: string; readonly model: string }
     'session/conflict': {
       readonly sessionId: SessionId
       readonly requestedCwd: string
@@ -230,6 +232,8 @@ export interface SessionCreateValue {
 /** Session model-selection request. */
 export interface SessionSelectModelRequest extends ModelSelection {
   readonly sessionId: SessionId
+  /** Omission or true saves an unrestricted choice as the deployment default. False changes only this Session. */
+  readonly persistDefault?: boolean
 }
 
 /** Accepted model selection after Host resolution. */

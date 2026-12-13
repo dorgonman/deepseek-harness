@@ -31,6 +31,8 @@ kind: "package-reference"
 - name: '@deepseek-ai/dsh-tool-registry-native'
 ```
 
+要提供独立的 **Chat only** 预设，请在该预设的插件列表中挂载 `@deepseek-ai/dsh-tool-registry-native/chat-only`。插件拒绝全局挂载。它会隐藏继承的工具说明，也不会向预设中的 Agent 授予任何工具，包括之后注册的工具。请求头和适配器均不接收工具 schema。直接调用工具会返回 `UNKNOWN_TOOL`。其他预设保留各自的注册表。[KINF 补丁](../../../apps/cli/config/examples/kinf-chat-only.overlay.yml)还提供纯文本对话提示和固定的摘要路由。
+
 Agent 步骤使用 [agent-loop 并发配置](../agent-loop/README.zh.md)，循环在每个批次开始时读取一次上限；对于未设上限的批次，`ctx.tools.execute()` 按 `DEFAULT_MAX_PARALLEL_TOOL_CALLS`（10）运行。上限必须是正整数；`1` 表示串行执行。本插件没有配置字段。自行安装原生根注册表的插件构造 `NativeToolRegistry`（其唯一参数是用于诊断信息的标签），再把它传给 `ctx.tools.setRoot()`，由后者把注册项交给它。根注册表不得引入 `ctx.tools`：这一引入会回读该根注册表自身，因此 `setRoot()` 以 `INVALID_TOOL_COMPOSITION` 拒绝这样的根注册表。
 
 -----

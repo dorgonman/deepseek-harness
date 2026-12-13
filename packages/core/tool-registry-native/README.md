@@ -31,6 +31,8 @@ Add this row to a composition with `dsh-tools` mounted. The plugin installs a na
 - name: '@deepseek-ai/dsh-tool-registry-native'
 ```
 
+For a separate **Chat only** preset, mount `@deepseek-ai/dsh-tool-registry-native/chat-only` inside its plugin list. The plugin rejects a global mount. It suppresses inherited tool guidance and grants no tools to the preset's Agents, including tools registered later. The request header and adapter receive no tool schemas. Direct tool calls fail with `UNKNOWN_TOOL`. Other presets keep their own registries. The [KINF overlay](../../../apps/cli/config/examples/kinf-chat-only.overlay.yml) also supplies a text-only persona and a fixed summary route.
+
 Configure [agent-loop concurrency](../agent-loop/README.md) for Agent steps; the loop reads the limit once per batch, and `ctx.tools.execute()` runs a batch without a limit at `DEFAULT_MAX_PARALLEL_TOOL_CALLS` (10). Limits must be positive integers; `1` selects serial execution. This plugin has no configuration fields. A plugin that installs its own native root constructs `NativeToolRegistry`, whose only argument is a label for diagnostics, and passes it to `ctx.tools.setRoot()`, which gives it the registrations. A root must not include `ctx.tools`: the inclusion would read the root back, so `setRoot()` rejects such a root with `INVALID_TOOL_COMPOSITION`.
 
 -----

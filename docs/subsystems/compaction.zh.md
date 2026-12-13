@@ -22,6 +22,22 @@
 
 这些变体在 `declare module '@deepseek-ai/dsh-session/types'` 块内合并，因此——与其他子系统页面上的顶层类型不同——它们不以漂移检查的 ` ```ts type-equiv ` 块粘贴（`verify-type-equiv` 提取器只按名称匹配顶层声明）。上方的载荷表即为目录条目；权威字段请循源码链接查看。
 
+<a id="summary-request-projection"></a>
+### 摘要请求投影
+
+当前写入方生成单次调用摘要或未标记的摘要。历史 Hybrid 摘要可包含有序的 `chunkCalls`，其中记录原始追加事件组、使用源引用替代的工具正文、上下文窗口、估算输入 token、提供方输出及用量。V4 读取器保留这些元数据并重建检查点。
+
+历史驻留模型摘要也可包含 `residentSelection`，其中记录严格别名、节点、实例、已接受部署的修订号和世代、选择理由，以及每个分块投影的 SHA-256 摘要。V4 读取器验证并保留这些元数据。
+
+历史 `requestProjection` 标签描述辅助请求如何表示其所选历史。
+
+| 标签 | 请求表示 |
+|---|---|
+| `conversation-prefix-v1` | 回放带有工具声明与历史的对话前缀，随后追加摘要指令。 |
+| `text-transcript-v1` | 发送有序的惰性文本，保留原始角色、内容、工具调用与结果事实，以及附件句柄；省略工具声明、工具历史、结构化工具内容和提供方回放元数据。 |
+
+这些历史标签仅描述辅助请求。[基础后端](../../packages/compaction/compaction-basic/README.zh.md)说明当前摘要行为。
+
 <a id="image-offload"></a>
 ## 图片省略
 
@@ -209,6 +225,35 @@ abstract compactRegion( start: SessionSeq, end: SessionSeq, agent: CompactionAge
 Types: [CommandId](commands.zh.md) · [SessionSeq](session.zh.md)
 
 Source: [`packages/compaction/compaction/src/index.ts`](../../packages/compaction/compaction/src/index.ts)
+
+<a id="ctxdecisionrelevance--decisionrelevancefilter"></a>
+
+### `ctx.decisionRelevance` — `DecisionRelevanceFilter`
+
+Bounded background relevance filter.
+
+The filter never selects or mutates the conversation model: it resolves its own explicit Decision route and fails open on every uncertainty, error or cancellation, so a background judgment can only ever remove content that was positively judged irrelevant.
+
+```ts cordis-catalog
+/**
+ * Shape one outbound request by eliding tool results judged irrelevant.
+ *
+ * Returns the original list untouched when the feature is inactive, when no
+ * eligible candidate exists, when the session is not live, or when every
+ * evaluation failed open. Message identity is preserved for every retained
+ * message.
+ * @param messages - the resolved outbound message list.
+ * @param sessionId - the session identity the loop stamped on the request.
+ * @param conversation - the conversation route, recorded with the evidence.
+ * @param signal - caller cancellation, fused with each evaluation deadline.
+ * @returns the projected list and the bounded judgments recorded.
+ */
+async project( messages: readonly RequestMessage[], sessionId: string, conversation: { provider: string; model: string }, signal: AbortSignal | undefined, ): Promise<{ messages: readonly RequestMessage[] } & ProjectionResult>
+```
+
+Types: [RequestMessage](llm-streaming.zh.md)
+
+Source: [`packages/context/decision-relevance/src/index.ts`](../../packages/context/decision-relevance/src/index.ts)
 
 <a id="ctxtoolresultpruner--toolresultpruner"></a>
 

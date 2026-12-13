@@ -1,0 +1,16 @@
+# Bilingual-pair consistency record for guide.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/upgrade-guide/v0.2.3-alpha.3/retired-agent-request-admission-hook/guide.md
+/:
+  en: 024de6d6aecb36d4
+  zh: a564279c65044559
+/remove-the-retired-agent-request-admission-hook:
+  en: efdd91538cc16860
+  zh: 729411e018bd9510
+/remove-the-retired-agent-request-admission-hook/change:
+  en: 36a29d3e73b0a022
+  zh: 346f8fea8c2f2c65
+/remove-the-retired-agent-request-admission-hook/migration:
+  en: cdb2721722af9538
+  zh: a33ac6d3b9eb9896

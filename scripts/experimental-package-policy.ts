@@ -55,6 +55,8 @@ export const EXPERIMENTAL_PACKAGE_NAME_EXCEPTIONS: Readonly<Record<string, strin
   'packages/experimental/client-ui-sidechat': '@deepseek-ai/dsh-client-ui-sidechat',
   'packages/experimental/client-ui-slot-inspector': '@deepseek-ai/dsh-client-ui-slot-inspector',
   'packages/experimental/llm-mock': '@deepseek-ai/dsh-llm-mock',
+  'packages/experimental/acp-agent': '@deepseek-ai/dsh-acp-agent',
+  'packages/experimental/client-ui-agent-selection': '@deepseek-ai/dsh-client-ui-agent-selection',
 } satisfies Record<`packages/experimental/${string}`, `@deepseek-ai/dsh-${string}`>
 
 /** Legacy npm namespace, allowed only in `LEGACY_PREFIXED_EXPERIMENTAL_PACKAGE_DIRECTORIES`. */

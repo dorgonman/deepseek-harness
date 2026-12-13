@@ -35,6 +35,10 @@ Choose this adapter when the same composition serves several providers, when a r
 
 ### Configure provider routes
 
+A model with a nonblank `pendingReason` stays selectable with a warning badge and its reason even when the provider's named credential is missing. A provider listing only pending models needs no endpoint, protocol or key. Pending models have no inferred capacity, use no credentials and reject inference with `MODEL_PENDING`. Remove the reason only when the exact model has a qualified route and validated settings. The next request uses the updated profile.
+
+Set `manualChatOnly: true` on a model that requires an explicit owner selection in a Chat only Session. The adapter rejects tools, auxiliary calls, and dispatches without a matching one-turn permission. This flag grants no GPU access. A separate operator must hold the exact deployment and admit resources. A pending reason still prevents dispatch, and a resident summarizer cannot use a manual model.
+
 Each profile may set a `retryPolicy`; omission uses normal mode with five retries. `apiKeyEnv` is a credential reference resolved per request through the harness credential seam, so no secret enters the configuration file; a reference that resolves to nothing fails the request with `MISSING_CREDENTIAL`. Omitting it leaves the route configured-but-keyless, which for an installed catalog route defers to pi-ai's provider-native ambient discovery.
 
 ```yaml
@@ -82,6 +86,7 @@ Each profile may set a `retryPolicy`; omission uses normal mode with five retrie
 | `displayName` | provider name | Label shown by selector surfaces |
 | `api` | catalog protocol | Wire protocol; only needed for routes the catalog does not supply |
 | `baseURL` | catalog endpoint | Endpoint of every model on the route |
+| `kinfResidentInstance` | absent | Exact KINF managed instance for authenticated count and priced compaction |
 | `models` | installed catalog | Replaces the route's catalog wholesale; each entry defaults from the installed model |
 | `modelOverrides` | none | Reshapes individual installed-catalog models without replacing the rest |
 | `compat` | catalog detection | Wire-compatibility switches for unrecognized endpoints |
@@ -99,6 +104,8 @@ Each profile may set a `retryPolicy`; omission uses normal mode with five retrie
 Request images inherit the selected pi-ai model's `inputLimits.images.resize` width, height, and base64-byte cap. `requestImageMaxDimension` overrides both dimensions with one value; it cannot express unequal width and height overrides. `requestImageMaxBytes` overrides the per-image cap in raw encoded bytes. The effective hard limit is `min(3 × floor(maxRequestImageBytes / (4 × requestImageBudgetCount)), requestImageMaxBytes or catalog cap or 1 MiB)`, with the catalog cap converted using `3 × floor(catalogBytes / 4)`. Configuration must allow at least four aggregate base64 bytes per budget share. Defaults allocate 0.75 MiB per image, so 20 images at that limit use at most 20 MiB of base64 payload. Budget shares stay fixed as history grows; `maxRequestImages` separately controls retained occurrences. Missing catalog dimensions leave that axis uncapped, while total pixels remain governed by `requestImagePixelBudget`.
 
 pi exposes no separate soft-byte target: the shared encoder's `imageTargetBytes` equals its effective `maxImageBytes`. After the quality ladder, images that still exceed the limit are resized and re-encoded until they fit; an impossible limit fails explicitly. Stored attachments stay unchanged. Image descriptors and screenshot coordinates use the final encoded dimensions. Increase `requestImageBudgetCount` for smaller per-image allocations, or decrease it for larger ones; the aggregate cap still applies to actual payloads.
+
+For priced text compaction on a KINF managed resident, set `kinfResidentInstance`, `api: openai-completions`, a direct `http://127.0.0.1:<port>/v1` base URL, and an `apiKeyEnv` reference to a bearer with the host's `resident_input_count` scope. The adapter prices the final request against the loaded generation and sends it through KINF's priced endpoint when admission accepts it. An unavailable count or ambiguous generation fails the request.
 
 The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-llm-pi-ai) is the exhaustive source for every accepted field and its JSDoc.
 

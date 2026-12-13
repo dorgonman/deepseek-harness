@@ -13,6 +13,8 @@
 
 | 记录 | 所属包 | 用途 | 载荷与源码 |
 |---|---|---|---|
+| `plugin:acp-agent/binding` | `@deepseek-ai/dsh-acp-agent` | The agent bound to the Session; the latest record in the log wins. | <code>{ readonly agentId: string &#124; null; }</code> · [`packages/experimental/acp-agent/src/types.ts`](../packages/experimental/acp-agent/src/types.ts) |
+| `plugin:acp-agent/external-session` | `@deepseek-ai/dsh-acp-agent` | The opaque external session reference owned by the external agent. | <code>{ readonly sessionId: string; }</code> · [`packages/experimental/acp-agent/src/types.ts`](../packages/experimental/acp-agent/src/types.ts) |
 | `plugin:client-ui-sidechat/forked` | `@deepseek-ai/dsh-client-ui-sidechat` | A side conversation forked from the Session carrying the record. | <code>SidechatForkedRecord</code> · [`packages/experimental/client-ui-sidechat/src/types.ts`](../packages/experimental/client-ui-sidechat/src/types.ts) |
 | `plugin:client-ui-forge/worktree` | `@deepseek-ai/dsh-experimental-client-ui-forge` | A request, withdrawal, or creation of the worktree a Session starts in. | <code>WorktreeRecord</code> · [`packages/experimental/client-ui-forge/src/types.ts`](../packages/experimental/client-ui-forge/src/types.ts) |
 | `plugin:forge-session/binding` | `@deepseek-ai/dsh-experimental-forge-session` | A caller or discovery action that binds, restores, or hides one change request. | <code>BindingRecord</code> · [`packages/experimental/forge-session/src/types.ts`](../packages/experimental/forge-session/src/types.ts) |

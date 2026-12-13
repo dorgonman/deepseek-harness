@@ -56,6 +56,8 @@ export interface ModelReasoning {
 export interface ModelCatalogModel {
   readonly id: string
   readonly name: string
+  /** A saved or inherited choice needs a fresh owner selection before a manual Chat turn. */
+  readonly manualChatOnly?: boolean
   readonly description?: string
   readonly reasoning?: ModelReasoning
   /** Provider-authored label shown beside the name; display data only. */

@@ -40,11 +40,15 @@ Discovery reads the listing formats common gateways publish, but not every endpo
 
 ## Select a model
 
-Configured providers appear in the model picker. Selecting a model also makes it the default for new sessions. A session that has already sent a request retains the model recorded in its own log.
+Configured providers appear in the model picker. Selecting an available model also makes it the default for new sessions. A **Pending** choice shows the reason requests are blocked and leaves the default unchanged. A session that has already sent a request retains the model recorded in its own log.
 
 To change a provider’s model order, edit it in **Settings → Models** and drag a folded model row; fold an unfolded model before dragging it. Reordering needs a mouse. **Apply** keeps the order; **Cancel** discards it. The model picker follows the saved order within that provider.
 
 If a saved default names a provider that was deleted, the composer displays **Select model** and blocks input until another model is selected.
+
+### Chat without tools
+
+On a KINF deployment with the dedicated `kinf-resident-summary` provider, the operator can apply the [Chat only overlay](../../../apps/cli/config/examples/kinf-chat-only.overlay.yml) to a profile with the [Chat only registry](../../../packages/core/tool-registry-native/README.md#use-this-package). Select **Chat only** in a new session for a text model that cannot call tools. This preset cannot read files, run commands or use other tools. It leaves the coding presets and model availability unchanged. The `/compact` command requires the resident Standard 27B DFlash2 model and fails if that model is unavailable.
 
 ## Advanced configuration
 

@@ -290,10 +290,12 @@
       "@deepseek-ai/dsh-api-remotes/types": ["./packages/api/remotes/src/types.ts"],
       "@deepseek-ai/dsh-compaction/checkpoint": ["./packages/compaction/compaction/src/checkpoint.ts"],
       "@deepseek-ai/dsh-compaction/types": ["./packages/compaction/compaction/src/types.ts"],
+      "@deepseek-ai/dsh-compaction-basic/hybrid": ["./packages/compaction/compaction-basic/src/hybrid.ts"],
       "@deepseek-ai/dsh-file-reference/grammar": ["./packages/context/file-reference/src/grammar.ts"],
       "@deepseek-ai/dsh-file-reference/types": ["./packages/context/file-reference/src/types.ts"],
       "@deepseek-ai/dsh-session-reference/grammar": ["./packages/context/session-reference/src/grammar.ts"],
       "@deepseek-ai/dsh-session-reference/types": ["./packages/context/session-reference/src/types.ts"],
+      "@deepseek-ai/dsh-tool-registry-native/chat-only": ["./packages/core/tool-registry-native/src/chat-only.ts"],
       "@deepseek-ai/dsh-tool-registry-ptc/types": ["./packages/core/tool-registry-ptc/src/types.ts"],
       "@deepseek-ai/dsh-tool-registry-ptc/client": ["./packages/core/tool-registry-ptc/src/client.ts"],
       "@deepseek-ai/dsh-tools/pipeline": ["./packages/core/tools/src/pipeline.ts"],
@@ -531,6 +533,9 @@
       "@deepseek-ai/dsh-util-ripgrep": ["./packages/util/ripgrep/src"],
       "@deepseek-ai/dsh-util-bwrap": ["./packages/util/bwrap/src"],
       "@deepseek-ai/dsh-util-file-operations": ["./packages/util/file-operations/src"],
+      // context/ folders are role-named without the context- prefix their npm names carry,
+      // so this alias stays hand-written like dsh-util-crypto above.
+      "@deepseek-ai/dsh-context-decision-relevance": ["./packages/context/decision-relevance/src"],
       // session-log-export lives under session-query/, so the generated aliases map only its
       // bare name; the browser half needs this explicit subpath for source-mode dynamic imports.
       "@deepseek-ai/dsh-session-log-export/client": ["./packages/session-query/session-log-export/src/client"],
@@ -548,6 +553,7 @@
       "@deepseek-ai/dsh-app-cast/client": ["./packages/experimental/app-cast/src/client/index.ts"],
       // BEGIN generated package aliases — pnpm run gen-tsconfig-paths
       "@deepseek-ai/dsh-acp": ["./packages/acp/acp/src"],
+      "@deepseek-ai/dsh-acp-agent": ["./packages/experimental/acp-agent/src"],
       "@deepseek-ai/dsh-acp-app": ["./packages/bundle/acp-app/src"],
       "@deepseek-ai/dsh-agent": ["./packages/core/agent/src"],
       "@deepseek-ai/dsh-agent-default-model": ["./packages/core/agent-default-model/src"],
@@ -569,6 +575,7 @@
       "@deepseek-ai/dsh-bash-sandbox": ["./packages/shell/bash-sandbox/src"],
       "@deepseek-ai/dsh-brand": ["./packages/util/brand/src"],
       "@deepseek-ai/dsh-chunked-list": ["./packages/util/chunked-list/src"],
+      "@deepseek-ai/dsh-client-ui-agent-selection": ["./packages/experimental/client-ui-agent-selection/src"],
       "@deepseek-ai/dsh-client-ui-read-aloud": ["./packages/experimental/client-ui-read-aloud/src"],
       "@deepseek-ai/dsh-client-ui-slot-inspector": ["./packages/experimental/client-ui-slot-inspector/src"],
       "@deepseek-ai/dsh-cmdline": ["./packages/boot/cmdline/src"],

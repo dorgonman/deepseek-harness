@@ -36,6 +36,8 @@ const PiAiConfig = Schema.object({
     models: Schema.array(Schema.object({
       id: Schema.string().required(),
       name: Schema.string(),
+      pendingReason: Schema.string(),
+      manualChatOnly: Schema.boolean(),
       contextWindow: Schema.number(),
       maxTokens: Schema.number(),
       reasoningEfforts: Schema.union([
@@ -905,6 +907,73 @@ describe('endpoint interrogation', () => {
     expect(firstMutate(mutate).ops[0]?.value).toEqual([
       { id: 'unlisted', maxTokens: 512 }, { id: 'stays', contextWindow: 111 },
     ])
+  })
+
+  it('shows pending and unlisted models without clearing their settings on a partial discovery', async () => {
+    const registered = [
+      { id: 'held', name: 'Local draft', pendingReason: 'Host under maintenance', contextWindow: 98304 },
+      { id: 'not-published', name: 'Metal Q8_0', pendingReason: 'Waiting for hardware' },
+      { id: 'custom', maxTokens: 512 },
+      { id: 'manual', manualChatOnly: true, contextWindow: 98304 },
+    ]
+    const discover = vi.fn(() => Promise.resolve(ok([
+      { id: 'held', name: 'Remote name', contextWindow: 262144 },
+      { id: 'held', name: 'Remote name' }, { id: 'new-chat' }, { id: 'rerank' }, { id: 'manual' },
+    ])))
+    const { mutate } = await mountSection({
+      discover, declaredRoutes: ['gateway'],
+      providers: { gateway: { api: 'openai-completions', baseURL: 'https://proxy.example/v1', models: registered } },
+    })
+    openEditor('gateway')
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: en.resetModels }).disabled).toBe(true)
+    for (const position of [1, 2, 4]) {
+      expandModel(position)
+      expect(screen.getByLabelText<HTMLInputElement>(`${en.modelId} ${position}`).disabled).toBe(true)
+      expect(screen.getByLabelText<HTMLButtonElement>(`${en.removeModel} ${position}`).disabled).toBe(true)
+    }
+    expect(screen.getByLabelText<HTMLButtonElement>(`${en.removeModel} 3`).disabled).toBe(false)
+    fireEvent.click(screen.getByText(en.fetchModels))
+    const dialog = await screen.findByRole('dialog')
+    const picker = within(dialog)
+    const box = (name: string) => picker.getByRole<HTMLInputElement>('checkbox', { name })
+    expect(picker.getAllByRole('checkbox')).toHaveLength(6)
+    for (const { id } of registered) {
+      expect(box(id).disabled).toBe(true)
+      expect(box(id).checked).toBe(true)
+    }
+    expect(box('held').getAttribute('aria-description')).toBe(en.fetchPending + ' · Host under maintenance')
+    expect(box('custom').getAttribute('aria-description')).toBe(en.fetchUnlisted)
+    expect(box('manual').getAttribute('aria-description')).toBe(en.fetchManual)
+    expect(box('not-published').closest('label')?.title).toContain('Waiting for hardware')
+    expect(box('not-published').closest('label')?.textContent).toContain(en.fetchUnlisted + ' · ' + en.fetchPending)
+    expect(box('rerank').checked).toBe(false)
+    const search = picker.getByLabelText(en.fetchSearch)
+    fireEvent.change(search, { target: { value: 'Metal hardware' } })
+    expect(picker.getAllByRole('checkbox')).toEqual([box('not-published')])
+    expect(picker.getByRole<HTMLButtonElement>('button', { name: en.fetchSelectAll }).disabled).toBe(true)
+    fireEvent.change(search, { target: { value: '' } })
+    fireEvent.click(picker.getByText(en.fetchSelectAll))
+    fireEvent.click(picker.getByText(en.fetchDeselectAll))
+    for (const { id } of registered) expect(box(id).checked).toBe(true)
+    fireEvent.click(box('new-chat'))
+    fireEvent.click(picker.getByText(en.fetchAdopt))
+    fireEvent.click(screen.getByText(en.apply))
+    await waitFor(() => { expect(mutate).toHaveBeenCalled() })
+    expect(firstMutate(mutate).ops[0]?.value).toEqual([...registered, { id: 'new-chat' }])
+  })
+
+  it('keeps configured rows visible and read-only when discovery returns an empty list', async () => {
+    const { mutate } = await mountSection({
+      providers: { openai: { baseURL: 'https://proxy.example/v1', models: [{ id: 'missing' }] } },
+    })
+    openEditor('openai')
+    fireEvent.click(screen.getByText(en.fetchModels))
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(dialog.getByText(en.fetchUnlisted)).toBeTruthy()
+    expect(dialog.getByRole<HTMLInputElement>('checkbox', { name: 'missing' }).disabled).toBe(true)
+    expect(dialog.getByRole<HTMLButtonElement>('button', { name: en.fetchAdopt }).disabled).toBe(true)
+    fireEvent.click(dialog.getByText(en.cancel))
+    expect(mutate).not.toHaveBeenCalled()
   })
 
   it('checks a row drafted while the fetch is in flight', async () => {

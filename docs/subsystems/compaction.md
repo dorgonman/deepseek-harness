@@ -22,6 +22,22 @@ The markers are lock time points, not an exclusive container. An unrelated idle 
 
 These variants are merged inside a `declare module '@deepseek-ai/dsh-session/types'` block, so — unlike the top-level types on the other subsystem pages — they are not pasted as a drift-checked ` ```ts type-equiv ` block (the `verify-type-equiv` extractor matches only top-level declarations by name). The payload table above is the catalog entry; follow the source link for the authoritative fields.
 
+<a id="summary-request-projection"></a>
+### Summary request projection
+
+The current writer emits single-call or unmarked summaries. Historical Hybrid summaries can carry ordered `chunkCalls` with append-origin event groups, tool bodies replaced by source references, the context window, estimated input tokens, and the provider output and usage. The V4 reader retains this metadata and reconstructs the checkpoint.
+
+Historical resident summaries can also carry `residentSelection` with the strict alias, node, instance, accepted deployment revisions and generations, selection reason, and one SHA-256 projection digest per chunk. The V4 reader validates and retains this metadata.
+
+Historical `requestProjection` tags describe how the auxiliary request represented its selected history.
+
+| Tag | Request representation |
+|---|---|
+| `conversation-prefix-v1` | Replays the conversation prefix with its tool declarations and history, followed by the summary instruction. |
+| `text-transcript-v1` | Sends ordered inert text that preserves original roles, content, tool-call and result facts, and attachment handles; it omits tool declarations, tool history, structured tool content, and provider replay metadata. |
+
+These historical tags describe only the auxiliary request. The [basic backend](../../packages/compaction/compaction-basic/README.md) documents current summarization behavior.
+
 <a id="image-offload"></a>
 ## Image offload
 
@@ -209,6 +225,35 @@ abstract compactRegion( start: SessionSeq, end: SessionSeq, agent: CompactionAge
 Types: [CommandId](commands.md) · [SessionSeq](session.md)
 
 Source: [`packages/compaction/compaction/src/index.ts`](../../packages/compaction/compaction/src/index.ts)
+
+<a id="ctxdecisionrelevance--decisionrelevancefilter"></a>
+
+### `ctx.decisionRelevance` — `DecisionRelevanceFilter`
+
+Bounded background relevance filter.
+
+The filter never selects or mutates the conversation model: it resolves its own explicit Decision route and fails open on every uncertainty, error or cancellation, so a background judgment can only ever remove content that was positively judged irrelevant.
+
+```ts cordis-catalog
+/**
+ * Shape one outbound request by eliding tool results judged irrelevant.
+ *
+ * Returns the original list untouched when the feature is inactive, when no
+ * eligible candidate exists, when the session is not live, or when every
+ * evaluation failed open. Message identity is preserved for every retained
+ * message.
+ * @param messages - the resolved outbound message list.
+ * @param sessionId - the session identity the loop stamped on the request.
+ * @param conversation - the conversation route, recorded with the evidence.
+ * @param signal - caller cancellation, fused with each evaluation deadline.
+ * @returns the projected list and the bounded judgments recorded.
+ */
+async project( messages: readonly RequestMessage[], sessionId: string, conversation: { provider: string; model: string }, signal: AbortSignal | undefined, ): Promise<{ messages: readonly RequestMessage[] } & ProjectionResult>
+```
+
+Types: [RequestMessage](llm-streaming.md)
+
+Source: [`packages/context/decision-relevance/src/index.ts`](../../packages/context/decision-relevance/src/index.ts)
 
 <a id="ctxtoolresultpruner--toolresultpruner"></a>
 

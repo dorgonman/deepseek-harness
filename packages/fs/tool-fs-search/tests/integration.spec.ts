@@ -184,6 +184,14 @@ describe('search tools over the real subprocess service + the packaged rg', () =
       expect(argv).not.toContain('--glob=!**')
     })
 
+    it('resolves slash patterns relative to an explicit non-dot search root', async () => {
+      await mkdir(join(dir, 'sub', 'src'), { recursive: true })
+      await writeFile(join(dir, 'sub', 'src', 'only.ts'), '')
+      const result = await call('glob', { pattern: 'src/*.ts', path: 'sub' }, agent())
+      expect(result.isError).toBe(false)
+      expect(result.value).toEqual({ root: 'sub', paths: [join('sub', 'src', 'only.ts')] })
+    })
+
     it('discovers files in a directory named dash without treating it as stdin', async () => {
       await mkdir(join(dir, '-'))
       await writeFile(join(dir, '-', 'file.ts'), '')

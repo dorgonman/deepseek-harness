@@ -2,6 +2,7 @@ import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import * as ChatOnly from '@deepseek-ai/dsh-tool-registry-native/chat-only'
 import { describe, expect, expectTypeOf, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { Events } from '@deepseek-ai/cordis'
@@ -122,6 +123,38 @@ describe('scoped tool registration', () => {
     await scope.dispose()
     expect(ctx.tools.get('mine', key)).toBeUndefined()
     expect(ctx.tools.getAll(key)).toEqual([])
+  })
+})
+
+describe('Chat only', () => {
+  it('rejects global installation before changing the native registry', async () => {
+    const ctx = await mount()
+    try {
+      ctx.tools.register(tool('read'))
+      expect(() => { ChatOnly.apply(ctx) }).toThrow(/requires a scoped context/)
+      expect(await run(ctx, 'read')).toBe('ran:read')
+    } finally { await ctx.fiber.dispose() }
+  })
+
+  it('rejects inherited and late local calls without affecting a sibling or falling back after unload', async () => {
+    const ctx = await mount()
+    try {
+      const chat = await mintAgentScope(ctx, 'chat')
+      const coding = await mintAgentScope(ctx, 'coding')
+      ctx.tools.register(tool('read'))
+      const plugin = await chat.scope.ctx.plugin(ChatOnly)
+      ctx.tools.register(tool('later'))
+      chat.scope.ctx.tools.register(tool('local'))
+      expect(ctx.tools.getAll(chat.key)).toEqual([])
+      for (const name of ['read', 'later', 'local']) {
+        expect(ctx.tools.get(name, chat.key)).toBeUndefined()
+        expect(await run(ctx, name, chat.key)).toContain('unknown tool')
+      }
+      expect(await run(ctx, 'read', coding.key)).toBe('ran:read')
+      await plugin.dispose()
+      expect(() => ctx.tools.getAll(chat.key)).toThrow(/unavailable/)
+      expect(await run(ctx, 'later', coding.key)).toBe('ran:later')
+    } finally { await ctx.fiber.dispose() }
   })
 })
 

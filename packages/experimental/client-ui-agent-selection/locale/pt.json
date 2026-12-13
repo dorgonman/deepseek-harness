@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Seletor de agentes",
+    "description": "Mostra os agentes selecionáveis de uma sessão no compositor e vincula a sessão ao agente escolhido."
+  }
+}

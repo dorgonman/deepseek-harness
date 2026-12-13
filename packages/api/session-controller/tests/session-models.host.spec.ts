@@ -176,6 +176,68 @@ function currentSelection(ctx: Context, sessionId: SessionId) {
 }
 
 describe('Web session model selection', () => {
+  it('retains a manual Chat choice without making it a default or accepting non-owner prompts', async () => {
+    const previous = { provider: 'deepseek-official', model: 'deepseek-chat' }
+    const { ctx, sessionId, agent } = await harness(previous)
+    onTestFinished(() => ctx.fiber.dispose())
+    const selection = { provider: 'future', model: 'manual' }
+    const followup = vi.spyOn(agent, 'followup')
+    const save = vi.fn(async () => {})
+    ctx.llm.registerAdapter([selection.provider], new class extends CatalogAdapter {
+      override modelManualChatOnly(): boolean { return true }
+    }('Future', [{ provider: selection.provider, id: selection.model, name: selection.model }]))
+    const remote = await createSessionTestRemote(ctx, {
+      defaultModelSelection: () => previous, saveDefaultModelSelection: save, cwd: '/tmp',
+    })
+    expectValue(await remote.selectModel({ sessionId, ...selection, persistDefault: true }))
+    const before = agent.session.seq
+    for (const mode of ['queue', 'steer'] as const) {
+      expect(await remote.prompt(promptRequest({ sessionId, mode, content: [{ type: 'text', text: 'hello' }] })))
+        .toMatchObject({ ok: false, error: { code: 'session/manual-chat-required', details: selection } })
+    }
+    expect(agent.session.seq).toBe(before)
+    expect(currentSelection(ctx, sessionId)).toEqual(selection)
+    expect(save).not.toHaveBeenCalled()
+    expect(followup).not.toHaveBeenCalled()
+  })
+
+  it('retains a pending selection and prior history without queuing work or changing the default', async () => {
+    const previous = { provider: 'deepseek-official', model: 'deepseek-chat' }
+    const { ctx, sessionId, agent } = await harness(previous)
+    const selection = { provider: 'future', model: 'exact-model' }
+    const reason = 'Await hardware qualification'
+    const save = vi.fn(async () => {})
+    const followup = vi.spyOn(agent, 'followup')
+    const steer = vi.spyOn(agent, 'steer')
+    ctx.llm.registerAdapter([selection.provider], new class extends CatalogAdapter {
+      override modelPendingReason(): string { return reason }
+    }('Future', [{ provider: selection.provider, id: selection.model, name: selection.model }]))
+    const remote = await createSessionTestRemote(ctx, {
+      defaultModelSelection: () => previous, saveDefaultModelSelection: save, cwd: '/tmp',
+    })
+    try {
+      expectValue(await remote.selectModel({ sessionId, ...selection }))
+      const before = agent.session.seq
+      for (const mode of ['queue', 'steer'] as const) {
+        expect(await remote.prompt(promptRequest({ sessionId, mode, content: [{ type: 'text', text: 'hello' }] })))
+          .toMatchObject({
+            ok: false, error: {
+              code: 'session/model-pending', message: 'Model "future/exact-model" is pending. Await hardware qualification',
+              details: { ...selection, reason },
+            },
+          })
+      }
+      expect(agent.session.seq).toBe(before)
+      expect(agent.session.requestHeader()?.config).toEqual(previous)
+      expect(currentSelection(ctx, sessionId)).toEqual(selection)
+      expect(save).not.toHaveBeenCalled()
+      expect(followup).not.toHaveBeenCalled()
+      expect(steer).not.toHaveBeenCalled()
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('validates an ordered image batch before persisting any member', async () => {
     const { ctx, agent, sessionId } = await harness()
     const validateImage = vi.fn((_input: { data: Uint8Array }) => Promise.resolve())

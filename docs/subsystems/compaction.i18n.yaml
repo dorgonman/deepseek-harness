@@ -6,8 +6,11 @@
   en: 2b372c8f979dfc0e
   zh: 818c50976481b90b
 /compaction/the-compaction-session-events:
-  en: 1c71c156254859ea
-  zh: 4306125484deeee6
+  en: 636678fd619cf727
+  zh: 238fdb5e419cbb1b
+/compaction/the-compaction-session-events/summary-request-projection:
+  en: d778e93095aae387
+  zh: 6fc9de3c3f9f3b10
 /compaction/image-offload:
   en: 19632b674911826b
   zh: b29ef7ff4ae58e58

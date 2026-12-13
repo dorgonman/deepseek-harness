@@ -87,21 +87,6 @@ function reservedCompletionTokens(header: EpochHeader, defaultMaxTokens: number 
   return header.config.maxTokens ?? defaultMaxTokens ?? 0
 }
 
-/**
- * Resolve the route that summarizes the conversation and selects its policy
- * override. The route that last answered already accepted this history; the
- * latest header may name a route whose only request overflowed.
- * @param agent - supplies the latest header and the live fallback options.
- * @param answered - route recorded on the latest assistant message; `null` before the first one.
- * @returns the first complete route among `answered`, the latest header, and the agent options.
- */
-function conversationTarget(
-  agent: Agent,
-  answered: AnsweredRoute,
-): SummaryRoute | undefined {
-  return completeRoute(answered ?? undefined) ?? routedTarget(agent.session) ?? completeRoute(agent.options)
-}
-
 const thresholdRatioSchema = z.number()
 const headroomTokensSchema = z.number().step(1).min(0)
 const retainRatioSchema = z.number()
@@ -285,6 +270,16 @@ export class BasicCompactionEngine extends CompactionEngine {
   }
 
   /**
+   * Use the route that last answered before the latest requested route and agent defaults.
+   * @param agent - owns the session history and fallback route.
+   * @returns the first complete conversation route, when available.
+   */
+  protected async resolveConversationTarget(agent: Agent): Promise<SummaryRoute | undefined> {
+    const answered = (await this.answeredRoute).stateOf(agent.session)
+    return completeRoute(answered ?? undefined) ?? routedTarget(agent.session) ?? completeRoute(agent.options)
+  }
+
+  /**
    * Summarize the replayed conversation region through a direct one-shot
    * `ctx.llm.stream()` call whose prefix reuses the conversation's own system
    * prompt, tools, and messages so the provider's KV cache is not invalidated.
@@ -302,7 +297,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     agent: Agent,
     signal?: AbortSignal,
   ): Promise<SummaryResult> {
-    const target = conversationTarget(agent, (await this.answeredRoute).stateOf(agent.session))
+    const target = await this.resolveConversationTarget(agent)
     const config = target === undefined
       ? this.config
       : resolveTargetPolicy(this.config, target)

@@ -24,6 +24,7 @@ import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import { resolveRetryPolicy, RetryPolicySchema } from '@deepseek-ai/dsh-llm'
 import type { ResolvedRetryPolicy, RetryPolicyConfig } from '@deepseek-ai/dsh-llm'
 import { deepEqualJson } from '@deepseek-ai/dsh-util-values'
+import { kinfResidentOrigin } from './kinf-resident-chat.ts'
 import {
   CACHE_CONTROL_FORMATS,
   CHAT_TEMPLATE_VARS,
@@ -118,6 +119,8 @@ export interface PiAiProviderProfile {
   api?: string
   /** Endpoint for this route's models; defaults to the installed catalog's endpoint. */
   baseURL?: string
+  /** Exact KINF managed instance for authenticated count and priced compaction. */
+  kinfResidentInstance?: string
   /**
    * This route's model catalog. Omission serves the installed catalog for the
    * route unchanged; an explicit list replaces it, each entry defaulting its
@@ -242,9 +245,13 @@ export interface ResolvedPiAiProviderProfile
   retryPolicy: ResolvedRetryPolicy
   /**
    * The pi-ai provider containing this route's serviceable models. Absent when
-   * a stored route cannot be constructed; its configuration remains editable.
+   * the route is pending-only or a stored route cannot be constructed.
    */
   piProvider?: Provider
+  /** Models advertised independently of credentials and executable descriptors. */
+  pendingModels: RouteCatalog['pendingModels']
+  /** Present only on profiles that restrict one or more models to manual Chat. */
+  manualChatModels?: RouteCatalog['manualChatModels']
   /** First model diagnostic, or the route failure when no model diagnostic is available. */
   catalogError?: string
   /** Per-model failures reported before attempting a request. */
@@ -357,6 +364,8 @@ const reasoningEfforts = z.dict(
 /** The fields a `models` entry and a `modelOverrides` value share; only the id's home differs. */
 const modelFields = {
   name: z.string(),
+  pendingReason: z.string(),
+  manualChatOnly: z.boolean(),
   contextWindow: z.number().step(1).min(1),
   maxTokens: z.number().step(1).min(1),
   // No explicit default, unlike the route's `defaultInput`: schemastery
@@ -383,6 +392,7 @@ const profile = z.object({
   displayName: z.string(),
   api: z.union(supportedProtocols()),
   baseURL: z.string(),
+  kinfResidentInstance: z.string(),
   models: z.array(modelProfile),
   modelOverrides: z.dict(modelOverride),
   compat: compatProfile,
@@ -513,6 +523,18 @@ export function resolveProfiles(
     if (source.baseURL !== undefined && source.baseURL.length === 0) {
       throw new Error(`llm-pi-ai: provider "${provider}" has an empty baseURL`)
     }
+    if (source.kinfResidentInstance !== undefined) {
+      if (!/^[a-zA-Z0-9_-]{1,100}$/.test(source.kinfResidentInstance)
+        || source.api !== 'openai-completions' || !source.baseURL || !source.apiKeyEnv
+        || (source.reasoning !== undefined && source.reasoning !== 'off')) {
+        throw new Error(`llm-pi-ai: provider "${provider}" needs a KINF instance, OpenAI Completions, a loopback endpoint, and a scoped credential reference`)
+      }
+      kinfResidentOrigin(source.baseURL)
+      const timeoutMs = source.timeoutMs ?? Math.ceil(source.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS)
+      if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 999_999) {
+        throw new Error(`llm-pi-ai: provider "${provider}" has an invalid KINF request timeout`)
+      }
+    }
     if (source.displayName !== undefined && source.displayName.length === 0) {
       throw new Error(`llm-pi-ai: provider "${provider}" has an empty displayName`)
     }
@@ -583,17 +605,22 @@ export function resolveProfiles(
         defaultMaxTokens: source.defaultMaxTokens ?? DEFAULT_MAX_TOKENS,
       }, validation)
       catalogError = catalog.modelErrors.values().next().value
-      piProvider = buildProvider({
-        provider,
-        displayName,
-        ...source.api === undefined ? {} : { api: source.api },
-        ...source.baseURL === undefined ? {} : { baseURL: source.baseURL },
-        models: catalog.models,
-        namesCredential: source.apiKeyEnv !== undefined,
-      })
+      if (catalog.models.length > 0) {
+        piProvider = buildProvider({
+          provider,
+          displayName,
+          ...source.api === undefined ? {} : { api: source.api },
+          ...source.baseURL === undefined ? {} : { baseURL: source.baseURL },
+          models: catalog.models,
+          namesCredential: source.apiKeyEnv !== undefined,
+        })
+      }
     } catch (error) {
       if (validation === 'strict' || !(error instanceof PiAiCatalogError)) throw error
       catalogError ??= error.message
+    }
+    if (catalog !== undefined && catalog.manualChatModels.size > 0 && source.kinfResidentInstance !== undefined) {
+      throw new Error(`llm-pi-ai: provider "${provider}" cannot use manual Chat models for resident requests`)
     }
     const { apiKeyEnv, retryPolicy, models: _models, displayName: _displayName, requestImageMaxBytes, ...rest } = source
     resolved.set(provider, {
@@ -612,6 +639,8 @@ export function resolveProfiles(
       ...rest.headers === undefined ? {} : { headers: { ...rest.headers } },
       ...rest.thinkingBudgets === undefined ? {} : { thinkingBudgets: { ...rest.thinkingBudgets } },
       configuredMaxTokens: catalog?.configuredMaxTokens ?? new Map(),
+      pendingModels: catalog?.pendingModels ?? new Map(),
+      ...catalog !== undefined && catalog.manualChatModels.size > 0 ? { manualChatModels: catalog.manualChatModels } : {},
       modelErrors: catalog?.modelErrors ?? new Map(),
       ...piProvider === undefined ? {} : { piProvider },
       ...catalogError === undefined ? {} : { catalogError },

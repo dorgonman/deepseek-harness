@@ -69,6 +69,28 @@ describe('current event admission at EOF', () => {
     }
   })
 
+  it('preserves a historical ignorable request admission receipt through reopen and append', async () => {
+    const event = {
+      type: 'request/admission', seq: 1, time: 2, ignorable: true,
+      data: {
+        turn: 1, step: 1, provider: 'mock', model: 'mock', contextWindow: 256,
+        inputTokens: 100, completionMaxTokens: 32, completionSource: 'explicit',
+      },
+    }
+    const bytes = Buffer.from(prefix + JSON.stringify(event) + '\n')
+    const path = await store(bytes)
+    const writer = await ctx.sessionPersistence.open(id, 'write')
+    try {
+      expect((await writer.read()).events).toEqual([start, event])
+      await writer.append([{
+        type: 'turn/end', seq: SessionSeq(2), time: 3, data: { turn: 1, reason: { kind: 'completed' } },
+      }])
+    } finally {
+      await writer.close()
+    }
+    expect((await readFile(path)).subarray(0, bytes.length)).toEqual(bytes)
+  })
+
   it.each(obsoleteTypes)('retains ignorable %s through scanning and a provider append', async (type) => {
     const event = obsoleteEvent(type, true)
     const bytes = Buffer.from(prefix + JSON.stringify(event) + '\n')

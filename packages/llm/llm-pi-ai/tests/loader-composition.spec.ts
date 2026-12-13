@@ -79,6 +79,58 @@ async function loadComposition(): Promise<{ ctx: Context; settingsPath: string }
 }
 
 describe('llm-pi-ai real dormant composition', () => {
+  it('keeps pending declarations through credential loss, reason edits and explicit promotion', { timeout: 30_000 }, async () => {
+    const server = await mockServer([{ events: textEvents }])
+    const { ctx, settingsPath } = await loadComposition()
+    const provider = 'mixed'
+    const model = 'exact-id'
+    const route = { provider, model }
+    const observed = vi.fn()
+    ctx.on('llm/request-admission', observed)
+    const write = async (reason: string | undefined, key: string) => {
+      await writeFile(settingsPath, [
+        '- id: llm-pi-ai', '  config:', '    providers:',
+        '      future:', '        models:', '          - id: pending-only', '            pendingReason: Await hardware',
+        '      mixed:', '        api: openai-completions', `        baseURL: ${server.url}`, `        apiKeyEnv: ${key}`,
+        '        models:', '          - id: live', '          - id: exact-id', '            name: Exact edition',
+        ...reason === undefined ? ['            contextWindow: 4096'] : [`            pendingReason: ${reason}`], '',
+      ].join('\n'))
+      await vi.waitFor(async () => {
+        const info = await ctx.llm.resolveModelInfo(provider, model)
+        expect(info.description).toBe(reason)
+        expect(info.context?.contextWindow).toBe(reason === undefined ? 4096 : undefined)
+      }, { timeout: 5000 })
+    }
+    await write('Await draft pairing', 'PI_COMPOSITION_MISSING')
+    expect(await ctx.llm.listModels(provider)).toEqual([{
+      provider, id: model, name: 'Exact edition', description: 'Await draft pairing', badge: { text: 'Pending', tone: 'warning' },
+    }])
+    expect(await ctx.llm.resolveModelInfo('future', 'pending-only')).toEqual({
+      provider: 'future', id: 'pending-only', name: 'pending-only', description: 'Await hardware',
+    })
+    await expect(ctx.llm.prepareCall({ provider: 'future', model: 'pending-only' }))
+      .rejects.toMatchObject({ code: 'MODEL_PENDING' })
+    expect((await assemble(ctx, { ...route, messages: [] })).finish)
+      .toMatchObject({ kind: 'error', failure: { code: 'MODEL_PENDING' } })
+    expect(observed).not.toHaveBeenCalled()
+    expect((await assemble(ctx, { provider, model: 'live', messages: [] })).finish)
+      .toMatchObject({ kind: 'error', failure: { code: 'MISSING_CREDENTIAL' } })
+    await write('Await qualification', 'PI_COMPOSITION_MISSING')
+    expect(ctx.llm.modelPendingReason(provider, model)).toBe('Await qualification')
+    await write('Await qualification', 'PI_COMPOSITION_KEY')
+    await vi.waitFor(async () => {
+      expect((await ctx.llm.listModels(provider)).map(entry => entry.id)).toEqual(['live', model])
+    }, { timeout: 5000 })
+    await expect(ctx.llm.prepareCall(route)).rejects.toMatchObject({
+      code: 'MODEL_PENDING', message: 'Model "mixed/exact-id" is pending. Await qualification',
+    })
+    expect(server.requests).toHaveLength(0)
+    await write(undefined, 'PI_COMPOSITION_KEY')
+    expect(ctx.llm.modelPendingReason(provider, model)).toBeUndefined()
+    expect((await assemble(ctx, { ...route, messages: [] })).finish).toEqual({ kind: 'stop' })
+    expect(server.requests).toHaveLength(1)
+  })
+
   it('dispatches header contributors through the Loader-mounted adapter', async () => {
     const server = await mockServer([{ events: textEvents }])
     const { ctx, settingsPath } = await loadComposition()

@@ -63,6 +63,45 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
   }
 }
 
+/**
+ * One turn handed to the agent's turn owner.
+ */
+export interface AgentTurnContext {
+  /** The agent whose turn runs; its session receives the turn's durable events. */
+  readonly agent: Agent
+  /** The durable turn number this turn owns. */
+  readonly turn: number
+  /** The durable step number this turn's tool lifecycle owns. */
+  readonly step: number
+  /** Aborted when the agent is cancelled or disposed while the turn runs. */
+  readonly signal: AbortSignal
+  /**
+   * Claim the pending input for this turn.
+   *
+   * The claim is durable: the claimed messages leave the inbox and return to
+   * it when the turn ends before it consumes them.
+   * @returns the claimed messages, in claim order.
+   */
+  claim(): readonly UserMessage[]
+}
+
+/**
+ * The owner that runs one agent's turns.
+ *
+ * The native model loop owns turns by default. An external agent replaces that
+ * owner for the sessions bound to it: the owner claims the pending input,
+ * drives the external agent, and records what that agent reports in the
+ * agent's session.
+ */
+export interface AgentTurnOwner {
+  /**
+   * Run one turn to its terminal state.
+   * @param context - the agent, the turn and step numbers, the cancellation signal, and the claim.
+   * @returns whether another turn follows immediately.
+   */
+  runTurn(context: AgentTurnContext): Promise<boolean>
+}
+
 /** Turn and step positions recorded in a Session. */
 export interface TurnBoundaryProjection {
   /** Seq of the open turn's `turn/start`, or null between turns. */

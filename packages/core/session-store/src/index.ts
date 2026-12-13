@@ -197,7 +197,11 @@ function snapshotAppend(
 /** Construct and validate one live event from detached inputs. */
 function createAppendEvent(snapshot: ReturnType<typeof snapshotAppend>, seq: SessionSeq): SessionEvent {
   const { type, data, surface } = snapshot
-  const event = deepFreeze({ type, seq, time: Date.now(), data, ...surface } as SessionEvent)
+  const event = deepFreeze({
+    type, seq, time: Date.now(), data, ...surface,
+    // Admission receipts are informational and do not affect log reconstruction.
+    ...type === 'request/admission' ? { ignorable: true } : {},
+  } as SessionEvent)
   validateSessionEventData(event, `session event "${type}" at seq ${seq}`)
   return event
 }
@@ -625,6 +629,26 @@ export class SessionStore extends Service implements SessionStoreInterface {
 
   constructor(ctx: Context) {
     super(ctx, 'sessions')
+    ctx.on('llm/request-admission', (receipt) => {
+      const {
+        sessionId, requestId, attemptId, provider, model, purpose, contextWindow, completionSource, price, verdict,
+      } = receipt
+      if (sessionId === undefined || contextWindow === undefined || completionSource === undefined
+        || price === undefined || verdict === 'unverified') return
+      this.get(sessionId)?.append('request/admission', {
+        requestId,
+        ...attemptId === undefined ? {} : { attemptId },
+        provider,
+        model,
+        ...purpose === undefined ? {} : { purpose },
+        contextWindow,
+        completionSource,
+        price,
+        ...verdict === 'accepted'
+          ? { verdict, reason: 'within-window' }
+          : { verdict, reason: 'context-window-exceeded' },
+      })
+    })
     ctx.inject(['typert'], (typeCtx) => {
       typeCtx.typert.lookups.register('session', {
         parameter: 'session',
@@ -754,7 +778,7 @@ export class SessionStore extends Service implements SessionStoreInterface {
     }
   }
 
-  async flush(session: SessionInterface): Promise<boolean> {
+  async flush(session: SessionInterface, expectedWriter?: object): Promise<boolean> {
     const { carrier } = this.liveEntryFor(session)
     const callbackArgs: unknown[] = [session]
     const callbacks = collectSessionCallbacks(this.ctx, [carrier, 'session/flush', session])
@@ -770,7 +794,8 @@ export class SessionStore extends Service implements SessionStoreInterface {
     }))
     const failure = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
     if (failure !== undefined) throw failure.reason
-    return callbacks.length > 0
+    if (expectedWriter === undefined) return callbacks.length > 0
+    return results.some(result => result.status === 'fulfilled' && result.value === expectedWriter)
   }
 
   /** Return the exact live entry; detached/prepared objects reject. */

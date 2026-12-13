@@ -1,4 +1,4 @@
-/** Reject maintained references to repository commits and the disallowed organization URL. */
+/** Reject maintained commit references except immutable dependency pins in generated lockfiles. */
 
 import { execFileSync } from 'node:child_process'
 import { lstatSync, readFileSync, readlinkSync } from 'node:fs'
@@ -32,13 +32,29 @@ function isMaintained(file: string): boolean {
   return !excludedPrefixes.some(prefix => file.startsWith(prefix))
 }
 
+function isGeneratedLockPin(file: string, line: string, candidate: string): boolean {
+  const escapedCandidate = candidate.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  if (file === 'pnpm-lock.yaml') {
+    const resolution = /\bresolution:\s*\{([^}]*)\}/.exec(line)?.[1]
+    return resolution !== undefined
+      && new RegExp(`\\bcommit:\\s*${escapedCandidate}(?=[,}\\s]|$)`, 'i').test(resolution)
+  }
+  if (file === 'python/sdk/uv.lock') {
+    const source = /\bsource\s*=\s*\{([^}]*)\}/.exec(line)?.[1]
+    return source !== undefined
+      && /\bgit\s*=\s*"[^"]+"/.test(source)
+      && new RegExp(`(?:#|\\brev\\s*=\\s*")${escapedCandidate}(?="|$)`, 'i').test(source)
+  }
+  return false
+}
+
 /**
  * Inspect a maintained source file against known commit identifiers.
  * @param file - Repository-relative path used in diagnostics and exclusions.
  * @param source - File text or a symlink's stored target.
  * @param commits - Lowercase, unambiguous full or abbreviated commit identifiers.
- * @returns One finding per line and reference kind; digests and other Git object types are accepted.
- * Decimal-only tokens are ignored, including actual commit identifiers.
+ * @returns One finding per line and reference kind; immutable lockfile pins and decimal-only
+ *   tokens are accepted, as are digests and other Git object types.
  */
 export function findRepositoryReferences(
   file: string,
@@ -51,7 +67,10 @@ export function findRepositoryReferences(
     if (organizationUrl.test(canonicalReferenceText(line).replace(kitRepositoryUrl, ''))) {
       references.push({ file, line: index + 1, kind: 'organization-url' })
     }
-    if ([...line.matchAll(commitCandidate)].some(match => commits.has(match[0].toLowerCase()))) {
+    if ([...line.matchAll(commitCandidate)].some((match) => {
+      const candidate = match[0].toLowerCase()
+      return commits.has(candidate) && !isGeneratedLockPin(file, line, candidate)
+    })) {
       references.push({ file, line: index + 1, kind: 'commit-hash' })
     }
   }
@@ -136,7 +155,8 @@ export function repositoryCommits(repoRoot: string, sources: Iterable<string>): 
 /**
  * Scan tracked and nonignored new files using only the local Git object database.
  * @param repoRoot - Working tree whose files and Git objects are inspected.
- * @returns Prohibited references outside vendor and frozen Agent Notes; absent shallow-history objects cannot match.
+ * @returns Prohibited references outside vendor and frozen Agent Notes. Immutable dependency
+ *   pins and absent shallow-history objects cannot match.
  */
 export function scanRepositoryReferences(repoRoot: string): RepositoryReference[] {
   const sources = readMaintainedFiles(repoRoot)

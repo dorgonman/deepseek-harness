@@ -142,10 +142,27 @@ measure(session: Session, requestHeader?: EpochHeader): TokenMeasurement
  * @param message - message to price without mutation.
  * @returns content and role-framing tokens under the fixed service heuristic.
  */
-estimateMessage(message: Message): number
+estimateMessage(message: RequestMessage): number
+
+/**
+ * Heuristically price model-visible tool schemas (instance face of the pure
+ * `estimateToolSchemasTokens` export from `estimate.ts`).
+ * @param tools - tool schemas to price without mutation.
+ * @returns tool-schema tokens under the fixed service heuristic.
+ */
+estimateTools(tools: readonly ToolSchema[] | undefined): number
+
+/**
+ * Estimate input tokens for the projected request sent to the adapter.
+ * @param messages - messages with files and text-only image substitutions already projected.
+ * @param tools - tool declarations sent with the request.
+ * @param pricing - image pricing from the prepared route, when declared.
+ * @returns estimated input tokens with declared visual charges where available.
+ */
+estimateRequest( messages: readonly RequestMessage[], tools: readonly ToolSchema[] | undefined, pricing?: LlmImageRequestPricing, ): number
 ```
 
-Types: [EpochHeader](session.zh.md) · [Message](llm-streaming.zh.md) · [Session](session.zh.md)
+Types: [EpochHeader](session.zh.md) · [LlmImageRequestPricing](llm-streaming.zh.md) · [RequestMessage](llm-streaming.zh.md) · [Session](session.zh.md) · [ToolSchema](tools.zh.md)
 
 Source: [`packages/llm/token-meter/src/index.ts`](../../packages/llm/token-meter/src/index.ts)
 <!-- END GENERATED cordis-surface -->

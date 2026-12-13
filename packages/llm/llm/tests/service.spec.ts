@@ -9,6 +9,7 @@ import LlmRuntime, {
   isContextWindowExceededError,
   isQuotaExceededError,
   LlmAdapter,
+  LlmAttemptId,
   LlmError,
   type ProviderRequestId,
   type ReasoningEffortId,
@@ -17,6 +18,7 @@ import LlmRuntime, {
   createMessage,
   createDeveloperMessage,
   createUserMessage,
+  markAgentLoopRequest,
 } from '@deepseek-ai/dsh-llm'
 import type {
   LlmCallConfig,
@@ -25,7 +27,9 @@ import type {
   LlmModelInfo,
   LlmModelReasoningInfo,
   LlmProviderInfo,
+  LlmRequestAdmission,
   LlmResolvedModelInfo,
+  PreparedAdapterCall,
   SystemPromptUpdate,
 } from '@deepseek-ai/dsh-llm'
 
@@ -1291,6 +1295,149 @@ describe('LlmRuntime', () => {
     expect(Object.isFrozen(prepared.inputModalities)).toBe(true)
     await collect(prepared.stream({ ...prepared.config, messages: [] }))
     expect(dispatched).toBe('first')
+  })
+
+  it.each([
+    { inputTokens: 9, verdict: 'accepted', reason: 'within-window', dispatched: true },
+    { inputTokens: 10, verdict: 'refused', reason: 'context-window-exceeded', dispatched: false },
+  ] as const)('checks final priced input $inputTokens against the window before transport', async (expected) => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    const receipts: LlmRequestAdmission[] = []
+    ctx.on('llm/request-admission', (receipt) => { receipts.push(receipt) })
+    let generation = 'first'
+    let legacyDispatches = 0
+    let pricedDispatches = 0
+    const seen: GenerateOptions[] = []
+    const projectionId = `sha256:${'a'.repeat(64)}`
+    const adapter = new class extends ScriptedAdapter {
+      override prepareCall(provider: string, model: string): Promise<PreparedAdapterCall> {
+        const captured = generation
+        return Promise.resolve({
+          model: {
+            provider, id: model, name: model, inputModalities: ['text'],
+            context: { contextWindow: 15 }, defaultMaxTokens: 4,
+          },
+          stream: (options) => {
+            legacyDispatches++
+            return super.stream(options)
+          },
+          preparePricedRequest: (options) => {
+            seen.push(options)
+            return Promise.resolve({
+              price: {
+                assurance: 'exact', pricingIdentity: 'tokenizer+template@1', generation: captured,
+                projectionId, inputTokens: expected.inputTokens, completionTokens: 4, marginTokens: 2,
+              },
+              stream: () => {
+                expect(receipts).toHaveLength(1)
+                pricedDispatches++
+                return super.stream(options)
+              },
+            })
+          },
+        })
+      }
+    }(SCRIPT)
+    ctx.llm.registerAdapter(['route'], adapter)
+    const prepared = await ctx.llm.prepareCall({ provider: 'route', model: 'model' })
+    generation = 'second'
+    const attachment = {
+      attachmentId: brandString<AttachmentId>(`sha256:${'b'.repeat(64)}`),
+      mediaType: 'image/png' as const,
+      bytes: 3,
+      width: 1,
+      height: 1,
+    }
+    const attemptId = LlmAttemptId('session:1')
+    const chunks = await collect(prepared.stream(markAgentLoopRequest({
+      ...prepared.config,
+      messages: [createUserMessage({ content: [{ type: 'image', attachment }], source: { kind: 'test' } })],
+    }, attemptId)))
+    expect(seen[0]?.messages[0]?.content).toEqual([{
+      type: 'text', text: '[image omitted because this model accepts text only; attachment sha256:bbbbbbbb]',
+    }])
+    expect(legacyDispatches).toBe(0)
+    expect(pricedDispatches).toBe(expected.dispatched ? 1 : 0)
+    expect(receipts[0]?.requestId).toMatch(/^[0-9a-f-]{36}$/)
+    expect(receipts).toEqual([{
+      requestId: receipts[0]?.requestId, attemptId,
+      provider: 'route', model: 'model', contextWindow: 15, completionTokens: 4, completionSource: 'adapter-default',
+      price: {
+        assurance: 'exact', pricingIdentity: 'tokenizer+template@1', generation: 'first',
+        projectionId, inputTokens: expected.inputTokens, completionTokens: 4, marginTokens: 2,
+      },
+      verdict: expected.verdict, reason: expected.reason,
+    }])
+    expect(chunks).toEqual(expected.dispatched ? SCRIPT : [{
+      type: 'finish',
+      reason: { kind: 'error', failure: {
+        code: 'CONTEXT_WINDOW_EXCEEDED',
+        message: 'priced request exceeds the selected model context window',
+      } },
+    }])
+  })
+
+  it('dispatches an unsupported pricing shape with an explicitly unverified receipt', async () => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    const receipts: LlmRequestAdmission[] = []
+    ctx.on('llm/request-admission', () => { throw new Error('observer failure') })
+    ctx.on('llm/request-admission', (receipt) => { receipts.push(receipt) })
+    const adapter = new class extends ScriptedAdapter {
+      override async prepareCall(provider: string, model: string): Promise<PreparedAdapterCall> {
+        return { ...await super.prepareCall(provider, model), preparePricedRequest: () => Promise.resolve(undefined) }
+      }
+    }(SCRIPT)
+    ctx.llm.registerAdapter(['route'], adapter)
+    expect(await collect(ctx.llm.stream({ provider: 'route', model: 'model', messages: [], maxTokens: 9 }))).toEqual(SCRIPT)
+    expect(receipts[0]?.requestId).toMatch(/^[0-9a-f-]{36}$/)
+    expect(receipts).toEqual([{
+      requestId: receipts[0]?.requestId, provider: 'route', model: 'model', completionTokens: 9, completionSource: 'explicit',
+      verdict: 'unverified', reason: 'pricing-unavailable',
+    }])
+  })
+
+  it.each(['changed-cap', 'cancelled'] as const)('does not dispatch invalid pricing evidence (%s)', async (scenario) => {
+    const ctx = new Context()
+    await ctx.plugin(LlmRuntime)
+    const abort = new AbortController()
+    let dispatches = 0
+    const adapter = new class extends ScriptedAdapter {
+      override prepareCall(provider: string, model: string): Promise<PreparedAdapterCall> {
+        return Promise.resolve({
+          model: { provider, id: model, name: model, context: { contextWindow: 100 } },
+          stream: (options) => {
+            dispatches++
+            return super.stream(options)
+          },
+          preparePricedRequest: (options) => {
+            if (scenario === 'cancelled') abort.abort()
+            return Promise.resolve({
+              price: {
+                assurance: 'upper-bound', pricingIdentity: 'bound@1', generation: 'test',
+                projectionId: `sha256:${'f'.repeat(64)}`, inputTokens: 1, completionTokens: 2, marginTokens: 0,
+              },
+              stream: () => {
+                dispatches++
+                return super.stream(options)
+              },
+            })
+          },
+        })
+      }
+    }(SCRIPT)
+    ctx.llm.registerAdapter(['route'], adapter)
+    const chunks = await collect(ctx.llm.stream({
+      provider: 'route', model: 'model', messages: [], maxTokens: 3, signal: abort.signal,
+    }))
+    expect(chunks).toMatchObject([{
+      type: 'finish',
+      reason: scenario === 'cancelled'
+        ? { kind: 'aborted' }
+        : { kind: 'error', failure: { code: 'INVALID_PREPARED_CALL' } },
+    }])
+    expect(dispatches).toBe(0)
   })
 
   it('projects historical images to stable text only after the loop-visible waterfall', async () => {

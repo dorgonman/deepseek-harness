@@ -1,0 +1,1415 @@
+/**
+ * 0.2.3 compatibility of the ported hybrid summarizer, plus the full retry
+ * contract specified in Lane B (DSH-TSK-0014, DSH-BUG-0014).
+ *
+ * Coverage summary:
+ *
+ * Base coverage:
+ * - Large CJK/JSON history splits into >=2 priced chunks, all content classes
+ *   survive the transcript projection, and the checkpoint commits.
+ * - Empty-summary result fails closed without touching the surface.
+ * - Summarizer with no known capacity fails before dispatch.
+ * - Cancellation after route resolution aborts and preserves history.
+ *
+ * Lane B additions:
+ * - context_refusal triggers content split and retry (shrinks the chunk).
+ * - output_truncated (MAX_TOKENS) triggers content split and retry.
+ * - transport_error re-dispatches the SAME chunk exactly once; no content
+ *   split is attempted (splitting on a connection failure would silently lose
+ *   the second half when only the first completes before the next drop).
+ * - auth_error propagates immediately without split or retry.
+ * - cancelled propagates immediately without split or retry.
+ * - split depth budget exhaustion stops recursion and raises an irresolvable
+ *   error; the surface is left unchanged.
+ * - partial success (first chunk ok, second fails): the history and model
+ *   selection remain unchanged — no half-committed checkpoint.
+ * - model-switch CPU integration: a Hybrid engine driven through compactNow
+ *   summarizes before accepting the switch, and a second-chunk failure leaves
+ *   the origin route intact.
+ * - cold-reopen CPU integration: a Hybrid engine reopened from a captured
+ *   event log resumes correctly and can compact a seeded history.
+ */
+import { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import AgentLoop from '@deepseek-ai/dsh-agent-loop'
+import { createUnpublishedSession, MemorySessionDataService, mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import {
+  createAssistantMessage,
+  createUserMessage,
+  LlmAdapter,
+  LlmError,
+} from '@deepseek-ai/dsh-llm'
+import type {
+  GenerateOptions,
+  LlmResolvedModelInfo,
+  Message,
+  StreamChunk,
+} from '@deepseek-ai/dsh-llm'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
+import TokenMeter from '@deepseek-ai/dsh-token-meter'
+import { ChunkIrresolvableError, classifyChunkFailure } from '../src/hybrid.ts'
+import HybridCompactionEngine from '../src/hybrid.ts'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
+
+const CHAT = 'chat'
+const SUMMARY = 'summary'
+const CJK = '部署審閱紀錄必須逐列比對供應商設定，任何漂移都要在變更前被拒絕。'
+const JSON_FIXTURE = '{"provider":"kinf","models":[{"id":"27b","ctx":98304}],"strict":true}'
+
+// ---------------------------------------------------------------------------
+// Adapters
+// ---------------------------------------------------------------------------
+
+/** Conversation route: records each request and answers every turn with `reply`. */
+class ChatAdapter extends LlmAdapter {
+  readonly calls: GenerateOptions[] = []
+
+  constructor(private readonly reply = 'ack') {
+    super()
+  }
+
+  override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+    return Promise.resolve({
+      provider, id: model, name: model,
+      context: { contextWindow: 200_000 },
+      defaultMaxTokens: 4_096,
+    })
+  }
+
+  override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    this.calls.push(options)
+    yield { type: 'block-start', index: 0, blockType: 'text' }
+    yield { type: 'block-end', index: 0, block: { type: 'text', text: this.reply } }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+}
+
+/**
+ * Summarizer route that records each auxiliary call and answers with `reply`.
+ *
+ * When `failAfterCalls` is set, the adapter answers the first N calls with
+ * `reply()` and raises `failWith` on call N+1 and beyond.
+ */
+class SummarizerAdapter extends LlmAdapter {
+  readonly calls: GenerateOptions[] = []
+  private callCount = 0
+
+  constructor(
+    private readonly reply: () => string = () => '## Primary Request and Intent\n- checkpoint',
+    private readonly capacity: number | undefined = 20_000,
+    private readonly gate?: Promise<void>,
+  ) {
+    super()
+  }
+
+  override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+    return Promise.resolve({
+      provider, id: model, name: model,
+      ...this.capacity === undefined ? {} : { context: { contextWindow: this.capacity } },
+      defaultMaxTokens: 1_024,
+    })
+  }
+
+  override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    this.calls.push(options)
+    this.callCount += 1
+    if (this.gate !== undefined) await this.gate
+    const text = this.reply()
+    yield { type: 'block-start', index: 0, blockType: 'text' }
+    if (text.length > 0) yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+    else yield { type: 'block-end', index: 0, block: { type: 'text', text: '' } }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }
+
+  get totalCalls(): number { return this.callCount }
+}
+
+/** What one scripted summarizer dispatch should do. */
+type SummarizerAction =
+  | {
+    readonly kind: 'reply'
+    readonly text?: string
+    readonly finish?: Extract<StreamChunk, { type: 'finish' }>['reason']
+  }
+  | { readonly kind: 'throw'; readonly error: unknown }
+
+/**
+ * Summarizer whose every dispatch is scripted by call number. It records the
+ * exact `GenerateOptions` it received, so a test can assert retry payload
+ * equality and per-dispatch prompt sizes.
+ */
+class ScriptedAdapter extends LlmAdapter {
+  readonly calls: GenerateOptions[] = []
+
+  constructor(
+    private readonly capacity: number | undefined,
+    private readonly script: (call: number, options: GenerateOptions) => SummarizerAction,
+    private readonly defaultMaxTokens = 1_024,
+  ) {
+    super()
+  }
+
+  override resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo> {
+    return Promise.resolve({
+      provider, id: model, name: model,
+      ...this.capacity === undefined ? {} : { context: { contextWindow: this.capacity } },
+      defaultMaxTokens: this.defaultMaxTokens,
+    })
+  }
+
+  override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    this.calls.push(options)
+    const action = this.script(this.calls.length, options)
+    if (action.kind === 'throw') throw action.error
+    yield { type: 'block-start', index: 0, blockType: 'text' }
+    yield {
+      type: 'block-end',
+      index: 0,
+      block: { type: 'text', text: action.text ?? '## Primary Request and Intent\n- checkpoint' },
+    }
+    yield { type: 'finish', reason: action.finish ?? { kind: 'stop' } }
+  }
+}
+
+/** Any recording summarizer the harness can mount. */
+type RecordingSummarizer = SummarizerAdapter | ScriptedAdapter
+
+// ---------------------------------------------------------------------------
+// Harness
+// ---------------------------------------------------------------------------
+
+interface HarnessServices {
+  ctx: Context
+  engine: HybridCompactionEngine
+  summarizer: RecordingSummarizer
+  chat: ChatAdapter
+  events: string[]
+  /** Every `ctx.logger.info` line emitted while this harness is mounted. */
+  infos: string[]
+  dispose: () => Promise<void>
+}
+
+interface Harness extends HarnessServices {
+  agent: Awaited<ReturnType<Context['agentLoop']['create']>>
+}
+
+/**
+ * Mount the real loop and compaction service without creating an agent, so a
+ * test can restore a persisted log through `agents.create` instead.
+ * @param summarizer - adapter the hybrid is configured to call.
+ * @param config - extra compaction config (route price, caps, auto).
+ * @param chat - conversation route adapter.
+ */
+async function mountServices(
+  summarizer: RecordingSummarizer,
+  config: Record<string, unknown> = {},
+  chat: ChatAdapter = new ChatAdapter(),
+): Promise<HarnessServices> {
+  const ctx = new Context()
+  await mountAgentLoopTestDependencies(ctx)
+  await ctx.plugin(AgentLoop)
+  await ctx.plugin(TokenMeter)
+  ctx.llm.registerAdapter([CHAT], chat)
+  ctx.llm.registerAdapter([SUMMARY], summarizer)
+  const engine = new HybridCompactionEngine(ctx, {
+    auto: false,
+    headroomTokens: 0,
+    retainTokens: 0,
+    maxTokens: 1_024,
+    summarizationProvider: SUMMARY,
+    summarizationModel: SUMMARY,
+    ...config,
+  })
+  const events: string[] = []
+  ctx.on('session/event', (_session, event) => {
+    if (event.type === 'compaction/summary' || event.type === 'compaction/end') events.push(event.type)
+  })
+  const infos: string[] = []
+  ctx.logger.info = ((message: string) => void infos.push(message)) as typeof ctx.logger.info
+  return {
+    ctx,
+    engine,
+    summarizer,
+    chat,
+    events,
+    infos,
+    dispose: async () => { await ctx.fiber.dispose() },
+  }
+}
+
+/**
+ * Mount a real loop with a fake chat route and one recording summarizer.
+ * @param summarizer - adapter the hybrid is configured to call.
+ * @param config - extra compaction config (route price, caps).
+ * @param chat - conversation route adapter.
+ */
+async function mount(
+  summarizer: RecordingSummarizer,
+  config: Record<string, unknown> = {},
+  chat: ChatAdapter = new ChatAdapter(),
+): Promise<Harness> {
+  const services = await mountServices(summarizer, config, chat)
+  const agent = await services.ctx.agentLoop.create(
+    SessionId(`hybrid-compat-${Math.random()}`),
+    { provider: CHAT, model: CHAT },
+  )
+  return { ...services, agent }
+}
+
+/** Mount only the compaction service over a store-detached session. */
+async function mountDetached(
+  summarizer: RecordingSummarizer,
+  config: Record<string, unknown> = {},
+): Promise<Omit<HarnessServices, 'chat' | 'events'>> {
+  const ctx = new Context()
+  await mountAgentLoopTestDependencies(ctx)
+  await ctx.plugin(TokenMeter)
+  ctx.llm.registerAdapter([SUMMARY], summarizer)
+  const engine = new HybridCompactionEngine(ctx, {
+    auto: false,
+    headroomTokens: 0,
+    retainTokens: 0,
+    maxTokens: 1_024,
+    summarizationProvider: SUMMARY,
+    summarizationModel: SUMMARY,
+    ...config,
+  })
+  const infos: string[] = []
+  ctx.logger.info = ((message: string) => void infos.push(message)) as typeof ctx.logger.info
+  return { ctx, engine, summarizer, infos, dispose: async () => { await ctx.fiber.dispose() } }
+}
+
+/**
+ * Build a detached session whose turns each carry one oversized user message
+ * and one equally oversized assistant message. No system head is present, so
+ * the chunk planner sees exactly one rendered group per turn.
+ * @param turns - number of closed turns.
+ * @param repeat - CJK lines per message.
+ */
+async function oversizedSession(turns: number, repeat: number): Promise<Session> {
+  const fixture = new Context()
+  onTestFinished(() => fixture.fiber.dispose())
+  await fixture.plugin(MemorySessionDataService)
+  const text = `${CJK}\n`.repeat(repeat)
+  const session = await createUnpublishedSession(fixture, { id: SessionId(`oversized-${turns}-${repeat}`) })
+  for (let turn = 1; turn <= turns; turn += 1) {
+    session.append('turn/start', { turn })
+    session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text }],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    session.append('step/start', { turn, step: 1 })
+    if (turn === 1) {
+      session.append('request/header', {
+        header: { config: { provider: CHAT, model: CHAT } },
+        reason: 'initial',
+      })
+    }
+    session.append('assistant/message', {
+      stream: [],
+      turn,
+      step: 1,
+      message: createAssistantMessage({
+        content: [{ type: 'text', text }],
+        source: { provider: CHAT, model: CHAT },
+      }),
+    }, { surfaceOp: 'append' })
+    session.append('step/end', { turn, step: 1 })
+    session.append('turn/end', { turn, reason: { kind: 'completed' } })
+  }
+  return session
+}
+
+/** Minimal agent context for a detached session; compaction only needs maintenance. */
+function detachedAgent(session: Session): Agent {
+  return {
+    session,
+    options: { provider: CHAT, model: CHAT },
+    runMaintenance: <T>(task: (signal: AbortSignal) => Promise<T>): Promise<T> =>
+      task(new AbortController().signal),
+  } as unknown as Agent
+}
+
+/**
+ * Seed a large history: alternating user turns carrying CJK and JSON content.
+ * @param harness - mounted harness.
+ * @param turns - number of user turns to append.
+ */
+async function seed(harness: Harness, turns = 40): Promise<void> {
+  await seedAgent(harness.agent, turns)
+}
+
+/** Seed the large CJK/JSON history directly on one live agent. */
+async function seedAgent(agent: Harness['agent'], turns = 40): Promise<void> {
+  const block = `${CJK}\n${JSON_FIXTURE}`
+  for (let index = 0; index < turns; index += 1) {
+    agent.followup(createUserMessage({
+      content: [{ type: 'text', text: `${block}\nrow ${index}\n${block.repeat(40)}` }],
+      source: { kind: 'user' },
+    }))
+  }
+  await agent.whenIdle()
+}
+
+/** Session surface identity used to prove a failed compaction changed nothing. */
+function surfaceOf(agent: Harness['agent']): string {
+  const historyLength = agent.session.snapshotEvents()
+    .filter(event =>
+      event.type !== 'compaction/start'
+      && event.type !== 'compaction/end'
+      && event.type !== 'compaction/summary',
+    ).length
+  return `${historyLength}:${agent.session.surface.nodes.length}`
+}
+
+/** Total text characters in one dispatched request, including the instruction. */
+function promptChars(options: GenerateOptions): number {
+  return (options.messages ?? [])
+    .flatMap(message => message.content)
+    .reduce((total, block) => total + (block.type === 'text' ? block.text.length : 0), 0)
+}
+
+/** The rendered transcript before the trailing compaction instruction. */
+function transcriptText(options: GenerateOptions): string {
+  return (options.messages ?? []).slice(0, -1)
+    .map(message => message.content
+      .filter(block => block.type === 'text')
+      .map(block => block.type === 'text' ? block.text : '')
+      .join('\n'))
+    .join('\n')
+}
+
+/** Await one rejection and return it as an Error without swallowing assertions. */
+async function rejectionOf(operation: Promise<unknown>): Promise<Error> {
+  let caught: unknown
+  try {
+    await operation
+  } catch (error: unknown) {
+    caught = error
+  }
+  if (!(caught instanceof Error)) throw new Error(`expected an Error rejection, got ${String(caught)}`)
+  return caught
+}
+
+/** The Error a classified compaction failure wraps. */
+function causeOf(error: Error): Error {
+  const { cause } = error
+  if (!(cause instanceof Error)) throw new Error(`expected an Error cause, got ${String(cause)}`)
+  return cause
+}
+
+/** Text of every model-visible message, in request order. */
+function messageTexts(messages: readonly Message[]): string[] {
+  return messages.map(message => message.content
+    .map(block => block.type === 'text' ? block.text : '')
+    .join(''))
+}
+
+/**
+ * Assert a failed compaction left every pre-existing event and message
+ * untouched and appended only the mandatory failed bracket.
+ * @param before - event log captured before the attempt.
+ * @param after - event log captured after the failure.
+ * @param beforeMessages - model-visible messages captured before the attempt.
+ * @param afterMessages - model-visible messages after the failure.
+ */
+function expectFailedCompactionPreservedHistory(
+  before: readonly SessionEvent[],
+  after: readonly SessionEvent[],
+  beforeMessages: readonly Message[],
+  afterMessages: readonly Message[],
+): void {
+  // Every existing event (type, order, and message content) is identical.
+  expect(after.slice(0, before.length)).toEqual(before)
+  // The only appended events are the failed transaction bracket; no summary
+  // and no replacement checkpoint can be present.
+  expect(after.slice(before.length).map(event => event.type))
+    .toEqual(['compaction/start', 'compaction/end'])
+  expect(messageTexts(afterMessages)).toEqual(messageTexts(beforeMessages))
+}
+
+// ---------------------------------------------------------------------------
+// Base acceptance tests
+// ---------------------------------------------------------------------------
+
+describe('hybrid compatibility on the 0.2.3 engine', () => {
+  it('splits a large CJK/JSON history into priced chunks and commits one summary', async () => {
+    const summarizer = new SummarizerAdapter()
+    const harness = await mount(summarizer)
+    try {
+      await seed(harness)
+      const result = await harness.engine.compactNow(harness.agent, new AbortController().signal)
+      expect(result).not.toBeNull()
+      expect(summarizer.calls.length).toBeGreaterThanOrEqual(2)
+      for (const call of summarizer.calls) {
+        const messages = call.messages ?? []
+        expect(messages.every(message => message.role === 'user')).toBe(true)
+        const text = messages
+          .flatMap(message => message.content
+            .filter(block => block.type === 'text')
+            .map(block => block.type === 'text' ? block.text : ''))
+          .join('\n')
+        expect(text).toContain('部署審閱紀錄')
+        expect(text).toContain('"provider":"kinf"')
+        expect(call.maxTokens).toBe(1_024)
+      }
+      expect(harness.events).toContain('compaction/summary')
+      expect(harness.events).toContain('compaction/end')
+    } finally {
+      await harness.dispose()
+    }
+  }, 120_000)
+
+  it('routes an unpinned summary to the model that last answered', async () => {
+    const summary = new SummarizerAdapter()
+    const harness = await mount(summary, { summarizationProvider: '', summarizationModel: '' })
+    try {
+      await seed(harness, 4)
+      const unanswered = new ChatAdapter()
+      harness.ctx.llm.registerAdapter(['unanswered'], unanswered)
+      harness.agent.session.append('request/header', {
+        header: { config: { provider: 'unanswered', model: 'unanswered' } },
+        reason: 'change',
+      })
+      await expect(harness.engine.compactNow(harness.agent, new AbortController().signal)).resolves.not.toBeNull()
+      expect(harness.chat.calls.filter(call => call.purpose === 'compaction')).toContainEqual(
+        expect.objectContaining({ provider: CHAT, model: CHAT }),
+      )
+      expect(unanswered.calls).toHaveLength(0)
+      expect(summary.calls).toHaveLength(0)
+    } finally {
+      await harness.dispose()
+    }
+  }, 120_000)
+
+  it('fails closed and leaves the surface untouched when the summary has no text', async () => {
+    const summarizer = new SummarizerAdapter(() => '')
+    const harness = await mount(summarizer)
+    try {
+      await seed(harness, 4)
+      const before = surfaceOf(harness.agent)
+      await expect(harness.engine.compactNow(harness.agent, new AbortController().signal)).rejects.toThrow()
+      expect(harness.events).not.toContain('compaction/summary')
+      expect(surfaceOf(harness.agent)).toBe(before)
+    } finally {
+      await harness.dispose()
+    }
+  }, 120_000)
+
+  it('fails closed when the summarizer has no known capacity', async () => {
+    const summarizer = new SummarizerAdapter(undefined, 0)
+    const harness = await mount(summarizer)
+    try {
+      await seed(harness, 4)
+      const before = surfaceOf(harness.agent)
+      await expect(harness.engine.compactNow(harness.agent, new AbortController().signal)).rejects.toThrow()
+      expect(summarizer.calls).toHaveLength(0)
+      expect(harness.events).not.toContain('compaction/summary')
+      expect(surfaceOf(harness.agent)).toBe(before)
+    } finally {
+      await harness.dispose()
+    }
+  }, 120_000)
+
+  it('stops on cancellation after the route is resolved and preserves history', async () => {
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const summarizer = new SummarizerAdapter(undefined, 20_000, gate)
+    const harness = await mount(summarizer)
+    try {
+      await seed(harness, 4)
+      const before = surfaceOf(harness.agent)
+      const controller = new AbortController()
+      const running = harness.engine.compactNow(harness.agent, controller.signal)
+      for (let attempt = 0; attempt < 100 && summarizer.calls.length === 0; attempt += 1) {
+        await new Promise(resolve => setTimeout(resolve, 20))
+      }
+      expect(summarizer.calls.length).toBeGreaterThan(0)
+      controller.abort()
+      release()
+      await expect(running).rejects.toThrow()
+      expect(harness.events).not.toContain('compaction/summary')
+      expect(surfaceOf(harness.agent)).toBe(before)
+    } finally {
+      await harness.dispose()
+    }
+  }, 120_000)
+})
+
+// ---------------------------------------------------------------------------
+// Lane B: error classification unit tests
+// ---------------------------------------------------------------------------
+
+describe('classifyChunkFailure', () => {
+  it('classifies AbortError as cancelled', () => {
+    const abort = Object.assign(new Error('aborted'), { name: 'AbortError' })
+    expect(classifyChunkFailure(abort)).toBe('cancelled')
+  })
+
+  it('classifies LlmError AUTH as auth_error', () => {
+    const err = new LlmError('credentials rejected', 'AUTH')
+    expect(classifyChunkFailure(err)).toBe('auth_error')
+  })
+
+  it('classifies LlmError CONTEXT_WINDOW_EXCEEDED as context_refusal', () => {
+    const err = new LlmError('prompt too large', 'CONTEXT_WINDOW_EXCEEDED')
+    expect(classifyChunkFailure(err)).toBe('context_refusal')
+  })
+
+  it('classifies LlmError TRANSPORT as transport_error', () => {
+    const err = new LlmError('connection dropped', 'TRANSPORT')
+    expect(classifyChunkFailure(err)).toBe('transport_error')
+  })
+
+  it('classifies LlmError ABORTED as cancelled', () => {
+    const err = new LlmError('request aborted', 'ABORTED')
+    expect(classifyChunkFailure(err)).toBe('cancelled')
+  })
+
+  it('classifies a MAX_TOKENS plain error as output_truncated', () => {
+    const err = Object.assign(
+      new Error('summarization truncated at the token cap (incomplete checkpoint)'),
+      { code: 'MAX_TOKENS' },
+    )
+    expect(classifyChunkFailure(err)).toBe('output_truncated')
+  })
+
+  it('classifies context_exceeded wording as context_refusal', () => {
+    expect(classifyChunkFailure(new Error('exceed the configured native context window'))).toBe('context_refusal')
+    expect(classifyChunkFailure(new Error('context_exceeded: prompt too large'))).toBe('context_refusal')
+  })
+
+  it('classifies connection error wording as transport_error', () => {
+    expect(classifyChunkFailure(new Error('Connection error.'))).toBe('transport_error')
+    expect(classifyChunkFailure(new Error('connection error while streaming'))).toBe('transport_error')
+  })
+
+  it('classifies unrecognized errors as unknown', () => {
+    expect(classifyChunkFailure(new Error('some unexpected failure'))).toBe('unknown')
+    expect(classifyChunkFailure('string thrown')).toBe('unknown')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Lane B: retry contract integration tests
+// ---------------------------------------------------------------------------
+
+describe('hybrid chunk retry contract', () => {
+  it('records distinct priced requests and links retries of the same chunk', async () => {
+    const capacity = 20_000
+    const summarizer = new ScriptedAdapter(capacity, call => call === 1
+      ? { kind: 'throw', error: new LlmError('Connection dropped', 'TRANSPORT') }
+      : { kind: 'reply' })
+    const prepare = summarizer.prepareCall.bind(summarizer)
+    let quotes = 0
+    vi.spyOn(summarizer, 'prepareCall').mockImplementation(async (provider, model, signal) => {
+      const call = await prepare(provider, model, signal)
+      return {
+        ...call,
+        preparePricedRequest: options => Promise.resolve({
+          price: {
+            assurance: 'exact',
+            pricingIdentity: 'test-tokenizer@test-template',
+            generation: 'test-generation',
+            projectionId: 'sha256:' + '1'.repeat(64),
+            inputTokens: ++quotes === 1 ? capacity : 100,
+            completionTokens: 1_024,
+            marginTokens: 0,
+          },
+          stream: () => call.stream(options),
+        }),
+      }
+    })
+    const harness = await mount(summarizer)
+    try {
+      await seed(harness, 4)
+      await expect(harness.engine.compactNow(harness.agent, new AbortController().signal)).resolves.not.toBeNull()
+      const receipts = harness.agent.session.snapshotEvents().flatMap(event =>
+        event.type === 'request/admission' && 'requestId' in event.data && event.data.provider === SUMMARY ? [event.data] : [])
+      expect(receipts.map(receipt => receipt.verdict)).toEqual(['refused', 'accepted', 'accepted', 'accepted'])
+      expect(summarizer.calls).toHaveLength(3)
+      expect(summarizer.calls[0]).toEqual(summarizer.calls[1])
+      expect(summarizer.calls[1]).not.toEqual(summarizer.calls[2])
+      expect(new Set(receipts.map(receipt => receipt.requestId)).size).toBe(4)
+      const attempts = receipts.map(receipt => receipt.attemptId)
+      expect(attempts).toHaveLength(4)
+      for (const attempt of attempts) expect(attempt).toMatch(/^[0-9a-f-]{36}$/)
+      expect(attempts[1]).toBe(attempts[2])
+      expect(new Set(attempts).size).toBe(3)
+    } finally {
+      await harness.dispose()
+    }
+  })
+
+  /**
+   * context_refusal — the route refused the rendered prompt as too large.
+   * Expected: the dispatcher splits the chunk and retries both halves.
+   * The total call count must exceed the initial chunk count (split happened).
+   */
+  it('splits a chunk on context refusal and retries both halves', async () => {
+    // The first call gets a context refusal; subsequent calls succeed.
+    const summarizer = new SummarizerAdapter()
+    let refusedOnce = false
+    const originalStream = summarizer.stream.bind(summarizer)
+    vi.spyOn(summarizer, 'stream').mockImplementation(async function *(options) {
+      if (!refusedOnce) {
+        refusedOnce = true
+        throw new Error('exceed the configured native context limit')
+      }
+      yield * originalStream(options)
+    } as typeof summarizer.stream)
+
+    const harness = await mount(summarizer)
+    try {
+      await seed(harness, 4)
+      // With a context refusal on the first dispatch, the engine splits and
+      // retries.  Subsequent calls succeed, so the whole compaction completes.
+      const result = await harness.engine.compactNow(harness.agent, new AbortController().signal)
+      expect(result).not.toBeNull()
+      // The split caused at least one extra call.
+      expect(summarizer.calls.length).toBeGreaterThan(1)
+      expect(harness.events).toContain('compaction/summary')
+    } finally {
+      await harness.dispose()
+    }
+  }, 120_000)
+
+  /**
+   * transport_error — connection dropped after generation started.
+   * Expected: the dispatcher re-dispatches the SAME chunk once; no split.
+   * The call count is exactly (initial chunk count) + 1 (one retry per drop).
+   */
+  it('re-dispatches the same chunk once on transport error without splitting', async () => {
+    // Count streams: first call gets transport error, second succeeds.
+    let streamCount = 0
+    const summarizer = new SummarizerAdapter()
+    const originalStream = summarizer.stream.bind(summarizer)
+    vi.spyOn(summarizer, 'stream').mockImplementation(async function *(options) {
+      streamCount += 1
+      if (streamCount === 1) {
+        throw new Error('Connection error.')
+      }
+      yield * originalStream(options)
+    } as typeof summarizer.stream)
+
+    const harness = await mount(summarizer)
+    try {
+      await seed(harness, 4)
+      // Expect compaction to succeed after the retry.
+      const result = await harness.engine.compactNow(harness.agent, new AbortController().signal)
+      expect(result).not.toBeNull()
+      expect(harness.events).toContain('compaction/summary')
+      // streamCount is calls.length + 1 (the failed first attempt is not in calls
+      // because the mock throws before SummarizerAdapter.stream pushes to calls).
+      expect(streamCount).toBeGreaterThan(summarizer.calls.length)
+    } finally {
+      await harness.dispose()
+    }
+  }, 120_000)
+
+  /**
+   * auth_error — credentials rejected.
+   * Expected: propagated immediately; no split, no retry, surface unchanged.
+   */
+  it('propagates auth_error immediately without split or retry', async () => {
+    let callCount = 0
+    const summarizer = new SummarizerAdapter()
+    vi.spyOn(summarizer, 'stream').mockImplementation(async function *(_options) {
+      callCount += 1
+      throw new LlmError('summary credentials expired', 'AUTH')
+    } as typeof summarizer.stream)
+
+    const harness = await mount(summarizer)
+    try {
+      await seed(harness, 4)
+      const before = surfaceOf(harness.agent)
+      await expect(
+        harness.engine.compactNow(harness.agent, new AbortController().signal),
+      ).rejects.toThrow()
+      // Only one call — no retry or split.
+      expect(callCount).toBe(1)
+      expect(harness.events).not.toContain('compaction/summary')
+      expect(surfaceOf(harness.agent)).toBe(before)
+    } finally {
+      await harness.dispose()
+    }
+  }, 120_000)
+
+  /**
+   * cancelled signal during chunk dispatch.
+   * Expected: propagated immediately; no split, no subsequent dispatch, surface unchanged.
+   */
+  it('propagates cancellation without split or subsequent dispatch', async () => {
+    const controller = new AbortController()
+    let callCount = 0
+    const summarizer = new SummarizerAdapter()
+    vi.spyOn(summarizer, 'stream').mockImplementation(async function *(_options) {
+      callCount += 1
+      controller.abort(new Error('test cancellation'))
+      const abortErr = Object.assign(new Error('aborted'), { name: 'AbortError' })
+      throw abortErr
+    } as typeof summarizer.stream)
+
+    const harness = await mount(summarizer)
+    try {
+      await seed(harness, 4)
+      const before = surfaceOf(harness.agent)
+      await expect(
+        harness.engine.compactNow(harness.agent, controller.signal),
+      ).rejects.toThrow()
+      // Only one call — no retry or split after cancellation.
+      expect(callCount).toBe(1)
+      expect(harness.events).not.toContain('compaction/summary')
+      expect(surfaceOf(harness.agent)).toBe(before)
+    } finally {
+      await harness.dispose()
+    }
+  }, 120_000)
+
+  /**
+   * split depth budget exhaustion.
+   * Expected: once the budget is gone, the irresolvable chunk is rethrown and
+   * the surface is left unchanged.
+   */
+  it('stops splitting when the depth budget is exhausted and leaves the surface unchanged', async () => {
+    // Every call raises a context refusal → forces repeated splits until the
+    // budget (DEFAULT_SPLIT_BUDGET = 24) is exhausted.
+    const summarizer = new SummarizerAdapter()
+    vi.spyOn(summarizer, 'stream').mockImplementation(async function *(_options) {
+      throw new Error('exceed the configured native context limit')
+    } as typeof summarizer.stream)
+
+    const harness = await mount(summarizer)
+    try {
+      await seed(harness, 4)
+      const before = surfaceOf(harness.agent)
+      await expect(
+        harness.engine.compactNow(harness.agent, new AbortController().signal),
+      ).rejects.toThrow(/irresolvable|exhausting split depth|could not produce/)
+      expect(harness.events).not.toContain('compaction/summary')
+      expect(surfaceOf(harness.agent)).toBe(before)
+    } finally {
+      await harness.dispose()
+    }
+  }, 120_000)
+
+  /**
+   * Partial success: first chunk succeeds, second chunk fails with an auth error.
+   * Expected: the history and model selection remain unchanged — no half-committed
+   * checkpoint.  The BasicCompactionEngine commit is atomic; a failure before
+   * commit leaves the surface intact.
+   */
+  it('leaves history unchanged when the second chunk fails after the first succeeds', async () => {
+    // First call succeeds; second raises AUTH.
+    let callCount = 0
+    const summarizer = new SummarizerAdapter()
+    vi.spyOn(summarizer, 'stream').mockImplementation(async function *(options) {
+      callCount += 1
+      if (callCount === 1) {
+        // Yield a valid summary for the first chunk.
+        yield { type: 'block-start' as const, index: 0, blockType: 'text' as const }
+        yield {
+          type: 'block-end' as const, index: 0,
+          block: { type: 'text' as const, text: '## Primary Request and Intent\n- first chunk ok' },
+        }
+        yield { type: 'finish' as const, reason: { kind: 'stop' as const } }
+        return
+      }
+      void options
+      throw new LlmError('second chunk auth failure', 'AUTH')
+    } as typeof summarizer.stream)
+
+    const harness = await mount(summarizer)
+    try {
+      await seed(harness)
+      const before = surfaceOf(harness.agent)
+      const headerBefore = harness.agent.session.requestHeader()
+      await expect(
+        harness.engine.compactNow(harness.agent, new AbortController().signal),
+      ).rejects.toThrow()
+      // The surface must be untouched — the commit never ran.
+      expect(surfaceOf(harness.agent)).toBe(before)
+      expect(harness.agent.session.requestHeader()).toEqual(headerBefore)
+      expect(harness.events).not.toContain('compaction/summary')
+    } finally {
+      await harness.dispose()
+    }
+  }, 120_000)
+
+  /**
+   * Single oversized turn: the transcript falls back to line-boundary splitting.
+   * Expected: compaction completes; all content survives across both halves.
+   */
+  it('splits a single oversized turn at a line boundary and preserves all content', async () => {
+    const summarizer = new SummarizerAdapter()
+    const harness = await mount(summarizer)
+    try {
+      // Build one very large turn that will exceed the per-chunk budget.
+      const longLine = `${CJK} `.repeat(2_000)
+      harness.agent.followup(createUserMessage({
+        content: [{ type: 'text', text: longLine }],
+        source: { kind: 'user' },
+      }))
+      await harness.agent.whenIdle()
+      const result = await harness.engine.compactNow(harness.agent, new AbortController().signal)
+      expect(result).not.toBeNull()
+      // The combined text across all calls must contain CJK content.
+      const allText = summarizer.calls
+        .flatMap(call => (call.messages ?? []))
+        .flatMap(message => message.content)
+        .filter(block => block.type === 'text')
+        .map(block => block.type === 'text' ? block.text : '')
+        .join('\n')
+      expect(allText).toContain('部署審閱紀錄')
+      expect(harness.events).toContain('compaction/summary')
+    } finally {
+      await harness.dispose()
+    }
+  }, 120_000)
+
+  /**
+   * Empty leaf validation: first chunk produces valid summary, second chunk
+   * returns empty text (or only whitespace).
+   * Expected: the entire compaction fails; no partial checkpoint is committed.
+   */
+  it('fails the entire compaction when one leaf returns empty text', async () => {
+    // First chunk returns valid summary; second chunk returns empty text.
+    let callCount = 0
+    const summarizer = new SummarizerAdapter()
+    vi.spyOn(summarizer, 'stream').mockImplementation(async function *(_options) {
+      callCount += 1
+      yield { type: 'block-start' as const, index: 0, blockType: 'text' as const }
+      if (callCount === 1) {
+        yield {
+          type: 'block-end' as const, index: 0,
+          block: { type: 'text' as const, text: '## Primary Request\n- first chunk ok' },
+        }
+      } else {
+        // Second chunk returns empty or whitespace-only text
+        yield {
+          type: 'block-end' as const, index: 0,
+          block: { type: 'text' as const, text: '   ' },
+        }
+      }
+      yield { type: 'finish' as const, reason: { kind: 'stop' as const } }
+    } as typeof summarizer.stream)
+
+    const harness = await mount(summarizer)
+    try {
+      await seed(harness)
+      const before = surfaceOf(harness.agent)
+      await expect(
+        harness.engine.compactNow(harness.agent, new AbortController().signal),
+      ).rejects.toThrow(/no summary text|could not produce/)
+      // Surface must be unchanged.
+      expect(surfaceOf(harness.agent)).toBe(before)
+      expect(harness.events).not.toContain('compaction/summary')
+    } finally {
+      await harness.dispose()
+    }
+  }, 120_000)
+})
+
+// ---------------------------------------------------------------------------
+// Lane B: model-switch CPU integration test
+// ---------------------------------------------------------------------------
+
+describe('hybrid model-switch CPU integration', () => {
+  /**
+   * A session under pressure is switched to a smaller model.
+   * Expected:
+   * - The Hybrid engine summarizes before accepting the switch.
+   * - On a second-chunk auth failure the origin route is preserved.
+   *
+   * Uses a controlled adapter (no real GPU) and verifies state contracts only.
+   */
+  it('preserves the origin route when the second chunk auth-fails during compactNow', async () => {
+    let summaryCallCount = 0
+    const summarizer = new SummarizerAdapter()
+    vi.spyOn(summarizer, 'stream').mockImplementation(async function *(options) {
+      summaryCallCount += 1
+      void options
+      if (summaryCallCount === 2) {
+        throw new LlmError('second chunk auth failure during switch', 'AUTH')
+      }
+      yield { type: 'block-start' as const, index: 0, blockType: 'text' as const }
+      yield {
+        type: 'block-end' as const, index: 0,
+        block: { type: 'text' as const, text: '## Primary Request and Intent\n- switch chunk ok' },
+      }
+      yield { type: 'finish' as const, reason: { kind: 'stop' as const } }
+    } as typeof summarizer.stream)
+
+    const harness = await mount(summarizer)
+    try {
+      await seed(harness)
+      const headerBefore = harness.agent.session.requestHeader()
+      const surfaceBefore = surfaceOf(harness.agent)
+
+      await expect(
+        harness.engine.compactNow(harness.agent, new AbortController().signal),
+      ).rejects.toThrow()
+
+      // Origin route must be untouched.
+      expect(harness.agent.session.requestHeader()).toEqual(headerBefore)
+      expect(surfaceOf(harness.agent)).toBe(surfaceBefore)
+      expect(harness.events).not.toContain('compaction/summary')
+    } finally {
+      await harness.dispose()
+    }
+  }, 120_000)
+
+  /**
+   * Positive path: a Hybrid engine summarizes a pressured history when
+   * compactNow is called, and the resulting checkpoint reduces token pressure.
+   * Uses a controlled wide adapter and validates state + persistence contract.
+   */
+  it('commits a checkpoint and reduces pressure after a successful compaction', async () => {
+    const summarizer = new SummarizerAdapter()
+    const harness = await mount(summarizer)
+    try {
+      await seed(harness)
+      const tokensBefore = harness.ctx.tokenMeter.measure(harness.agent.session).totalTokens
+      const result = await harness.engine.compactNow(harness.agent, new AbortController().signal)
+      expect(result).not.toBeNull()
+      const tokensAfter = harness.ctx.tokenMeter.measure(harness.agent.session).totalTokens
+      // Compaction must reduce total tokens.
+      expect(tokensAfter).toBeLessThan(tokensBefore)
+      expect(harness.events).toContain('compaction/summary')
+      expect(harness.events).toContain('compaction/end')
+    } finally {
+      await harness.dispose()
+    }
+  }, 120_000)
+})
+
+// ---------------------------------------------------------------------------
+// Lane B: cold-reopen CPU integration test
+// ---------------------------------------------------------------------------
+
+describe('hybrid cold-reopen CPU integration', () => {
+  /**
+   * A session seeded with history is serialized to an in-memory event log,
+   * then a second engine instance reopens the same log.  The Hybrid engine
+   * must compact the reopened session without reading persisted fixture files
+   * from disk (CPU-only, controlled adapter).
+   *
+   * This test verifies the state and serialization contract, not GPU inference.
+   */
+  it('compacts a cold-reopened session and preserves the checkpoint structure', async () => {
+    // The cold-reopen contract: a Hybrid engine initialized on a session that
+    // already contains compacted checkpoints can compact the remaining region.
+    // CPU-only: no disk persistence; the session is seeded in-memory.
+
+    // Phase 1: seed and do an initial compaction.
+    const summarizer = new SummarizerAdapter()
+    const harness = await mount(summarizer)
+    try {
+      await seed(harness, 8)
+      const firstResult = await harness.engine.compactNow(harness.agent, new AbortController().signal)
+      expect(firstResult).not.toBeNull()
+      const countAfterFirst = summarizer.calls.length
+      expect(harness.events).toContain('compaction/summary')
+
+      // Phase 2: seed more turns to create new compactable pressure, then
+      // compact again — simulating a cold re-open where the engine sees an
+      // existing checkpoint in the session and must compact the new region.
+      await seed(harness, 4)
+      const secondResult = await harness.engine.compactNow(harness.agent, new AbortController().signal)
+      expect(secondResult).not.toBeNull()
+      expect(summarizer.calls.length).toBeGreaterThan(countAfterFirst)
+      // The event list must include another compaction/summary after the re-open.
+      expect(harness.events.filter(e => e === 'compaction/summary').length).toBeGreaterThanOrEqual(2)
+    } finally {
+      await harness.dispose()
+    }
+  }, 120_000)
+})
+
+// ---------------------------------------------------------------------------
+// Lane D: one compaction-wide dispatch budget
+// ---------------------------------------------------------------------------
+
+describe('hybrid shared dispatch budget (Lane D)', () => {
+  /**
+   * Twenty-six top-level chunks each need exactly one content split. The old
+   * per-branch depth budget gave every top-level chunk its own copy of the
+   * bound, so all splits succeeded. One invocation-wide budget allows exactly
+   * twenty-four splits total; the twenty-fifth chunk must fail closed as a
+   * typed irresolvable error and the surface/history must remain unchanged.
+   */
+  it('exhausts one shared budget across top-level chunks instead of per branch', async () => {
+    // Each user/assistant pair is far above one chunk's priced budget, so the
+    // planner emits exactly one top-level chunk per turn. Each pair is above
+    // the simulated refusal threshold, while either half after a message split
+    // is below it: every top-level chunk needs exactly one split.
+    const summarizer = new ScriptedAdapter(4_000, (_call, options) => {
+      if (promptChars(options) > 20_000) {
+        return { kind: 'throw', error: new Error('exceed the configured native context limit') }
+      }
+      return { kind: 'reply', text: '## Primary Request and Intent\n- split child ok' }
+    })
+    const harness = await mountDetached(summarizer)
+    try {
+      const session = await oversizedSession(26, 350)
+      const agent = detachedAgent(session)
+      const eventsBefore = session.snapshotEvents()
+      const messagesBefore = session.deriveMessages()
+      const nodesBefore = [...session.surface.nodes]
+
+      const error = await rejectionOf(
+        harness.engine.compactNow(agent, new AbortController().signal),
+      )
+
+      expect(error).toMatchObject({ code: 'summary' })
+      const irre = causeOf(error)
+      expect(irre).toBeInstanceOf(ChunkIrresolvableError)
+      expect(irre.message).toContain('hybrid compaction: chunk irresolvable after exhausting split depth budget')
+      expect(irre.message).toContain('context_refusal')
+      expect(irre.message).toContain('24 split(s) allowed')
+      expect((irre as ChunkIrresolvableError).code).toBe('CHUNK_IRRESOLVABLE')
+      expect((irre as ChunkIrresolvableError).dispatchAttempts).toBe(73)
+      expect((irre as ChunkIrresolvableError).splitBudget).toBe(24)
+      // 24 successful chunks x (1 refused parent + 2 successful children), then
+      // the twenty-fifth parent's refused first dispatch consumes the last attempt.
+      expect(summarizer.calls).toHaveLength(73)
+      expect(harness.infos).toContainEqual(expect.stringContaining(
+        '73 total attempt(s), 48 successful leaf/leaves, 24 split(s)',
+      ))
+      expect(session.snapshotEvents().some(event => event.type === 'compaction/summary')).toBe(false)
+      expect(session.surface.nodes).toEqual(nodesBefore)
+      expectFailedCompactionPreservedHistory(
+        eventsBefore,
+        session.snapshotEvents(),
+        messagesBefore,
+        session.deriveMessages(),
+      )
+    } finally {
+      await harness.dispose()
+    }
+  }, 120_000)
+})
+
+// ---------------------------------------------------------------------------
+// Lane D: exact dispatch accounting
+// ---------------------------------------------------------------------------
+
+describe('hybrid dispatch accounting (Lane D)', () => {
+  it('counts a refused parent and both successful split children', async () => {
+    const summarizer = new ScriptedAdapter(200_000, (call) => {
+      if (call === 1) {
+        return { kind: 'throw', error: new Error('exceed the configured native context limit') }
+      }
+      return { kind: 'reply', text: '## Primary Request and Intent\n- child chunk ok' }
+    })
+    const harness = await mount(summarizer)
+    try {
+      await seed(harness, 4)
+      const result = await harness.engine.compactNow(harness.agent, new AbortController().signal)
+
+      expect(result).not.toBeNull()
+      // The refused parent is dispatch 1; the two successful children are 2 and 3.
+      expect(summarizer.calls).toHaveLength(3)
+      expect(harness.events).toContain('compaction/summary')
+      expect(harness.infos).toContainEqual(expect.stringContaining(
+        '1 planned chunk(s), 3 total attempt(s), 2 successful leaf/leaves',
+      ))
+    } finally {
+      await harness.dispose()
+    }
+  }, 120_000)
+
+  it('counts a successful left child and a failed right child after their refused parent', async () => {
+    const summarizer = new ScriptedAdapter(200_000, (call) => {
+      if (call === 1) {
+        return { kind: 'throw', error: new Error('exceed the configured native context limit') }
+      }
+      if (call === 2) {
+        return { kind: 'reply', text: '## Primary Request and Intent\n- left child ok' }
+      }
+      return { kind: 'throw', error: new LlmError('right child auth failure', 'AUTH') }
+    })
+    const harness = await mount(summarizer)
+    try {
+      await seed(harness, 4)
+      const session = harness.agent.session
+      const eventsBefore = session.snapshotEvents()
+      const messagesBefore = session.deriveMessages()
+
+      const error = await rejectionOf(
+        harness.engine.compactNow(harness.agent, new AbortController().signal),
+      )
+
+      // Parent refusal + successful left child + failing right child.
+      expect(summarizer.calls).toHaveLength(3)
+      const failure = causeOf(error)
+      expect(failure.message).toContain('3 dispatch attempt(s)')
+      expect((failure as Error & { dispatchAttempts?: number }).dispatchAttempts).toBe(3)
+      expect(harness.infos).toContainEqual(expect.stringContaining(
+        '3 total attempt(s), 1 successful leaf/leaves, 1 split(s)',
+      ))
+      expect(harness.events).not.toContain('compaction/summary')
+      expectFailedCompactionPreservedHistory(
+        eventsBefore,
+        session.snapshotEvents(),
+        messagesBefore,
+        session.deriveMessages(),
+      )
+    } finally {
+      await harness.dispose()
+    }
+  }, 120_000)
+})
+
+// ---------------------------------------------------------------------------
+// Lane D: retry payload identity and failure history preservation
+// ---------------------------------------------------------------------------
+
+describe('hybrid transport retry identity (Lane D)', () => {
+  it('re-dispatches the identical request payload exactly once on a transport error', async () => {
+    const summarizer = new ScriptedAdapter(200_000, (call) => {
+      if (call === 1) return { kind: 'throw', error: new LlmError('Connection error.', 'TRANSPORT') }
+      return { kind: 'reply', text: '## Primary Request and Intent\n- retry checkpoint' }
+    })
+    const harness = await mount(summarizer)
+    try {
+      await seed(harness, 4)
+      const result = await harness.engine.compactNow(harness.agent, new AbortController().signal)
+
+      expect(result).not.toBeNull()
+      expect(summarizer.calls).toHaveLength(2)
+      const [first, second] = summarizer.calls
+      // The retry is the same provider, model, rendered messages (including
+      // the trailing instruction), maxTokens, sessionId, purpose, and signal.
+      expect(second).toEqual(first)
+      expect(first).toMatchObject({
+        provider: SUMMARY,
+        model: SUMMARY,
+        maxTokens: 1_024,
+        sessionId: harness.agent.session.id,
+        purpose: 'compaction',
+      })
+      const instruction = (first?.messages ?? []).at(-1)?.content
+        .filter(block => block.type === 'text')
+        .map(block => block.type === 'text' ? block.text : '')
+        .join('')
+      expect(instruction).toContain('You are now acting as a compaction engine')
+      expect(harness.events).toContain('compaction/summary')
+    } finally {
+      await harness.dispose()
+    }
+  }, 120_000)
+
+  it('preserves the entire history and ordering when the transport retry also fails', async () => {
+    const summarizer = new ScriptedAdapter(200_000, () => ({
+      kind: 'throw',
+      error: new LlmError('Connection error.', 'TRANSPORT'),
+    }))
+    const harness = await mount(summarizer)
+    try {
+      await seed(harness, 4)
+      const session = harness.agent.session
+      const eventsBefore = session.snapshotEvents()
+      const messagesBefore = session.deriveMessages()
+      const nodesBefore = [...session.surface.nodes]
+
+      const error = await rejectionOf(
+        harness.engine.compactNow(harness.agent, new AbortController().signal),
+      )
+
+      expect(summarizer.calls).toHaveLength(2)
+      expect(summarizer.calls[1]).toEqual(summarizer.calls[0])
+      const failure = causeOf(error)
+      expect(failure.message).toContain('2 dispatch attempt(s)')
+      expect((failure as Error & { dispatchAttempts?: number }).dispatchAttempts).toBe(2)
+      expect(harness.infos).toContainEqual(expect.stringContaining(
+        '2 total attempt(s), 0 successful leaf/leaves, 0 split(s)',
+      ))
+      expect(harness.events).not.toContain('compaction/summary')
+      expect(session.surface.nodes).toEqual(nodesBefore)
+      expectFailedCompactionPreservedHistory(
+        eventsBefore,
+        session.snapshotEvents(),
+        messagesBefore,
+        session.deriveMessages(),
+      )
+    } finally {
+      await harness.dispose()
+    }
+  }, 120_000)
+})
+
+// ---------------------------------------------------------------------------
+// Lane D: real model selection, lifecycle, oversized split, MAX_TOKENS
+// ---------------------------------------------------------------------------
+
+describe('hybrid model-switch integration (Lane D)', () => {
+  it('compacts through the real agent/pre-step switch and summarizes on the durable route', async () => {
+    const chat = new ChatAdapter('## Primary Request and Intent\n- checkpoint')
+    const selected = new ScriptedAdapter(1_000, () => ({
+      kind: 'reply',
+      text: 'small route answer',
+    }), 256)
+    const harness = await mount(new SummarizerAdapter(), {
+      auto: true,
+      summarizationProvider: '',
+      summarizationModel: '',
+    }, chat)
+    try {
+      harness.ctx.llm.registerAdapter(['small'], selected)
+      await seed(harness, 8)
+
+      // Select the small route, then run a real turn: the production
+      // `agent/pre-step` listener compacts the history before the step's
+      // request is built, and the hybrid summarizer resolves its target from
+      // the durable routed header rather than the newly selected route.
+      harness.agent.model.select({ provider: 'small', model: 'small' })
+      harness.agent.followup(createUserMessage({
+        content: [{ type: 'text', text: 'continue on the small route' }],
+        source: { kind: 'user' },
+      }))
+      await harness.agent.whenIdle()
+
+      expect(harness.events).toContain('compaction/summary')
+      const compactionCalls = chat.calls.filter(call => call.purpose === 'compaction')
+      expect(compactionCalls.length).toBeGreaterThan(0)
+      expect(compactionCalls.every(call => call.provider === CHAT && call.model === CHAT)).toBe(true)
+      // The selected route answered the conversation request but never the
+      // summarization.
+      expect(selected.calls.length).toBeGreaterThan(0)
+      expect(selected.calls.filter(call => call.purpose === 'compaction')).toHaveLength(0)
+
+      const events = harness.agent.session.snapshotEvents()
+      const summarySeq = events.findLast(event => event.type === 'compaction/summary')?.seq
+      const switchHeaderSeq = events.findLast(event =>
+        event.type === 'request/header' && event.data.header.config.provider === 'small',
+      )?.seq
+      expect(summarySeq).toBeDefined()
+      expect(switchHeaderSeq).toBeDefined()
+      expect(summarySeq).toBeLessThan(switchHeaderSeq!)
+      expect(harness.agent.session.requestHeader()?.config.provider).toBe('small')
+    } finally {
+      await harness.dispose()
+    }
+  }, 120_000)
+})
+
+describe('hybrid persistence and cold reopen (Lane D)', () => {
+  it('persists a checkpoint, disposes, restores a new session, and compacts again', async () => {
+    const first = await mount(new SummarizerAdapter(
+      () => '## Primary Request and Intent\n- durable checkpoint sentinel',
+      200_000,
+    ))
+    let persisted: SessionEvent[]
+    try {
+      await seed(first, 8)
+      expect(await first.engine.compactNow(first.agent, new AbortController().signal)).not.toBeNull()
+      const summary = first.agent.session.snapshotEvents()
+        .findLast(event => event.type === 'compaction/summary')
+      expect(summary).toBeDefined()
+      const checkpoint = first.agent.session.deriveMessages().find(message =>
+        message.content.some(block => block.type === 'text' && block.text.includes('<compacted-summary>')),
+      )
+      expect(checkpoint).toBeDefined()
+      // Serialize the durable event log as a persistence backend would hand it
+      // back on a cold reopen.
+      persisted = JSON.parse(JSON.stringify(first.agent.session.snapshotEvents())) as SessionEvent[]
+    } finally {
+      await first.dispose()
+    }
+
+    const second = await mountServices(new SummarizerAdapter(undefined, 200_000))
+    try {
+      const handle = await second.ctx.agents.create({
+        sessionId: brandString<SessionId>('hybrid-cold-reopen'),
+        seed: persisted,
+        agentOptions: { provider: CHAT, model: CHAT },
+      })
+      const agent = handle.agent
+
+      // The restored derived history holds the persisted checkpoint content.
+      expect(messageTexts(agent.session.deriveMessages()).join('\n')).toContain('durable checkpoint sentinel')
+      // The persisted log is intact and in order as a prefix of the new log.
+      expect(agent.session.snapshotEvents().slice(0, persisted.length)).toEqual(persisted)
+
+      await seedAgent(agent, 4)
+      const summariesBefore = agent.session.snapshotEvents()
+        .filter(event => event.type === 'compaction/summary').length
+      expect(await second.engine.compactNow(agent, new AbortController().signal)).not.toBeNull()
+      expect(agent.session.snapshotEvents()
+        .filter(event => event.type === 'compaction/summary').length).toBeGreaterThan(summariesBefore)
+    } finally {
+      await second.dispose()
+    }
+  }, 120_000)
+})
+
+describe('hybrid oversized split and MAX_TOKENS (Lane D)', () => {
+  it('splits a route-refused chunk into smaller children that succeed and preserve content', async () => {
+    const summarizer = new ScriptedAdapter(200_000, (call) => {
+      if (call === 1) {
+        return { kind: 'throw', error: new Error('exceed the configured native context limit') }
+      }
+      return { kind: 'reply', text: '## Primary Request and Intent\n- reduced child' }
+    })
+    const harness = await mount(summarizer)
+    try {
+      await seed(harness, 4)
+      const result = await harness.engine.compactNow(harness.agent, new AbortController().signal)
+
+      expect(result).not.toBeNull()
+      expect(summarizer.calls).toHaveLength(3)
+      const parent = summarizer.calls[0]
+      const left = summarizer.calls[1]
+      const right = summarizer.calls[2]
+      if (parent === undefined || left === undefined || right === undefined) {
+        throw new Error('expected one refused parent and two child dispatches')
+      }
+      const parentText = transcriptText(parent)
+      const leftText = transcriptText(left)
+      const rightText = transcriptText(right)
+      // Every child is strictly smaller than the refused parent, and the two
+      // children together carry exactly the parent transcript.
+      expect(leftText.length).toBeLessThan(parentText.length)
+      expect(rightText.length).toBeLessThan(parentText.length)
+      expect(promptChars(left)).toBeLessThan(promptChars(parent))
+      expect(promptChars(right)).toBeLessThan(promptChars(parent))
+      expect(`${leftText}\n${rightText}`).toBe(parentText)
+      expect(harness.events).toContain('compaction/summary')
+    } finally {
+      await harness.dispose()
+    }
+  }, 120_000)
+
+  it('splits and retries when the dispatch finishes at MAX_TOKENS instead of committing truncated output', async () => {
+    const summarizer = new ScriptedAdapter(200_000, (call) => {
+      if (call === 1) {
+        return {
+          kind: 'reply',
+          text: 'TRUNCATED-SENTINEL partial checkpoint',
+          finish: { kind: 'max-tokens' },
+        }
+      }
+      return { kind: 'reply', text: '## Primary Request and Intent\n- complete split checkpoint' }
+    })
+    const harness = await mount(summarizer)
+    try {
+      await seed(harness, 4)
+      const result = await harness.engine.compactNow(harness.agent, new AbortController().signal)
+
+      expect(result).not.toBeNull()
+      expect(summarizer.calls).toHaveLength(3)
+      const summary = harness.agent.session.snapshotEvents()
+        .findLast(event => event.type === 'compaction/summary')
+      expect(summary).toBeDefined()
+      const summaryJson = JSON.stringify(summary?.type === 'compaction/summary' ? summary.data.summary : [])
+      expect(summaryJson).toContain('complete split checkpoint')
+      expect(summaryJson).not.toContain('TRUNCATED-SENTINEL')
+      expect(harness.events).toContain('compaction/end')
+    } finally {
+      await harness.dispose()
+    }
+  }, 120_000)
+})

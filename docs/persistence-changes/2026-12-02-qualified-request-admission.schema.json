@@ -1,0 +1,32 @@
+{
+  "formatVersion": 2,
+  "roots": [
+    {"key":"event:request/admission","kind":"event","event":"request/admission","surface":false,"digest":"6d4da4140b11e9452acc8d4231369c448c0bb83e988eb2703b0566985f2d0afa"}
+  ],
+  "types": [],
+  "nodes": {
+    "05a2796621b1ee6c": {"kind":"literal","value":"unknown"},
+    "0657d3ca5ac4e7bf": {"kind":"primitive","type":"number"},
+    "22be2363644506f0": {"kind":"literal","value":"explicit"},
+    "248fec4359001ae9": {"kind":"union","types":["22be2363644506f0","ca487e9a45ec67fc"]},
+    "25bb80911c2985b8": {"kind":"literal","value":"upper-bound"},
+    "4cd48f3e5108bd6e": {"kind":"primitive","type":"string"},
+    "57a2867e76e0d236": {"kind":"object","properties":[{"name":"attemptId","type":"4cd48f3e5108bd6e","optional":true},{"name":"completionSource","type":"248fec4359001ae9","optional":false},{"name":"contextWindow","type":"0657d3ca5ac4e7bf","optional":false},{"name":"model","type":"4cd48f3e5108bd6e","optional":false},{"name":"price","type":"b5dcf2b1e09a40c0","optional":false},{"name":"provider","type":"4cd48f3e5108bd6e","optional":false},{"name":"purpose","type":"4cd48f3e5108bd6e","optional":true},{"name":"reason","type":"a115ea9557e67104","optional":false},{"name":"requestId","type":"4cd48f3e5108bd6e","optional":false},{"name":"verdict","type":"e479de5bf00c4f95","optional":false}],"indices":[]},
+    "6a4fa42c80cf6b58": {"kind":"union","types":["25bb80911c2985b8","dfe30e7df9588935"]},
+    "6d4da4140b11e945": {"kind":"object","properties":[{"name":"data","type":"becd67b7d033c6c2","optional":false},{"name":"ignorable","type":"dacf3d5f3e4ff619","optional":true},{"name":"seq","type":"0657d3ca5ac4e7bf","optional":false},{"name":"time","type":"0657d3ca5ac4e7bf","optional":false},{"name":"type","type":"b6005d56125bdf3b","optional":false}],"indices":[]},
+    "95735d7081fa0770": {"kind":"object","properties":[{"name":"completionMaxTokens","type":"0657d3ca5ac4e7bf","optional":false},{"name":"completionSource","type":"dbd5b16b7dfdd418","optional":false},{"name":"contextWindow","type":"0657d3ca5ac4e7bf","optional":false},{"name":"inputTokens","type":"0657d3ca5ac4e7bf","optional":false},{"name":"model","type":"4cd48f3e5108bd6e","optional":false},{"name":"provider","type":"4cd48f3e5108bd6e","optional":false},{"name":"step","type":"0657d3ca5ac4e7bf","optional":false},{"name":"turn","type":"0657d3ca5ac4e7bf","optional":false}],"indices":[]},
+    "990a6d04351f573f": {"kind":"object","properties":[{"name":"attemptId","type":"4cd48f3e5108bd6e","optional":true},{"name":"completionSource","type":"248fec4359001ae9","optional":false},{"name":"contextWindow","type":"0657d3ca5ac4e7bf","optional":false},{"name":"model","type":"4cd48f3e5108bd6e","optional":false},{"name":"price","type":"b5dcf2b1e09a40c0","optional":false},{"name":"provider","type":"4cd48f3e5108bd6e","optional":false},{"name":"purpose","type":"4cd48f3e5108bd6e","optional":true},{"name":"reason","type":"a5ecc3305691d0ff","optional":false},{"name":"requestId","type":"4cd48f3e5108bd6e","optional":false},{"name":"verdict","type":"a9ccf96f1d40e0e9","optional":false}],"indices":[]},
+    "9b1d83d529bd1ef0": {"kind":"literal","value":"transport-fallback"},
+    "a115ea9557e67104": {"kind":"literal","value":"within-window"},
+    "a5ecc3305691d0ff": {"kind":"literal","value":"context-window-exceeded"},
+    "a9ccf96f1d40e0e9": {"kind":"literal","value":"refused"},
+    "b5dcf2b1e09a40c0": {"kind":"object","properties":[{"name":"assurance","type":"6a4fa42c80cf6b58","optional":false},{"name":"completionTokens","type":"0657d3ca5ac4e7bf","optional":false},{"name":"generation","type":"4cd48f3e5108bd6e","optional":false},{"name":"inputTokens","type":"0657d3ca5ac4e7bf","optional":false},{"name":"marginTokens","type":"0657d3ca5ac4e7bf","optional":false},{"name":"pricingIdentity","type":"4cd48f3e5108bd6e","optional":false},{"name":"projectionId","type":"4cd48f3e5108bd6e","optional":false}],"indices":[]},
+    "b6005d56125bdf3b": {"kind":"literal","value":"request/admission"},
+    "becd67b7d033c6c2": {"kind":"union","types":["57a2867e76e0d236","95735d7081fa0770","990a6d04351f573f"]},
+    "ca487e9a45ec67fc": {"kind":"literal","value":"adapter-default"},
+    "dacf3d5f3e4ff619": {"kind":"literal","value":true},
+    "dbd5b16b7dfdd418": {"kind":"union","types":["05a2796621b1ee6c","22be2363644506f0","9b1d83d529bd1ef0","ca487e9a45ec67fc"]},
+    "dfe30e7df9588935": {"kind":"literal","value":"exact"},
+    "e479de5bf00c4f95": {"kind":"literal","value":"accepted"}
+  }
+}

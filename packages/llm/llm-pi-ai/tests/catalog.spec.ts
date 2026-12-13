@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import LlmRuntime, { createUserMessage, type ReasoningEffortId } from '@deepseek-ai/dsh-llm'
-import type { StreamChunk } from '@deepseek-ai/dsh-llm'
+import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { liveConfig } from '../../../settings/settings/tests/live-config.ts'
 const configurations = new WeakMap<Context, Awaited<ReturnType<typeof liveConfig>>>()
 import * as LlmPiAi from '@deepseek-ai/dsh-llm-pi-ai'
@@ -72,6 +72,75 @@ async function harness(config: LlmPiAi.Options): Promise<Context> {
 }
 
 describe('hand-declared providers', () => {
+  it('requires a manual Chat grant before credential resolution and keeps pending declarations authoritative', async () => {
+    const provider = 'acme-gateway'
+    const model = 'manual'
+    const profiles = resolveProfiles(gateway('https://example.invalid', {
+      models: [{ id: model, manualChatOnly: true, contextWindow: 98304, input: ['text'] },
+        { id: 'held', manualChatOnly: true, pendingReason: 'Wait for admission' }],
+    }).providers)
+    const resolveApiKey = vi.fn(async () => undefined)
+    const adapter = new PiAiAdapter({ profiles: () => profiles, resolveApiKey, auth: memoryAuth() })
+    expect(adapter.modelManualChatOnly(provider, model)).toBe(true)
+    expect(adapter.modelManualChatOnly(provider, 'other')).toBe(false)
+    expect(await adapter.listModels(provider)).toMatchObject([
+      { id: model, badge: { text: 'Manual Chat only' } }, { id: 'held', badge: { text: 'Pending' } },
+    ])
+    expect(await adapter.resolveModel(provider, model)).toMatchObject({
+      nativeTools: false, context: { contextWindow: 98304 }, inputProjectionPolicy: 'reject',
+    })
+    resolveApiKey.mockClear()
+    const request: GenerateOptions = { provider, model, messages: [] }
+    const prepared = await adapter.prepareCall(provider, model)
+    await expect(prepared.stream(request)[Symbol.asyncIterator]().next()).rejects.toMatchObject({ code: 'UNSUPPORTED_OPTION' })
+    request.sessionId = brandString<NonNullable<GenerateOptions['sessionId']>>('unselected')
+    await expect(adapter.stream(request)[Symbol.asyncIterator]().next()).rejects.toMatchObject({ code: 'UNSUPPORTED_OPTION' })
+    await expect(async () => adapter.prepareCall(provider, 'held')).rejects.toMatchObject({ code: 'MODEL_PENDING' })
+    expect(resolveApiKey).not.toHaveBeenCalled()
+    expect(() => resolveProfiles(gateway('http://127.0.0.1:12345/v1', {
+      kinfResidentInstance: 'local', models: [{ id: model, manualChatOnly: true }],
+    }).providers)).toThrow(/cannot use manual Chat models/)
+  })
+
+  it('rejects a direct manual Chat stream without a Session owner even with a Session id', async () => {
+    const server = await mockServer([{ events: textEvents }])
+    const ctx = await harness(gateway(`${server.url}/v1`, { models: [{ id: 'manual', manualChatOnly: true }] }))
+    const request = { provider: 'acme-gateway', model: 'manual', messages: [],
+      sessionId: brandString<NonNullable<GenerateOptions['sessionId']>>('unselected') }
+    expect(ctx.llm.modelManualChatOnly(request.provider, request.model)).toBe(true)
+    expect((await assemble(ctx, request)).finish).toMatchObject({ kind: 'error', failure: { code: 'UNSUPPORTED_OPTION' } })
+    expect(server.requests).toHaveLength(0)
+  })
+
+  it('suspends every model on a configured route without resolving credentials or exposing default budgets', async () => {
+    const provider = 'acme-gateway'
+    const model = 'exact'
+    const config = gateway('https://example.invalid', {
+      compat: { maxTokensField: 'max_tokens' },
+      models: [{ id: model, pendingReason: 'Await owner admission' }],
+    })
+    const profiles = resolveProfiles(config.providers)
+    expect(profiles.get(provider)?.piProvider).toBeUndefined()
+    const resolveApiKey = vi.fn(async () => undefined)
+    const adapter = new PiAiAdapter({ profiles: () => profiles, resolveApiKey, auth: memoryAuth() })
+    expect(await adapter.listModels(provider)).toMatchObject([{ id: model, description: 'Await owner admission' }])
+    expect(await adapter.resolveModel(provider, model)).toEqual({ provider, id: model, name: model, description: 'Await owner admission' })
+    await expect(async () => adapter.prepareCall(provider, model)).rejects.toMatchObject({ code: 'MODEL_PENDING' })
+    expect(resolveApiKey).not.toHaveBeenCalled()
+  })
+
+  it('rejects empty pending reasons and duplicate identities without leaving a dispatchable model', () => {
+    expect(() => resolveProfiles({ future: { models: [{ id: 'a', pendingReason: ' ' }] } }))
+      .toThrow(/nonblank name and pendingReason/)
+    const profile = resolveProfiles({ future: {
+      api: 'openai-completions', baseURL: 'https://example.invalid',
+      models: [{ id: 'a', pendingReason: 'Await hardware' }, { id: 'a' }],
+    } }, 'deferred').get('future')!
+    expect(profile.modelErrors.get('a')).toContain('more than once')
+    expect(profile.pendingModels.size).toBe(0)
+    expect(profile.piProvider).toBeUndefined()
+  })
+
   it('serves a route pi-ai has never heard of from its own declaration', async () => {
     const server = await mockServer([{ events: textEvents }])
     const ctx = await harness(gateway(`${server.url}/v1`))

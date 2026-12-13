@@ -1428,7 +1428,12 @@ export class SqliteStore {
         ctx.logger.error(`SQLite persistence failed for ${session.id}: ${String(error)}`)
       })
     })
-    ctx.on('session/flush', session => this.writers.get(session.id)?.flush())
+    ctx.on('session/flush', async (session) => {
+      const handle = this.writers.get(session.id)
+      if (handle === undefined) return
+      await handle.flush()
+      return handle
+    })
     ctx.on('session/disposed', (session) => {
       const handle = this.writers.get(session.id)
       if (handle !== undefined) void handle.close().catch((error: unknown) => {
