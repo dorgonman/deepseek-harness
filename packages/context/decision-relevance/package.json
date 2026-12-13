@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-context-decision-relevance",
   "description": "Opt-in background KINF Decision relevance filtering for outbound tool-result content",
-  "version": "0.2.3-alpha.4",
+  "version": "0.3.0-rc.1",
   "publishConfig": {
     "access": "public"
   },

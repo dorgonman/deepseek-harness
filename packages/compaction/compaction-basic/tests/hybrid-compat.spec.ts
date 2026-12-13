@@ -197,7 +197,7 @@ interface Harness extends HarnessServices {
 
 /**
  * Mount the real loop and compaction service without creating an agent, so a
- * test can restore a persisted log through `agentLoop.createAgent` instead.
+ * test can restore a persisted log through `agents.create` instead.
  * @param summarizer - adapter the hybrid is configured to call.
  * @param config - extra compaction config (route price, caps, auto).
  * @param chat - conversation route adapter.
@@ -209,7 +209,7 @@ async function mountServices(
 ): Promise<HarnessServices> {
   const ctx = new Context()
   await mountAgentLoopTestDependencies(ctx)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop)
   await ctx.plugin(TokenMeter)
   ctx.llm.registerAdapter([CHAT], chat)
   ctx.llm.registerAdapter([SUMMARY], summarizer)
@@ -1322,7 +1322,7 @@ describe('hybrid persistence and cold reopen (Lane D)', () => {
 
     const second = await mountServices(new SummarizerAdapter(undefined, 200_000))
     try {
-      const handle = await second.ctx.agentLoop.createAgent(second.ctx, {
+      const handle = await second.ctx.agents.create({
         sessionId: brandString<SessionId>('hybrid-cold-reopen'),
         seed: persisted,
         agentOptions: { provider: CHAT, model: CHAT },

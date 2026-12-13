@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-acp-agent",
   "description": "Run a Session's turns on an external ACP agent and select that agent beside the model picker",
-  "version": "0.2.3-alpha.4",
+  "version": "0.3.0-rc.1",
   "publishConfig": {
     "access": "public"
   },

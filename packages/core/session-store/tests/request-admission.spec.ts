@@ -3,7 +3,6 @@ import LlmRuntime, {
 } from '@deepseek-ai/dsh-llm'
 import type { LlmRequestPrice, PreparedAdapterCall, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
-import SessionStore from '@deepseek-ai/dsh-session-store'
 import { memoryContext } from './context.ts'
 import { fixtureLive, fixtureRestored } from './fixtures.ts'
 import type { SessionEvent, SessionHeader } from '@deepseek-ai/dsh-session'
@@ -45,7 +44,6 @@ describe('request admission receipts', () => {
     { model: 'exceeds', inputTokens: 10, verdict: 'refused', reason: 'context-window-exceeded', dispatches: 0 },
   ] as const)('records $verdict audit metadata and restores it without changing history', async (expected) => {
     const ctx = await memoryContext()
-    await ctx.plugin(SessionStore)
     await ctx.plugin(LlmRuntime)
     const adapter = new ReceiptAdapter()
     ctx.llm.registerAdapter(['receipt-route'], adapter)
@@ -97,7 +95,6 @@ describe('request admission receipts', () => {
 
   it('leaves the durable log unchanged when the adapter cannot qualify the request', async () => {
     const ctx = await memoryContext()
-    await ctx.plugin(SessionStore)
     await ctx.plugin(LlmRuntime)
     const adapter = new ReceiptAdapter()
     ctx.llm.registerAdapter(['receipt-route'], adapter)

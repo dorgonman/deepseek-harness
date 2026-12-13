@@ -77,36 +77,6 @@ function snapshotMode(value: string | undefined): SnapshotMode {
 
 const mode = snapshotMode(process.env.DSH_SNAPSHOT)
 const RUNTIME_WORKSPACE_ENTRIES = ['.agents', '.dsh', '.snapshot-patches'] as const
-const FIXED_WIDTH_WORKSPACE_SCENARIOS = new Set([
-  'apply-patch-partial',
-  'apply-patch-rejected',
-  'apply-patch-update',
-  'claude-code-mods',
-  'compaction-output-reserve',
-  'compaction-policy-restore',
-  'compaction-recovery',
-  'compaction-summary-headroom',
-  'compaction-summary-missing-context',
-  'compaction-summary-no-text',
-  'compaction-text-only-summary',
-  'fs-write-overwrite-bounded',
-  'kinf-decision',
-  'mcp-empty',
-  'mcp-empty-ptc',
-  'mcp-resources',
-  'mcp-resources-ptc',
-  'mcp-template-error',
-  'model-switch-compaction',
-  'model-switch-notice',
-  'office-skills-no-renderer',
-  'pi-ai-model-idle-timeout',
-  'plugin-manager',
-  'plugin-manager-mcp',
-  'web-search-endpoint-guidance',
-  'web-search-legacy-endpoint-guidance',
-  'working-directory-consumers',
-  'worktree',
-])
 
 interface JsonObject {
   [key: string]: unknown
@@ -127,14 +97,68 @@ interface SessionLog {
   readonly header: JsonObject
 }
 
-/** Keep the cwd text priced by admission and compaction independent of the temporary-root length. */
-async function fixedWidthWorkspaceOptions(parent: string): Promise<{ tempDirParent: string; tempDirPrefix: string }> {
-  const tempDirParent = await realpath(parent)
+/** The recorded size of a scenario's JSON-quoted cwd text, in the unit that scenario's output counts. */
+interface FixedCwdLength {
+  readonly length: number
+  /** `chars` for UTF-16 code units; `utf8` for UTF-8 bytes. */
+  readonly unit: 'chars' | 'utf8'
+}
+
+/**
+ * Scenarios whose recorded output counts the bytes of text that serializes the
+ * cwd, with the JSON-quoted cwd length each was recorded at. Compaction prices
+ * the runtime context in characters. The session-reference spill records the
+ * UTF-8 byte size of a transcript that serializes the source's cwd verbatim;
+ * its 360-byte preview budget holds the source's whole latest message beside a
+ * cwd of at most 176 bytes, so 128 keeps that preview intact while covering
+ * every CI temporary root.
+ */
+const FIXED_CWD_LENGTHS: ReadonlyMap<string, FixedCwdLength> = new Map([
+  ['apply-patch-partial', { length: 192, unit: 'chars' }],
+  ['apply-patch-rejected', { length: 192, unit: 'chars' }],
+  ['apply-patch-update', { length: 192, unit: 'chars' }],
+  ['claude-code-mods', { length: 192, unit: 'chars' }],
+  ['compaction-output-reserve', { length: 192, unit: 'chars' }],
+  ['compaction-policy-restore', { length: 192, unit: 'chars' }],
+  ['compaction-recovery', { length: 192, unit: 'chars' }],
+  ['compaction-summary-headroom', { length: 192, unit: 'chars' }],
+  ['compaction-summary-missing-context', { length: 192, unit: 'chars' }],
+  ['compaction-summary-no-text', { length: 192, unit: 'chars' }],
+  ['compaction-text-only-summary', { length: 192, unit: 'chars' }],
+  ['fs-write-overwrite-bounded', { length: 192, unit: 'chars' }],
+  ['kinf-decision', { length: 192, unit: 'chars' }],
+  ['mcp-empty', { length: 192, unit: 'chars' }],
+  ['mcp-empty-ptc', { length: 192, unit: 'chars' }],
+  ['mcp-resources', { length: 192, unit: 'chars' }],
+  ['mcp-resources-ptc', { length: 192, unit: 'chars' }],
+  ['mcp-template-error', { length: 192, unit: 'chars' }],
+  ['model-switch-compaction', { length: 192, unit: 'chars' }],
+  ['model-switch-notice', { length: 192, unit: 'chars' }],
+  ['office-skills-no-renderer', { length: 192, unit: 'chars' }],
+  ['pi-ai-model-idle-timeout', { length: 192, unit: 'chars' }],
+  ['plugin-manager', { length: 192, unit: 'chars' }],
+  ['plugin-manager-mcp', { length: 192, unit: 'chars' }],
+  ['web-search-endpoint-guidance', { length: 192, unit: 'chars' }],
+  ['web-search-legacy-endpoint-guidance', { length: 192, unit: 'chars' }],
+  ['working-directory-consumers', { length: 192, unit: 'chars' }],
+  ['worktree', { length: 192, unit: 'chars' }],
+  ['session-reference-spill', { length: 128, unit: 'utf8' }],
+])
+
+/**
+ * Keep the JSON-quoted cwd text at one recorded size, independent of the platform's temporary-root length.
+ * @param fixed - the recorded size of the JSON-quoted cwd and its unit.
+ * @returns the temporary-directory parent and padded prefix for `runLoaderSmoke`.
+ */
+async function fixedCwdLengthWorkspaceOptions(fixed: FixedCwdLength): Promise<{ tempDirParent: string; tempDirPrefix: string }> {
+  const tempDirParent = await realpath(tmpdir())
   const prefix = 'dsh-log-snap-'
   // mkdtemp appends six characters; JSON quoting is part of the runtime-context text.
-  const unpaddedLength = JSON.stringify(join(tempDirParent, `${prefix}XXXXXX`)).length
-  const paddingLength = 192 - unpaddedLength
-  if (paddingLength < 0) throw new Error('snapshot workspace parent exceeds its fixed cwd text length')
+  const quoted = JSON.stringify(join(tempDirParent, `${prefix}XXXXXX`))
+  const unpaddedLength = fixed.unit === 'utf8' ? Buffer.byteLength(quoted, 'utf8') : quoted.length
+  // The ASCII padding adds one byte per character under either unit.
+  const paddingLength = fixed.length - unpaddedLength
+  if (paddingLength < 0) throw new Error('snapshot temporary root exceeds its fixed cwd text length')
   return { tempDirParent, tempDirPrefix: prefix + '-'.repeat(paddingLength) }
 }
 
@@ -691,7 +715,10 @@ function pinOf(scenario: HeadlessScenario): HeadlessScenario {
   return pin
 }
 
-function spillReferenceSource(events: readonly JsonObject[], label: string): JsonObject {
+/** The stored `reference-source` fixture is the scenario's second Session role, so id redaction names it `{{session:2}}`. */
+const SPILL_SOURCE_ID = '{{session:2}}'
+
+function spillReferenceSource(events: readonly JsonObject[], label: string, sourceId: string): JsonObject {
   const messages = events.filter((event) => {
     const source = (event.data as JsonObject | undefined)?.source as JsonObject | undefined
     return event.type === 'user/message' && source?.kind === 'session-reference'
@@ -701,14 +728,16 @@ function spillReferenceSource(events: readonly JsonObject[], label: string): Jso
   expect(source).toMatchObject({ kind: 'session-reference', form: 'recall', version: 1 })
   const references = source.references as JsonObject[]
   expect(references, `${label}: referenced Session count`).toHaveLength(1)
-  expect(references[0]?.sessionId, `${label}: referenced Session id`).toBe('reference-source')
+  expect(references[0]?.sessionId, `${label}: referenced Session id`).toBe(sourceId)
   return references[0]!
 }
 
-function sessionReferenceSpillExpected(actual: readonly JsonObject[], expectedLog: string, recordedVersion: number): JsonObject[] {
+function sessionReferenceSpillExpected(
+  actual: readonly JsonObject[], expectedLog: string, recordedVersion: number, sourceId: string,
+): JsonObject[] {
   const expected = records(expectedLog)
-  const actualReference = spillReferenceSource(actual, 'actual session-reference-spill')
-  const expectedReference = spillReferenceSource(expected, 'expected session-reference-spill')
+  const actualReference = spillReferenceSource(actual, 'actual session-reference-spill', sourceId)
+  const expectedReference = spillReferenceSource(expected, 'expected session-reference-spill', sourceId)
   // source-session.ts builds reference-source anew through Session data for each run.
   expect(actualReference.capturedFormatVersion, 'fresh reference-source generation').toBe(SESSION_FORMAT_VERSION)
   expect(expectedReference.capturedFormatVersion, 'recorded reference-source generation').toBe(recordedVersion)
@@ -1405,16 +1434,18 @@ describe('headless recorded-session snapshots', () => {
     const fixture = await readFile(join(snapshotsRoot, 'session-reference-spill/session.v3.jsonl'), 'utf8')
     const recordedVersion = sessionHeaderVersion(fixture, 'session-reference-spill fixture')
     expect(recordedVersion).toBe(3)
+    // The retained V3 generation recorded an unstored source under its literal id.
+    const sourceId = 'reference-source'
     const normalized = normalizeSessionSnapshots([fixture], contextOf([fixture]))[0]!
     const actual = records(normalized)
-    spillReferenceSource(actual, 'fresh source').capturedFormatVersion = SESSION_FORMAT_VERSION
+    spillReferenceSource(actual, 'fresh source', sourceId).capturedFormatVersion = SESSION_FORMAT_VERSION
 
-    expect(sessionReferenceSpillExpected(actual, normalized, recordedVersion)).toEqual(actual)
-    expect(() => sessionReferenceSpillExpected(records(normalized), normalized, recordedVersion))
+    expect(sessionReferenceSpillExpected(actual, normalized, recordedVersion, sourceId)).toEqual(actual)
+    expect(() => sessionReferenceSpillExpected(records(normalized), normalized, recordedVersion, sourceId))
       .toThrow('fresh reference-source generation')
-    expect(() => sessionReferenceSpillExpected(actual, normalized, SESSION_FORMAT_VERSION))
+    expect(() => sessionReferenceSpillExpected(actual, normalized, SESSION_FORMAT_VERSION, sourceId))
       .toThrow('recorded reference-source generation')
-    expect(spillReferenceSource(records(normalized), 'unchanged fixture').capturedFormatVersion).toBe(3)
+    expect(spillReferenceSource(records(normalized), 'unchanged fixture', sourceId).capturedFormatVersion).toBe(3)
     expect(await readFile(join(snapshotsRoot, 'session-reference-spill/session.v3.jsonl'), 'utf8')).toBe(fixture)
   })
 
@@ -1486,16 +1517,14 @@ describe('headless recorded-session snapshots', () => {
       const locatorRoot = snapshotSpillRoot(fixturePath)
       const mcpDemo = ['plugin-manager-mcp', 'mcp-template-error', 'mcp-oauth-error', 'mcp-tool-loading', 'linear-plugin', 'notion-plugin', 'tencent-docs-plugin'].includes(scenario.name)
         ? await startHttpMcpFixture({ rejectToolCalls: scenario.name === 'mcp-template-error', authorizationFailure: scenario.name === 'mcp-oauth-error' }) : undefined
+      const fixedCwdLength = FIXED_CWD_LENGTHS.get(scenario.name)
       let result: Awaited<ReturnType<typeof runLoaderSmoke>>
       try {
-        const workspaceParent = scenario.manifest.workspace?.parent === 'outside-temp'
-          ? outsideTempWorkspaceParent() : undefined
-        const workspaceOptions = FIXED_WIDTH_WORKSPACE_SCENARIOS.has(scenario.name)
-          ? await fixedWidthWorkspaceOptions(workspaceParent ?? tmpdir())
-          : { tempDirPrefix: 'dsh-log-snap-', ...(workspaceParent === undefined ? {} : { tempDirParent: workspaceParent }) }
         result = await runLoaderSmoke({
           label: `${scenario.name} headless snapshot`,
-          ...workspaceOptions,
+          tempDirPrefix: 'dsh-log-snap-',
+          ...(fixedCwdLength === undefined ? {} : await fixedCwdLengthWorkspaceOptions(fixedCwdLength)),
+          ...(scenario.manifest.workspace?.parent === 'outside-temp' ? { tempDirParent: outsideTempWorkspaceParent() } : {}),
           binScript: dshBin,
           sourceImport: 'tsx/esm',
           configPath: join(baseComposition.dir, 'cordis.yml'),
@@ -1787,6 +1816,7 @@ describe('headless recorded-session snapshots', () => {
             actualRecords,
             expectedSnapshots[index] as string,
             sessionHeaderVersion(expected[index] as string, 'session-reference-spill fixture'),
+            SPILL_SOURCE_ID,
           )
           : records(expectedSnapshots[index] as string)
         expect(actualRecords, `${scenario.name}: session ${index}`).toEqual(expectedRecords)

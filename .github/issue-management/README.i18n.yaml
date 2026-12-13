@@ -1,6 +1,34 @@
-# Bilingual-pair consistency record (docs/i18n/README.md): the git blob hash of each
-# side as of the last confirmed-consistent state. Both languages carry equal authority;
-# after editing either side, bring the other along and re-record with:
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write .github/issue-management/README.md
-README.md: 943c68a69024fb984b2dc44fc18bed666423dd3e
-README.zh.md: dd10aa4bf6b415a28f56317dacb2fb64b3207b80
+/:
+  en: d5e0fd5da06b95ab
+  zh: db4281526c40cc1d
+/issue-management:
+  en: 44fb5f74b6908794
+  zh: cc25f420bac7d40b
+/issue-management/summary:
+  en: b3f6f5f011516611
+  zh: 7e6c83caf28ea807
+/issue-management/table-of-contents:
+  en: cff988027897ee0d
+  zh: 36a444b895dfdc48
+/issue-management/pull-request-policy:
+  en: d15df38043f101c9
+  zh: eb75ce150b8e743a
+/issue-management/lifecycle-events:
+  en: f0e434f0ead4e952
+  zh: c7c62cee2486a3ff
+/issue-management/configuration-and-limitations:
+  en: ff5f73c80a19e7ad
+  zh: 1cbe5ca3b792fa4b
+/issue-management/module-ownership:
+  en: 847b4c73575e2098
+  zh: de151910c639304a
+/issue-management/verification:
+  en: b52fe10bcb063600
+  zh: 3362170645a58eff
+/issue-management/dev-note:
+  en: b75c8458928b72b9
+  zh: 003ba4e17b4b5269

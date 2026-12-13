@@ -64,18 +64,17 @@ function assertSupportedHistory(messages: readonly RequestMessage[]): void {
   }
 }
 
-/**
- * Send one plain-text message as a string: a resident native route rejects the
- * OpenAI array form for text-only content.
- * @param blocks - text (and image) blocks of one user turn.
- * @returns a single string when every block is text, otherwise the blocks.
- */
-function flattenText<T extends { type: string; text?: string }>(blocks: T[]): string | T[] {
-  if (blocks.length > 0 && blocks.every(block => block.type === 'text')) {
-    return blocks.map(block => block.text ?? '').join('\n\n')
+/** Resident summarizers need plain strings. Keep normal turns and image blocks in pi-ai's native form. */
+function userPayload(
+  purpose: GenerateOptions['purpose'],
+  blocks: (TextContent | ImageContent)[],
+): string | (TextContent | ImageContent)[] {
+  if (purpose === 'compaction' && blocks.length > 0 && blocks.every(block => block.type === 'text')) {
+    return blocks.map(block => block.text).join('\n\n')
   }
   return blocks
 }
+
 function userContent(
   blocks: readonly ContentBlock[],
   requestImages: ReadonlyMap<AttachmentId, RequestImageAttachment>,
@@ -246,7 +245,7 @@ function textOnlyContext(
       messages.push(toolResultOf(message, toolNames, textBlocks(message.content)))
       continue
     }
-    messages.push({ role: 'user', content: flattenText(textBlocks(message.content)), timestamp: 0 })
+    messages.push({ role: 'user', content: userPayload(options.purpose, textBlocks(message.content)), timestamp: 0 })
   }
   return piContext(split.systemPrompt, options, messages)
 }
@@ -385,7 +384,7 @@ async function toPiContextWithImages(
       continue
     }
     const content = userContent(message.content, requestImages, resolveImageAccess)
-    messages.push({ role: 'user', content: flattenText(content), timestamp: 0 })
+    messages.push({ role: 'user', content: userPayload(options.purpose, content), timestamp: 0 })
   }
 
   return piContext(split.systemPrompt, options, messages)

@@ -90,7 +90,7 @@ it.skipIf(webSnapshotMode() === 'record')('offers Chat only alongside coding pre
   const { ctx } = scaffold
   onTestFinished(() => scaffold.close())
   const { presets: roster } = await ctx.agentPresets.remoteExportList()
-  expect(roster.map(row => row.id).sort()).toEqual(['chat-only', 'cordis', 'minimal', 'ptc', 'standard'])
+  expect(roster.map(row => row.id).sort()).toEqual(['chat', 'chat-only', 'cordis', 'minimal', 'ptc', 'standard'])
   expect(roster.filter(row => row.broken !== undefined)).toEqual([])
   expect(ctx.agentPresets.defaultId).toBe('standard')
   expect(roster.find(row => row.id === 'chat-only')).toMatchObject({ name: 'Chat only', isDefault: false })

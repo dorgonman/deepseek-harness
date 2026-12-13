@@ -525,7 +525,7 @@ describe('scoped execution dispatch', () => {
     let parent!: ToolCallParent
     ctx.tools.register(tool('parent'))
     const stopCapture = ctx.on('tools/pre-execute', (exec, next) => {
-      if (exec.name === 'parent') parent = { token: exec.token, environment: undefined }
+      if (exec.name === 'parent') parent = { token: exec.token, host: undefined }
       return next()
     })
     await executeToolFixture(ctx, { signal: testToolSignal, callId: brandString<ToolCallId>('parent'), name: 'parent', arguments: {} })
@@ -617,7 +617,7 @@ describe('scoped execution dispatch', () => {
     ctx.tools.register(tool('t'))
     let parent!: ToolCallParent
     const stopCapture = ctx.on('tools/pre-execute', (exec, next) => {
-      if (exec.name === 'parent') parent = { token: exec.token, environment: undefined }
+      if (exec.name === 'parent') parent = { token: exec.token, host: undefined }
       return next()
     })
     await executeToolFixture(ctx, { signal: testToolSignal, callId: brandString<ToolCallId>('parent'), name: 'parent', arguments: {} })

@@ -62,7 +62,7 @@ it('compacts a million-token preset session before its 262K route dispatch and r
     await mountAgentLoopTestDependencies(ctx)
     await ctx.plugin(JsonlSessionPersistence, { root: store, compression: 'zstd' })
     await ctx.plugin(TokenMeter)
-    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(AgentLoop)
     await ctx.plugin(Loader)
     ctx.loader.builtins.group = Group
     ctx.loader.builtins['hybrid-switch-fixture'] = HybridCompactionEngine
@@ -94,7 +94,7 @@ it('compacts a million-token preset session before its 262K route dispatch and r
       sessionId,
       agentOptions: { provider: CHAT, model: 'source', maxTokens: MAX_OUTPUT },
       meta: { cwd: root, agentPreset: 'standard' },
-      setup: async agentCtx => { await ctx.agentPresets.mount(agentCtx, 'standard') },
+      setup: async (agentCtx) => { await ctx.agentPresets.mount(agentCtx, 'standard') },
     })
     let committedDigest: string
     try {
