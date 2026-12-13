@@ -208,8 +208,8 @@ function readCount(payload: JsonObject, observed: ReturnType<typeof readObservat
   return { receipt, inputTokens, projection, identityHash }
 }
 
-function requestHeaders(route: KinfResidentRoute, model: string): Headers {
-  if (!NATIVE_NAME.test(route.instance) || !NATIVE_NAME.test(model)
+function requestHeaders(route: Omit<KinfResidentRoute, 'contextWindow'>, model?: string): Headers {
+  if (!NATIVE_NAME.test(route.instance) || (model !== undefined && !NATIVE_NAME.test(model))
     || !Number.isSafeInteger(route.timeoutMs) || route.timeoutMs < 100 || route.timeoutMs > 999_999) {
     throw new LlmError('KINF resident Chat requires native instance and model identifiers and a bounded timeout', 'INVALID_CONFIG')
   }
@@ -319,6 +319,41 @@ async function exchange(
     if (error instanceof LlmError) throw error
     throw new LlmError('KINF resident Chat did not return a verified response', 'INVALID_RESPONSE')
   }
+}
+
+/**
+ * Read the completed job behind a LiteLLM Auto alias. Never infer the result
+ * from the currently loaded model, which can change before the stream ends.
+ * @param route - configured local observation endpoint and scoped credential.
+ * @param id - response ID carried through the gateway stream.
+ * @param started - local timestamp immediately before the SDK call.
+ * @param signal - caller cancellation.
+ * @returns the exact serving variant when the observation matches.
+ */
+export async function observedKinfModel(
+  route: Pick<KinfResidentRoute, 'baseURL' | 'instance' | 'apiKey'>,
+  id: string,
+  started: number,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  const origin = kinfResidentOrigin(route.baseURL)
+  const timeoutMs = 1000
+  const headers = requestHeaders({ ...route, timeoutMs, headers: {} })
+  const { status, payload } = await exchange(origin, '/v1/observations', headers, timeoutMs, signal)
+  const host = object(payload.host)
+  if (status !== 200 || payload.schema !== 'kinf.host-observation.v1' || payload.complete !== true
+    || host?.instance !== route.instance || host.mode !== 'mservice' || !Array.isArray(payload.jobs)
+    || typeof host.host_generation !== 'string' || !host.host_generation
+    || typeof host.node_id !== 'string' || !host.node_id) return undefined
+  const matches = payload.jobs.map(object).filter(job => job?.request_id === id)
+  const job = matches[0]
+  if (matches.length !== 1 || job?.id !== id || job.state !== 'completed' || job.generation_complete !== true
+    || job.delivery_state !== 'delivered' || !whole(job.accepted_at_unix_ms) || job.accepted_at_unix_ms < started) return undefined
+  const served = object(job.served_identity)
+  if (served?.mode !== 'mservice' || served.instance !== route.instance || served.host_generation !== host.host_generation
+    || served.node_id !== host.node_id || served.logical_model !== job.model || served.serving_variant_id !== job.model
+    || typeof job.model !== 'string' || !/^chat-[A-Za-z0-9][A-Za-z0-9_-]{0,94}$/.test(job.model)) return undefined
+  return job.model
 }
 
 function refused(reply: Exchange, operation: 'observation' | 'count' | 'generation'): LlmError {

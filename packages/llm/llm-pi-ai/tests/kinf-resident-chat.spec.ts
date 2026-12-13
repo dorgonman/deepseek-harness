@@ -188,6 +188,62 @@ afterEach(async () => {
   await closeMockServers()
 })
 
+it.each(['auto@auto', 'auto@windows-3090', 'wrong-id', 'wrong-host', 'stale', 'incomplete', 'duplicate', 'offline', 'explicit'])(
+  'reports only a correlated Auto serving model without redispatch (%s)', async (scenario) => {
+    const id = 'kinf-12-34'
+    const model = scenario === 'explicit' ? MODEL : 'auto@auto'
+    const selector = scenario === 'auto@windows-3090' ? scenario : model
+    const events = textEvents.map(event => event === '[DONE]' ? event : JSON.stringify({
+      ...JSON.parse(event), id, model: scenario === 'wrong-id' ? 'chat-spoofed' : selector,
+    }))
+    const ingress = await mockServer([{ events }])
+    const observer = await kinfServer(() => {
+      if (scenario === 'offline') return { status: 503 }
+      const host = { ...servingIdentity, node_id: 'fixture-node' }
+      const identity = { ...host, serving_variant_id: MODEL }
+      if (scenario === 'wrong-host') identity.host_generation = 'other-generation'
+      const job = {
+        id, request_id: scenario === 'wrong-id' ? 'kinf-12-35' : id, model: MODEL,
+        accepted_at_unix_ms: scenario === 'stale' ? 1 : Date.now(),
+        state: 'completed', delivery_state: 'delivered', generation_complete: scenario !== 'incomplete',
+        served_identity: identity,
+      }
+      return json({ ...observation, host, jobs: scenario === 'duplicate' ? [job, job] : [job] })
+    })
+    vi.stubEnv('KINF_COUNT_FIXTURE_KEY', API_KEY)
+    vi.stubEnv('KINF_CHAT_FIXTURE_KEY', 'synthetic-ingress')
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(PiAi, { providers: {
+      'kinf-litellm': {
+        api: 'openai-completions', baseURL: ingress.url + '/v1', apiKeyEnv: 'KINF_CHAT_FIXTURE_KEY',
+        models: [{ id: selector, contextWindow: CONTEXT_WINDOW, maxTokens: OUTPUT_CAP, input: ['text'] }],
+      },
+      'kinf-resident-summary': {
+        api: 'openai-completions', baseURL: observer.url + '/v1', apiKeyEnv: 'KINF_COUNT_FIXTURE_KEY',
+        kinfResidentInstance: INSTANCE,
+        models: [{ id: MODEL, contextWindow: CONTEXT_WINDOW, maxTokens: OUTPUT_CAP, input: ['text'] }],
+      },
+    } })
+    const result = await assemble(ctx, {
+      provider: 'kinf-litellm', model: selector, messages: [{ role: 'user', content: [{ type: 'text', text: 'hello' }] }],
+    })
+    expect(result.finish.kind).toBe('stop')
+    expect(ingress.paths).toEqual(['/v1/chat/completions'])
+    expect(ingress.requests[0]).toMatchObject({ model: selector, messages: [{ role: 'user', content: 'hello' }] })
+    expect(ingress.headers[0]?.authorization).toBe('Bearer synthetic-ingress')
+    expect(observer.paths).toEqual(scenario === 'explicit' ? [] : [OBSERVE])
+    if (observer.paths.length) expect(observer.headers[0]?.authorization).toBe(`Bearer ${API_KEY}`)
+    expect(result.message.source).toMatchObject({ model: selector, replayState: { response: { model: selector, responseId: id } } })
+    if (scenario.startsWith('auto@')) {
+      expect(result.message.source).toHaveProperty('replayState.response.responseModel', MODEL)
+    } else {
+      expect(result.message.source).not.toHaveProperty('replayState.response.responseModel')
+    }
+  },
+)
+
 it('admits the exact resident window and sends the counted projection under its issued receipt', async () => {
   const receipt = countReceipt()
   const server = await kinfServer(observationReply(), countReply(receipt), generationReply())

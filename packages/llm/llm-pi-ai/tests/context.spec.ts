@@ -126,6 +126,44 @@ describe('pi-ai request context conversion', () => {
     expect((await toPiContext(options, imageContext(attachments))).messages).toEqual(expected)
   })
 
+  it.each(['auto@auto', 'auto@windows-3090', 'chat-qwen4-35b-a3b-standard-q6-k-llamacpp-none'])(
+    'sends plain KINF user text for %s without changing tool correlation', async (model) => {
+      const callId = brandString<ToolCallId>('lookup-id')
+      const options = {
+        ...request([
+          user([{ type: 'text', text: 'first ' }, { type: 'text', text: 'second' }]),
+          history('assistant', [{ type: 'tool-call', id: callId, name: 'lookup', arguments: '{}' }]),
+          createToolResultMessage({ callId, content: [{ type: 'text', text: 'result' }], isError: false }),
+          { role: 'user', content: [{ type: 'text', text: 'follow up' }] },
+        ]),
+        provider: 'kinf-litellm',
+        model,
+      }
+      const expected = [
+        { role: 'user', content: 'first \n\nsecond' },
+        { role: 'assistant' },
+        { role: 'toolResult', toolCallId: callId, toolName: 'lookup', content: [{ type: 'text', text: 'result' }] },
+        { role: 'user', content: 'follow up' },
+      ]
+      expect(toPiContext(options).messages).toMatchObject(expected)
+      expect((await toPiContext(options, imageContext(attachments))).messages).toMatchObject(expected)
+    },
+  )
+
+  it('keeps KINF images and unrelated provider text blocks intact', async () => {
+    const base = { provider: 'kinf-litellm', model: 'auto@auto' }
+    const mixed = user([{ type: 'text', text: 'caption' }, { type: 'image', attachment: ref }])
+    const converted = await toPiContext({ ...base, messages: [mixed] }, imageContext(attachments))
+    expect(converted.messages[0]?.content).toMatchObject([
+      { type: 'text', text: 'caption' }, { type: 'text' }, { type: 'image', data: 'AQ==' },
+    ])
+    const content: ContentBlock[] = [{ type: 'text', text: 'other provider' }]
+    const other = { ...base, provider: 'other', messages: [user(content)] }
+    expect(toPiContext(other).messages[0]?.content).toEqual(content)
+    expect(toPiContext({ ...other, provider: 'kinf-qwen4' }).messages[0]?.content).toBe('other provider')
+    expect(toPiContext({ ...other, purpose: 'compaction' }).messages[0]?.content).toBe('other provider')
+  })
+
   it('converts complete text-only history and rejects tool images without storage', () => {
     const callId = brandString<ToolCallId>('call-1')
     expect(toPiContext(request([

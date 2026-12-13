@@ -64,12 +64,13 @@ function assertSupportedHistory(messages: readonly RequestMessage[]): void {
   }
 }
 
-/** Resident summarizers need plain strings. Keep normal turns and image blocks in pi-ai's native form. */
+/** KINF's text-only llama.cpp routes and resident summarizers require string content. */
 function userPayload(
-  purpose: GenerateOptions['purpose'],
+  options: Pick<GenerateOptions, 'provider' | 'purpose'>,
   blocks: (TextContent | ImageContent)[],
 ): string | (TextContent | ImageContent)[] {
-  if (purpose === 'compaction' && blocks.length > 0 && blocks.every(block => block.type === 'text')) {
+  const plainText = options.provider === 'kinf-litellm' || options.provider === 'kinf-qwen4' || options.purpose === 'compaction'
+  if (plainText && blocks.length > 0 && blocks.every(block => block.type === 'text')) {
     return blocks.map(block => block.text).join('\n\n')
   }
   return blocks
@@ -245,7 +246,7 @@ function textOnlyContext(
       messages.push(toolResultOf(message, toolNames, textBlocks(message.content)))
       continue
     }
-    messages.push({ role: 'user', content: userPayload(options.purpose, textBlocks(message.content)), timestamp: 0 })
+    messages.push({ role: 'user', content: userPayload(options, textBlocks(message.content)), timestamp: 0 })
   }
   return piContext(split.systemPrompt, options, messages)
 }
@@ -384,7 +385,7 @@ async function toPiContextWithImages(
       continue
     }
     const content = userContent(message.content, requestImages, resolveImageAccess)
-    messages.push({ role: 'user', content: userPayload(options.purpose, content), timestamp: 0 })
+    messages.push({ role: 'user', content: userPayload(options, content), timestamp: 0 })
   }
 
   return piContext(split.systemPrompt, options, messages)

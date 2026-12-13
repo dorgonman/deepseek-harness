@@ -67,7 +67,7 @@ import { idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'
 import type { ResolvedPiAiProviderProfile } from './config.ts'
 import { requestImageTarget, toPiContext } from './context.ts'
 import { resolveImageRequestBudget } from './image-policy.ts'
-import { prepareKinfResidentChat } from './kinf-resident-chat.ts'
+import { observedKinfModel, prepareKinfResidentChat } from './kinf-resident-chat.ts'
 import { conversationUpdates, createModels, getSupportedThinkingLevels } from './models.ts'
 import { toStreamChunks } from './stream.ts'
 import { bindThinkingToPrefix } from './prefix-binding.ts'
@@ -525,6 +525,35 @@ export class PiAiAdapter extends LlmAdapter {
     return this.streamWithSnapshot(options, this.current())
   }
 
+  /** Keep the selector for replay. Only a correlated local receipt can label an Auto reply. */
+  private async kinfAutoFinish(
+    chunk: Extract<StreamChunk, { type: 'finish' }>,
+    snapshot: PiAiSnapshot,
+    started: number,
+    signal: AbortSignal,
+  ): Promise<StreamChunk> {
+    const replay = chunk.replayState
+    if (!replay || typeof replay.response !== 'object' || replay.response === null) return chunk
+    const { responseModel: _alias, ...response } = replay.response as Record<string, unknown>
+    const id = response.responseId
+    const resident = snapshot.profiles.get('kinf-resident-summary')
+    if (response.stopReason === 'stop' && typeof id === 'string' && /^kinf-[0-9]{1,20}-[0-9]{1,20}$/.test(id)
+      && resident?.kinfResidentInstance && resident.baseURL && resident.apiKeyEnv && !signal.aborted) {
+      try {
+        const apiKey = await this.config.resolveApiKey(resident.provider, resident)
+        if (apiKey) {
+          const model = await observedKinfModel({
+            baseURL: resident.baseURL, instance: resident.kinfResidentInstance, apiKey,
+          }, id, started, signal)
+          if (model) response.responseModel = model
+        }
+      } catch {
+        // A missing receipt must never retry or discard an already delivered generation.
+      }
+    }
+    return { ...chunk, replayState: { ...replay, response } }
+  }
+
   private async * streamWithSnapshot(
     options: GenerateOptions,
     snapshot: PiAiSnapshot,
@@ -599,6 +628,9 @@ export class PiAiAdapter extends LlmAdapter {
       // The last response decides: pi-ai reports each one, and a call it
       // resends ends on the response to the request it sent last.
       let lastResponse: ProviderResponse | undefined
+      const kinfAuto = options.provider === 'kinf-litellm' && model.api === 'openai-completions'
+        && /^auto@[a-z][a-z0-9-]{0,62}$/.test(options.model)
+      const started = Date.now()
       const events = snapshot.models.streamSimple(model, context, {
         ...profileOptions(profile, reasoning, apiKey),
         onResponse: (response) => { lastResponse = response },
@@ -618,7 +650,11 @@ export class PiAiAdapter extends LlmAdapter {
             exhausted = true
             return
           }
-          yield result.value
+          if (kinfAuto && result.value.type === 'finish') {
+            yield await this.kinfAutoFinish(result.value, snapshot, started, watchdog.signal)
+          } else {
+            yield result.value
+          }
         }
       } finally {
         if (!exhausted) {
