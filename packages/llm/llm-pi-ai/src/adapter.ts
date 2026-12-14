@@ -654,7 +654,7 @@ export class PiAiAdapter extends LlmAdapter {
       const kinfAuto = options.provider === 'kinf-litellm' && model.api === 'openai-completions'
         && /^auto@[a-z][a-z0-9-]{0,62}$/.test(options.model)
       const started = Date.now()
-      const events = snapshot.models.streamSimple(model, context, {
+      const streamOptions: SimpleStreamOptions = {
         ...profileOptions(profile, reasoning, apiKey),
         ...manualTimeout === undefined ? {} : { timeoutMs: manualTimeout },
         onResponse: (response) => { lastResponse = response },
@@ -663,7 +663,22 @@ export class PiAiAdapter extends LlmAdapter {
         ...options.sessionId === undefined ? {} : { sessionId: String(options.sessionId) },
         signal: watchdog.signal,
         headers: requestHeaders(profile.headers, options, model.baseUrl, this.config.prepareHeaders),
-      })
+      }
+      // pi-ai streamSimple reserves 4096 extra input tokens, forcing one
+      // output token even for an empty 2K context. Use the protocol stream
+      // only for already admitted, text-only manual KINF Chat. Preserve the
+      // smaller caller limit and the real window checked by the native owner.
+      const manualCap = options.provider === 'kinf-litellm' && model.api === 'openai-completions'
+        && !model.reasoning && model.input.length === 1 && model.input[0] === 'text'
+        && model.contextWindow <= 4096 && profile.manualChatModels?.has(options.model)
+        ? profile.configuredMaxTokens.get(options.model)
+        : undefined
+      const events = manualCap === undefined
+        ? snapshot.models.streamSimple(model, context, streamOptions)
+        : snapshot.models.stream(model, context, {
+          ...streamOptions,
+          maxTokens: Math.min(manualCap, options.maxTokens ?? manualCap),
+        })
       const chunks = toStreamChunks(events, model.contextWindow, options.signal, model.id, digest, () => lastResponse)
       const iterator = chunks[Symbol.asyncIterator]()
       let exhausted = false

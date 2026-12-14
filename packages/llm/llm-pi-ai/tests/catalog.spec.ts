@@ -14,6 +14,7 @@ import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
 import type { Api, Model, OpenAICompletionsCompat, Provider } from '@earendil-works/pi-ai'
 import { catalogModels, catalogProvider } from '../src/catalog.ts'
 import { resolveProfiles } from '../src/config.ts'
+import type { PiAiProviderProfile } from '../src/config.ts'
 import { createModels, createProvider, getSupportedThinkingLevels } from '../src/models.ts'
 import { buildProvider, supportedProtocols } from '../src/provider.ts'
 import { assemble } from './assemble.ts'
@@ -136,6 +137,42 @@ describe('hand-declared providers', () => {
     ]) {
       expect(() => resolveProfiles(gateway(server.url, { models: [entry] }).providers)).toThrow(/manualChatTimeoutMs/)
     }
+  })
+
+  it('preserves the reserved output on tiny manual KINF Chat calls and leaves ordinary SDK clamps alone', async () => {
+    const server = await mockServer(Array.from({ length: 6 }, () => ({ events: textEvents })))
+    const small = { contextWindow: 2048, maxTokens: 64, input: ['text' as const], reasoningEfforts: false as const }
+    const profile = {
+      api: 'openai-completions', baseURL: server.url, apiKeyEnv: KEY_ENV,
+      compat: { maxTokensField: 'max_tokens' },
+      models: [
+        { ...small, id: 'manual', manualChatOnly: true, manualChatTimeoutMs: 60_000 },
+        { ...small, id: 'normal' },
+      ],
+    } satisfies PiAiProviderProfile
+    const profiles = resolveProfiles({ 'kinf-litellm': profile, other: profile })
+    const adapter = new PiAiAdapter({
+      profiles: () => profiles,
+      resolveApiKey: async () => 'test-key',
+      auth: memoryAuth(),
+      admitManualChat: () => true,
+    })
+    const sessionId = brandString<NonNullable<GenerateOptions['sessionId']>>('owner')
+    async function send(provider: string, model: string, maxTokens?: number) {
+      const call = await adapter.prepareCall(provider, model)
+      const chunks = []
+      for await (const chunk of call.stream({
+        provider, model, sessionId, messages: [], ...maxTokens === undefined ? {} : { maxTokens },
+      })) chunks.push(chunk)
+      expect(chunks.length).toBeGreaterThan(0)
+    }
+    await send('kinf-litellm', 'manual', 64)
+    await send('kinf-litellm', 'manual', 7)
+    await send('kinf-litellm', 'manual', 80)
+    await send('kinf-litellm', 'manual')
+    await send('kinf-litellm', 'normal', 64)
+    await send('other', 'manual', 64)
+    expect(server.requests).toMatchObject([64, 7, 64, 64, 1, 1].map(max_tokens => ({ max_tokens })))
   })
 
   it('rejects a direct manual Chat stream without a Session owner even with a Session id', async () => {
