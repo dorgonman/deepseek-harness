@@ -252,6 +252,8 @@ export interface ResolvedPiAiProviderProfile
   pendingModels: RouteCatalog['pendingModels']
   /** Present only on profiles that restrict one or more models to manual Chat. */
   manualChatModels?: RouteCatalog['manualChatModels']
+  /** Per-model budgets never extend another model or a resident-only call. */
+  manualChatTimeouts?: RouteCatalog['manualChatTimeouts']
   /** First model diagnostic, or the route failure when no model diagnostic is available. */
   catalogError?: string
   /** Per-model failures reported before attempting a request. */
@@ -366,6 +368,7 @@ const modelFields = {
   name: z.string(),
   pendingReason: z.string(),
   manualChatOnly: z.boolean(),
+  manualChatTimeoutMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS),
   contextWindow: z.number().step(1).min(1),
   maxTokens: z.number().step(1).min(1),
   // No explicit default, unlike the route's `defaultInput`: schemastery
@@ -641,6 +644,7 @@ export function resolveProfiles(
       configuredMaxTokens: catalog?.configuredMaxTokens ?? new Map(),
       pendingModels: catalog?.pendingModels ?? new Map(),
       ...catalog !== undefined && catalog.manualChatModels.size > 0 ? { manualChatModels: catalog.manualChatModels } : {},
+      ...catalog !== undefined && catalog.manualChatTimeouts.size > 0 ? { manualChatTimeouts: catalog.manualChatTimeouts } : {},
       modelErrors: catalog?.modelErrors ?? new Map(),
       ...piProvider === undefined ? {} : { piProvider },
       ...catalogError === undefined ? {} : { catalogError },

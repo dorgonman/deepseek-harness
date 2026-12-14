@@ -159,6 +159,7 @@ function registrationFacts(profiles: ReadonlyMap<string, ResolvedPiAiProviderPro
       retryPolicy: profile.retryPolicy,
       pendingModels: [...profile.pendingModels],
       manualChatModels: [...profile.manualChatModels ?? []],
+      manualChatTimeouts: [...profile.manualChatTimeouts ?? []],
     }))
     .sort((left, right) => left.provider.localeCompare(right.provider))
 }

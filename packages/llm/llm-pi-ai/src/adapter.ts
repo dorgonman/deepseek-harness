@@ -616,7 +616,8 @@ export class PiAiAdapter extends LlmAdapter {
     const upstream = options.signal === undefined
       ? consumer.signal
       : AbortSignal.any([options.signal, consumer.signal])
-    const streamIdleTimeoutMs = profile.streamIdleTimeoutMs
+    const manualTimeout = profile.manualChatTimeouts?.get(options.model)
+    const streamIdleTimeoutMs = manualTimeout ?? profile.streamIdleTimeoutMs
     using watchdog = idleWatchdog(upstream, streamIdleTimeoutMs, 'LLM_STREAM_IDLE_TIMEOUT')
 
     try {
@@ -655,6 +656,7 @@ export class PiAiAdapter extends LlmAdapter {
       const started = Date.now()
       const events = snapshot.models.streamSimple(model, context, {
         ...profileOptions(profile, reasoning, apiKey),
+        ...manualTimeout === undefined ? {} : { timeoutMs: manualTimeout },
         onResponse: (response) => { lastResponse = response },
         ...options.temperature === undefined ? {} : { temperature: options.temperature },
         ...options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens },

@@ -102,6 +102,42 @@ describe('hand-declared providers', () => {
     }).providers)).toThrow(/cannot use manual Chat models/)
   })
 
+  it('keeps long connected Chat budgets on one exact manual model', async () => {
+    const server = await mockServer([{ events: textEvents }])
+    const provider = 'acme-gateway'
+    const model = 'slow'
+    const profiles = resolveProfiles(gateway(server.url, {
+      timeoutMs: 1,
+      streamIdleTimeoutMs: 1,
+      models: [{ id: model, manualChatOnly: true, manualChatTimeoutMs: 14_700_000 }, { id: 'normal' }],
+    }).providers)
+    const profile = profiles.get(provider)!
+    expect([...profile.manualChatTimeouts ?? []]).toEqual([[model, 14_700_000]])
+    expect(profile.streamIdleTimeoutMs).toBe(1)
+    expect(profile.timeoutMs).toBe(1)
+    const adapter = new PiAiAdapter({
+      profiles: () => profiles,
+      resolveApiKey: async () => 'test-key',
+      auth: memoryAuth(),
+      admitManualChat: () => true,
+    })
+    const call = await adapter.prepareCall(provider, model)
+    const sessionId = brandString<NonNullable<GenerateOptions['sessionId']>>('owner')
+    const chunks = []
+    for await (const chunk of call.stream({ provider, model, sessionId, messages: [] })) chunks.push(chunk)
+    expect(chunks.length).toBeGreaterThan(0)
+    expect(server.requests).toHaveLength(1)
+    for (const entry of [
+      { id: model, manualChatTimeoutMs: 30 },
+      { id: model, manualChatOnly: true, manualChatTimeoutMs: 0 },
+      { id: model, manualChatOnly: true, manualChatTimeoutMs: 2_147_483_648 },
+      { id: model, manualChatOnly: true, manualChatTimeoutMs: 1.5 },
+      { id: model, manualChatOnly: true, manualChatTimeoutMs: 30, pendingReason: 'held' },
+    ]) {
+      expect(() => resolveProfiles(gateway(server.url, { models: [entry] }).providers)).toThrow(/manualChatTimeoutMs/)
+    }
+  })
+
   it('rejects a direct manual Chat stream without a Session owner even with a Session id', async () => {
     const server = await mockServer([{ events: textEvents }])
     const ctx = await harness(gateway(`${server.url}/v1`, { models: [{ id: 'manual', manualChatOnly: true }] }))

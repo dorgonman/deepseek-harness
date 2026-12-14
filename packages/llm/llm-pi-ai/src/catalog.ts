@@ -12,6 +12,7 @@
  * @module dsh-llm-pi-ai/catalog
  */
 
+import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import { builtinProviders, getAllBuiltinModels, getBuiltinModels } from '@earendil-works/pi-ai/providers/all'
 import type { BuiltinProvider } from '@earendil-works/pi-ai/providers/all'
 import type {
@@ -725,6 +726,8 @@ export interface PiAiModelProfile {
   pendingReason?: string
   /** Restrict this model to owner-selected, tool-free Chat turns. */
   manualChatOnly?: boolean
+  /** SDK and idle budgets for this manual Chat model. Omit to inherit both provider settings. */
+  manualChatTimeoutMs?: number
   /** Display name for selectors; defaults to the catalog name, then the id. */
   name?: string
   /** Maximum combined request and response context in tokens. */
@@ -956,6 +959,8 @@ export interface RouteCatalog {
   pendingModels: ReadonlyMap<string, { name: string; reason: string }>
   /** Models that cannot run as defaults, background jobs, or auxiliary requests. */
   manualChatModels: ReadonlySet<string>
+  /** Explicit slow-turn budgets by exact active manual model id. */
+  manualChatTimeouts: ReadonlyMap<string, number>
   /** Models that cannot be resolved, retained as diagnostics during stored-config reads. */
   modelErrors: ReadonlyMap<string, string>
   /**
@@ -1036,12 +1041,21 @@ export function resolveRouteModels(
   const configuredMaxTokens = new Map<string, number>()
   const pendingModels = new Map<string, { name: string; reason: string }>()
   const manualChatModels = new Set<string>()
+  const manualChatTimeouts = new Map<string, number>()
   const resolveEntry = (entry: PiAiModelProfile): Model<Api> | undefined => {
     assertOfferedCompatFields(provider, `model "${entry.id}"`, entry.compat)
     if (entry.id.length === 0) invalid(provider, 'has a model with an empty id')
     if (seen.has(entry.id)) invalid(provider, `lists model "${entry.id}" more than once`)
     seen.add(entry.id)
     if (entry.manualChatOnly === true) manualChatModels.add(entry.id)
+    const timeout = entry.manualChatTimeoutMs
+    if (timeout !== undefined) {
+      if (!entry.manualChatOnly || entry.pendingReason !== undefined
+        || !Number.isSafeInteger(timeout) || timeout < 1 || timeout > MAX_TIMER_DELAY_MS) {
+        invalid(provider, `model "${entry.id}" requires active manual Chat and a bounded positive integer manualChatTimeoutMs`)
+      }
+      manualChatTimeouts.set(entry.id, timeout)
+    }
     const base = defaults.get(entry.id)
     if (entry.pendingReason !== undefined) {
       const reason = entry.pendingReason
@@ -1129,5 +1143,5 @@ export function resolveRouteModels(
     invalid(provider, `sets compat "${field}", but no model on the route speaks a protocol that takes it;`
       + ` it exists on ${takers.join(', ')}`)
   }
-  return { models: serviceableModels, pendingModels, manualChatModels, configuredMaxTokens, modelErrors }
+  return { models: serviceableModels, pendingModels, manualChatModels, manualChatTimeouts, configuredMaxTokens, modelErrors }
 }
