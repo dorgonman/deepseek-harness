@@ -1,0 +1,18 @@
+diff --git a/lib/index.js b/lib/index.js
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -797,5 +797,5 @@
+ */
+ async function prepareNativeEngine(engine, profile) {
+-	if (process.platform !== "win32" || engine.executable.length < 260 && engine.programDirectory.length < 260) return {
++	if (process.platform !== "win32" || engine.executable.length < 260 && join(engine.programDirectory, "services", "services.rdb").length < 260) return {
+ 		engine,
+ 		release: async () => {}
+@@ -918,4 +918,7 @@
+ 				child.once("close", (code, signal) => {
+ 					if (signal === "SIGXFSZ") failure ??= new ConversionError("output-too-large", "LibreOffice exceeded its output file-size limit.");
++					if (process.platform === "win32" && !signal && Number.isInteger(code) && code !== 0 && !stdout.trim() && (!failure || failure.code === "EPIPE")) {
++						failure = new ConversionError("failed", `LibreOffice helper exited without a response (exit ${code}).`);
++					}
+ 					if (failure) reject(failure);
+ 					else resolve(code);

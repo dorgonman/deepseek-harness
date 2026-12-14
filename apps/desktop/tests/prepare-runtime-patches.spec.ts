@@ -37,12 +37,17 @@ function fixture(): { root: string; source: string; project: string } {
   return { root, source, project }
 }
 
-it('classifies the current workspace and shares only runtime patch bytes', () => {
+it('stages the Desktop Office patch and shares only required workspace patches', () => {
   const { project } = fixture()
   const repository = resolve(import.meta.dirname, '../../..')
   const before = readFileSync(join(repository, 'pnpm-lock.yaml'))
   const plan = prepareRuntimePatches(project, repository)
-  expect(plan.patches.map(entry => entry.spec)).toEqual(['@earendil-works/pi-ai@1.10.0', 'node-pty@1.2.0-beta.15'])
+  expect(plan.patches.map(entry => entry.spec)).toEqual([
+    '@deepseek-ai/libreoffice-kit@0.2.5', '@earendil-works/pi-ai@1.10.0', 'node-pty@1.2.0-beta.15',
+  ])
+  expect(readFileSync(join(project, plan.patches[0]!.path))).toEqual(
+    readFileSync(join(repository, 'apps/desktop/patches/libreoffice-kit-0.2.5.patch')),
+  )
   expect(plan.workspaceOnly).toHaveLength(10)
   expect(plan.workspaceOnly).toContain('@botiverse/oar')
   expect(plan.workspaceOnly).toContain('lexical')

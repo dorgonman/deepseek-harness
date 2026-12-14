@@ -9,6 +9,11 @@ export type DesktopRuntimePatch =
 /** Every workspace patch requires an explicit Desktop decision; runtime-only entries may add or replace a patch. */
 export const DESKTOP_RUNTIME_PATCHES: Readonly<Record<string, DesktopRuntimePatch>> = {
   '@botiverse/oar@0.67.0': { scope: 'workspace-only', reason: 'Patched OAR adapters are embedded in the provider bundle.' },
+  '@deepseek-ai/libreoffice-kit@0.2.5': {
+    scope: 'runtime-only',
+    path: 'apps/desktop/patches/libreoffice-kit-0.2.5.patch',
+    reason: 'Windows Office bootstrap opens services/services.rdb below the checked program directory. Use the existing short path and report an empty helper exit.',
+  },
   '@earendil-works/pi-ai@1.10.0': { scope: 'shared', reason: 'Runtime providers need Gemini tool-call signatures replayed over Chat Completions.' },
   '@electron/osx-sign@1.3.3': { scope: 'workspace-only', reason: 'Signing executes on the build host.' },
   '@fortune-sheet/core@1.0.4': { scope: 'workspace-only', reason: 'Patched spreadsheet code is embedded in the client bundle.' },
