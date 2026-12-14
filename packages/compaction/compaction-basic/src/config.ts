@@ -41,6 +41,8 @@ const POLICY_CONFIG_KEYS = [
 const BASIC_COMPACT_CONFIG_KEYS: ReadonlySet<string> = new Set([
   ...POLICY_CONFIG_KEYS,
   'modelPolicies',
+  'summarizationMode',
+  'residentRoutes',
   'auto',
 ])
 
@@ -257,13 +259,9 @@ function takeFactLedgerPolicy(
 }
 
 /**
- * Consume the retired `summarizationMode` key of one scope and the resident
- * keys it selected.
- *
- * `fixed` matches the current engine, which always summarizes through one
- * fixed route, and the resident keys carry no behavior in that mode.
- * `resident-preferred` selected resident transport, which this build does not
- * implement, so it is refused instead of silently ignored.
+ * Preserve the explicit resident-only contract for hybrid compaction.
+ * Fixed mode keeps its configured route. The retired preferred mode had
+ * different fallback semantics and cannot be migrated automatically.
  * @param source - untrusted scope.
  * @param consumed - keys this scope consumed.
  * @param name - scope name used in failure messages.
@@ -276,6 +274,10 @@ function takeSummarizationModePolicy(
   const modePresent = Object.hasOwn(source, 'summarizationMode')
   const resident = RESIDENT_RETIRED_KEYS.filter(key => Object.hasOwn(source, key))
   if (!modePresent && resident.length === 0) return
+  if (modePresent && source['summarizationMode'] === 'resident-only') {
+    if (resident.length) throw new Error(`${name}: remove retired resident fields before enabling resident-only`)
+    return
+  }
   if (modePresent) consumed.add('summarizationMode')
   for (const key of resident) consumed.add(key)
   // An own `summarizationMode` holding `undefined` carries no policy.
@@ -415,6 +417,20 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
   if (migratedConfig.auto !== undefined && typeof migratedConfig.auto !== 'boolean') {
     throw new Error('BasicCompactionConfig: auto must be a boolean')
   }
+  const routes = migratedConfig.residentRoutes
+  if (migratedConfig.summarizationMode === 'resident-only') {
+    const valid = (field: unknown) => typeof field === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(field)
+    if (!Array.isArray(routes) || !routes.length || routes.length > 32 || Array.from(routes).some(route =>
+      !route || typeof route !== 'object' || !['provider', 'node', 'nodeId'].every(key => Object.hasOwn(route, key))
+      || !valid(route.provider) || !valid(route.node) || route.node === 'auto' || !valid(route.nodeId)
+      || Object.keys(route).some(key => !['provider', 'node', 'nodeId'].includes(key)))
+      || new Set(routes.map(route => route.provider)).size !== routes.length
+      || routes.some(a => routes.some(b => (a.node === b.node) !== (a.nodeId === b.nodeId)))) {
+      throw new Error('resident-only requires distinct providers and explicit registered nodes in residentRoutes')
+    }
+  } else if (routes !== undefined && (!Array.isArray(routes) || routes.length !== 0)) {
+    throw new Error('residentRoutes requires summarizationMode resident-only')
+  }
   assertFixedRoute(scope.fallback, routeOf(migratedConfig), 'BasicCompactionConfig')
 
   const headroomTokens = migratedConfig.headroomTokens ?? 65_536
@@ -459,6 +475,7 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
     maxOverflowRetries: migratedConfig.maxOverflowRetries ?? 1,
     modelPolicies: modelPolicies.map(entry => entry.policy),
     auto: migratedConfig.auto ?? true,
+    ...routes?.length ? { residentRoutes: routes.map(route => ({ ...route })) } : {},
   })
 }
 

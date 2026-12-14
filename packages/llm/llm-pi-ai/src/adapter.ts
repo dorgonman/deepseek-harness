@@ -57,6 +57,7 @@ import type {
   LlmResolvedModelInfo,
   PreparedAdapterCall,
   ReasoningEffortId as ReasoningEffortIdType,
+  ResidentTarget,
   ResolvedRetryPolicy,
   StreamChunk,
   ToolSchema,
@@ -67,7 +68,7 @@ import { idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'
 import type { ResolvedPiAiProviderProfile } from './config.ts'
 import { requestImageTarget, toPiContext } from './context.ts'
 import { resolveImageRequestBudget } from './image-policy.ts'
-import { observedKinfModel, prepareKinfResidentChat } from './kinf-resident-chat.ts'
+import { observedKinfModel, observeKinfResident, prepareKinfResidentChat } from './kinf-resident-chat.ts'
 import { conversationUpdates, createModels, getSupportedThinkingLevels } from './models.ts'
 import { toStreamChunks } from './stream.ts'
 import { bindThinkingToPrefix } from './prefix-binding.ts'
@@ -475,6 +476,27 @@ export class PiAiAdapter extends LlmAdapter {
       ...configuredMaxTokens === undefined ? {} : { defaultMaxTokens: configuredMaxTokens },
       ...reasoningInfo(resolvedModel, defaultLevel),
       ...conversationUpdates(resolvedModel),
+    }
+  }
+
+  override async observeResident(provider: string, signal?: AbortSignal): Promise<ResidentTarget | undefined> {
+    const snapshot = this.current()
+    const profile = this.profileOf(snapshot, provider)
+    const { baseURL, kinfResidentInstance: instance } = profile
+    if (!instance || !baseURL) throw new LlmError('resident-only provider required', 'INVALID_CONFIG')
+    const apiKey = await this.config.resolveApiKey(provider, profile)
+    if (!apiKey) throw new LlmError('resident observation requires its scoped credential', 'MISSING_CREDENTIAL')
+    const target = await observeKinfResident({
+      instance, baseURL, apiKey, headers: {}, timeoutMs: profile.timeoutMs ?? Math.ceil(profile.streamIdleTimeoutMs),
+    }, signal)
+    if (!target || profile.pendingModels.has(target.model) || profile.manualChatModels?.has(target.model)
+      || !snapshot.models.getModel(provider, target.model)) return undefined
+    const descriptor = this.modelOf(snapshot, provider, target.model)
+    if (!descriptor.input.includes('text') || descriptor.baseUrl !== baseURL) return undefined
+    return {
+      ...target,
+      contextWindow: Math.min(target.contextWindow, descriptor.contextWindow),
+      maxOutput: Math.min(target.maxOutput, descriptor.maxTokens),
     }
   }
 

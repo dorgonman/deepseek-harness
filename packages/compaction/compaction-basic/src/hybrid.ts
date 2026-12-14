@@ -44,7 +44,7 @@ import { randomUUID } from 'node:crypto'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import BasicCompactionEngine from '@deepseek-ai/dsh-compaction-basic'
 import { BlockAssembler, LlmAttemptId, LlmError } from '@deepseek-ai/dsh-llm'
-import type { ContentBlock, GenerateOptions, Message, RequestMessage, TokenUsage } from '@deepseek-ai/dsh-llm'
+import type { ContentBlock, GenerateOptions, Message, RequestMessage, ResidentCallBinding, TokenUsage } from '@deepseek-ai/dsh-llm'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 import type {} from '@deepseek-ai/dsh-token-meter'
 import { resolveTargetPolicy } from './config.ts'
@@ -290,17 +290,66 @@ export function turnGroups(messages: readonly Message[]): Message[][] {
   return groups
 }
 
+interface SummaryTarget {
+  provider: string
+  model: string
+  binding?: ResidentCallBinding
+  selection?: { node: string; reason: 'pinned-node' | 'first-eligible' }
+  window?: number
+}
+
 /** Summarizes turn-aligned chunks and commits a checkpoint after every required call succeeds. */
 export default class HybridCompactionEngine extends BasicCompactionEngine {
+  private async selectTarget(input: SummarizationInput, agent: Agent, signal?: AbortSignal): Promise<SummaryTarget | undefined> {
+    const config = this.config
+    if (!config.residentRoutes) {
+      return config.summarizationProvider === ''
+        ? this.resolveConversationTarget(agent)
+        : { provider: config.summarizationProvider, model: config.summarizationModel }
+    }
+    const chat = agent.session.requestHeader()?.config ?? await this.resolveConversationTarget(agent)
+    const selector = chat?.model.split('@')
+    if (selector && (selector.length > 2 || selector.some(part => !part))) {
+      throw new LlmError('invalid node selector for resident compaction', 'INVALID_CONFIG')
+    }
+    const pin = selector?.[1]
+    const meter = this.ctx.tokenMeter
+    const instruction = meter.estimateMessage(INSTRUCTION_MESSAGE)
+    const largest = input.messages.reduce((size, message) =>
+      Math.max(size, meter.estimateMessage(renderTranscript([message]))), 0)
+    for (const route of config.residentRoutes) {
+      if (pin && pin !== 'auto' && pin !== route.node) continue
+      signal?.throwIfAborted()
+      const { provider } = route
+      const candidate = await this.ctx.llm.observeResident(provider, signal)
+      if (!candidate) continue
+      if (candidate.binding.nodeId !== route.nodeId) {
+        throw new LlmError('resident node identity differs from the registered route', 'INVALID_RESPONSE')
+      }
+      const { model, binding, contextWindow: window } = candidate
+      const policy = resolveTargetPolicy(config, { provider, model })
+      if (candidate.maxOutput < policy.maxTokens
+        || summarizerInputBudget(window, policy.maxTokens, policy) < instruction + largest) continue
+      this.ctx.logger.info(`compaction: selected eligible resident ${provider}/${model} on ${route.node} `
+        + `at ${binding.hostGeneration}/${binding.residentGeneration} in configured order`)
+      return {
+        provider, model, binding, window,
+        selection: {
+          node: route.node,
+          reason: pin && pin !== 'auto' ? 'pinned-node' : 'first-eligible',
+        },
+      }
+    }
+    throw new LlmError('no eligible text resident in the allowed node scope', 'MODEL_PENDING')
+  }
+
   protected override async summarize(
     input: SummarizationInput,
     agent: Agent,
     signal?: AbortSignal,
   ): Promise<SummaryResult> {
     const config = this.config
-    const target = config.summarizationProvider === ''
-      ? await this.resolveConversationTarget(agent)
-      : { provider: config.summarizationProvider, model: config.summarizationModel }
+    const target = await this.selectTarget(input, agent, signal)
     if (target === undefined) {
       throw new Error(
         'hybrid compaction: no summarization target; set summarizationProvider/summarizationModel '
@@ -308,8 +357,7 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
       )
     }
     const policy = resolveTargetPolicy(config, target)
-    const info = await this.ctx.llm.resolveModelInfo(target.provider, target.model, signal)
-    const window = info.context?.contextWindow
+    const window = target.window ?? (await this.ctx.llm.resolveModelInfo(target.provider, target.model, signal)).context?.contextWindow
     if (window === undefined) {
       throw new Error(`hybrid compaction: no context capacity for ${target.provider}/${target.model}`)
     }
@@ -366,6 +414,16 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
       if (!summary.some(block => block.text.trim().length > 0)) {
         throw new Error('hybrid compaction: summarizer produced no summary text')
       }
+      // The exact price and its host/resident generation are already journalled
+      // on request/admission. Join on that pair without changing the Session format.
+      if (target.selection && target.binding) {
+        const { nodeId, instance, hostGeneration, residentGeneration, servingVariantId,
+          servingVariantRevision, targetConfigRevision } = target.binding
+        this.ctx.logger.info('compaction: resident summary served ' + JSON.stringify({
+          ...target.selection, provider: target.provider, model: target.model, nodeId, instance,
+          hostGeneration, residentGeneration, servingVariantId, servingVariantRevision, targetConfigRevision,
+        }))
+      }
       const plannedChunks = requested.filter(c => c.planned).length
       this.ctx.logger.info(`compaction: hybrid summarized ${plannedChunks} planned chunk(s), `
         + `${accounting.dispatches} total attempt(s), ${accounting.successfulLeaves} successful leaf/leaves`)
@@ -418,7 +476,7 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
    */
   private async dispatchChunks(
     agent: Agent,
-    target: { provider: string; model: string },
+    target: SummaryTarget,
     messages: RequestMessage[],
     maxTokens: number,
     splitBudget: SplitBudget,
@@ -444,6 +502,7 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
         maxTokens,
         sessionId: agent.session.id,
         purpose: 'compaction',
+        ...target.binding === undefined ? {} : { residentBinding: target.binding },
         ...signal === undefined ? {} : { signal },
       }
       // Count the dispatch before awaiting the stream: a refusal, transport
@@ -470,6 +529,7 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
           throw error
 
         case 'transport_error': {
+          if (target.binding) throw error // Delivery may already have consumed the one-shot quote.
           // Connection dropped after generation started.  The content fits the
           // window; retry the same chunk once without splitting.
           // Check cancellation before retry

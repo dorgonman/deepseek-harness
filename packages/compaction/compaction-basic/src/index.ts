@@ -132,6 +132,8 @@ export class BasicCompactionEngine extends CompactionEngine {
     maxTokens: maxTokensSchema,
     compactionRetries: compactionRetriesSchema,
     maxOverflowRetries: maxOverflowRetriesSchema,
+    summarizationMode: z.union(['resident-only', 'fixed']),
+    residentRoutes: z.array(z.object({ provider: z.string().required(), node: z.string().required(), nodeId: z.string().required() })),
     modelPolicies: z.array(modelPolicy),
     auto: z.boolean(),
   })
@@ -297,6 +299,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     agent: Agent,
     signal?: AbortSignal,
   ): Promise<SummaryResult> {
+    if (this.config.residentRoutes) throw new Error('resident-only requires the hybrid compaction engine')
     const target = await this.resolveConversationTarget(agent)
     const config = target === undefined
       ? this.config

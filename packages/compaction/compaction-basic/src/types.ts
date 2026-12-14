@@ -54,8 +54,19 @@ export interface ModelCompactPolicyConfig extends CompactionPolicyConfig {
   model: string
 }
 
+/** Ordered resident-only capability. Node names are the registered selectors used by Chat. */
+export interface ResidentRoute {
+  provider: string
+  node: string
+  nodeId: string
+}
+
 /** Basic compaction configuration with an optional exact-target policy table. */
 export interface BasicCompactionConfig extends CompactionPolicyConfig {
+  /** Use only observed deployments. Fixed mode never consults residentRoutes. */
+  summarizationMode?: 'resident-only' | 'fixed'
+  /** Highest preference first. Explicit node pins narrow this list. */
+  residentRoutes?: ResidentRoute[]
   /** Exact provider/model overrides; duplicate targets fail plugin load. */
   modelPolicies?: ModelCompactPolicyConfig[]
   /** Enable automatic step-boundary pressure and overflow-recovery listeners. Defaults to `true`. */
@@ -84,6 +95,7 @@ interface ResolvedPolicyFields {
 export type ResolvedConfig = ResolvedPolicyFields & ResolvedRetention & {
   readonly modelPolicies: readonly Readonly<ModelCompactPolicyConfig>[]
   readonly auto: boolean
+  readonly residentRoutes?: readonly Readonly<ResidentRoute>[]
 }
 
 /** Fully merged policy for one routed conversation target, before capacity scaling. */

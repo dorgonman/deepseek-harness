@@ -6,6 +6,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import type { ResidentCallBinding, ResidentTarget } from '@deepseek-ai/dsh-llm'
 import { attributionHeaders, LlmError } from '@deepseek-ai/dsh-llm'
 import { extractTextContent } from '@deepseek-ai/dsh-llm/message'
 import type { GenerateOptions, PricedAdapterRequest, ProviderRequestId, StreamChunk, TokenUsage } from '@deepseek-ai/dsh-llm'
@@ -95,7 +96,7 @@ type TextMessage = { role: 'system' | 'user' | 'assistant'; content: string }
 /** Project the plain OpenAI history accepted by the resident Chat renderer. */
 function projectText(options: GenerateOptions<string>, supportsMidConvoSystemMessages: boolean): TextMessage[] {
   if (options.purpose !== 'compaction' || options.tools?.length || options.toolHistory !== undefined
-    || options.stop !== undefined || options.residentBinding !== undefined
+    || options.stop !== undefined
     || (options.reasoningEffort !== undefined && options.reasoningEffort !== 'off')
     || (options.temperature !== undefined && options.temperature !== 0)) {
     throw new LlmError('KINF resident Chat accepts only text compaction with the native sampling policy', 'UNSUPPORTED_OPTION')
@@ -187,6 +188,57 @@ function readObservation(payload: unknown, instance: string, model: string) {
     target_sha256: runtime.target_sha256,
   }
   return { identity, resident: { schema: RESIDENT_CONTRACT, ...identity }, runtime: countedRuntime, contextWindow, maxOutput }
+}
+
+function eligibleText(payload: JsonObject, instance: string, model: string): boolean {
+  if (!Array.isArray(payload.models)) throw invalidReply()
+  const matches = payload.models.map(object).filter(row =>
+    row?.logical_model === model && row.instance === instance && row.loaded === true && row.ready === true)
+  const row = matches[0]
+  if (matches.length !== 1 || !row) throw invalidReply()
+  const budget = object(row.resident_only_budget)
+  return Array.isArray(row.operations) && row.operations.length === 1 && row.operations[0] === 'chat'
+    && Array.isArray(row.capabilities) && row.capabilities.includes('text')
+    && !row.capabilities.includes('decision-only') && !row.capabilities.includes('decision_only')
+    && whole(budget?.context_tokens) && whole(budget?.max_output_tokens)
+    && budget.max_output_tokens > 0 && budget.context_tokens > budget.max_output_tokens
+}
+
+function bindObservation(origin: URL, payload: JsonObject, observed: ReturnType<typeof readObservation>): ResidentCallBinding {
+  const id = observed.identity
+  return Object.freeze({
+    schema: RESIDENT_CONTRACT, nodeId: wireToken(object(payload.host)?.node_id), observedOrigin: origin.origin,
+    instance: id.instance, hostGeneration: id.host_generation, servingVariantId: id.serving_variant_id,
+    servingVariantRevision: id.serving_variant_revision, modelArtifact: id.model_artifact,
+    artifactRevision: id.artifact_revision, targetConfigRevision: id.target_config_revision,
+    residentGeneration: id.resident_generation,
+  })
+}
+
+/**
+ * Query a single configured native listener. The catalog alone never proves residency.
+ * @param route - scoped observation capability.
+ * @param signal - cancellation shared with the compaction operation.
+ * @returns a bounded text target when the active deployment supports counted Chat.
+ */
+export async function observeKinfResident(
+  route: Omit<KinfResidentRoute, 'contextWindow'>, signal?: AbortSignal,
+): Promise<ResidentTarget | undefined> {
+  const origin = kinfResidentOrigin(route.baseURL)
+  const reply = await exchange(origin, '/v1/observations', requestHeaders(route), Math.min(route.timeoutMs, COUNT_DEADLINE_MS), signal)
+  if (reply.status !== 200) throw refused(reply, 'observation')
+  const host = object(reply.payload.host)
+  if (reply.payload.schema !== 'kinf.host-observation.v1' || reply.payload.complete !== true
+    || host?.instance !== route.instance || host.mode !== 'mservice') throw invalidReply()
+  if (host.ready !== true || host.resident_only_admission_open !== true) return undefined
+  const model = wireToken(host.logical_model)
+  if (!NATIVE_NAME.test(model) || model === 'auto') throw invalidReply()
+  if (host.resident_only_contract !== RESIDENT_CONTRACT || !eligibleText(reply.payload, route.instance, model)) return undefined
+  const observed = readObservation(reply.payload, route.instance, model)
+  return Object.freeze({
+    model, contextWindow: observed.contextWindow, maxOutput: observed.maxOutput,
+    binding: bindObservation(origin, reply.payload, observed),
+  })
 }
 
 function readCount(payload: JsonObject, observed: ReturnType<typeof readObservation>) {
@@ -448,6 +500,14 @@ export async function prepareKinfResidentChat(options: GenerateOptions<string>, 
   const observation = await exchange(origin, '/v1/observations', headers, countTimeoutMs, signal)
   if (observation.status !== 200) throw refused(observation, 'observation')
   const observed = readObservation(observation.payload, instance, model)
+  const pinned = options.residentBinding
+  if (pinned !== undefined) {
+    if (!eligibleText(observation.payload, instance, model)) throw invalidReply()
+    const current = bindObservation(origin, observation.payload, observed)
+    if (Object.keys(current).some(key => current[key as keyof ResidentCallBinding] !== pinned[key as keyof ResidentCallBinding])) {
+      throw new LlmError('resident deployment changed before pricing', 'INVALID_PREPARED_CALL')
+    }
+  }
   if (maxTokens > observed.maxOutput) {
     throw new LlmError('KINF resident Chat output allowance exceeds the observed deployment cap', 'INVALID_REQUEST')
   }
@@ -471,7 +531,8 @@ export async function prepareKinfResidentChat(options: GenerateOptions<string>, 
       const reply = await exchange(origin, `${CHAT_PATH}/priced`, headers, timeoutMs, signal, {
         model, body: pricedBody, timeoutMs, requestId,
       })
-      const result = readCompletion(reply, observed.identity, model, quote.inputTokens, maxTokens)
+      const expected = pinned ? { ...observed.identity, node_id: pinned.nodeId } : observed.identity
+      const result = readCompletion(reply, expected, model, quote.inputTokens, maxTokens)
       if (result.text.length > 0) {
         yield { type: 'block-start', index: 0, blockType: 'text' }
         yield { type: 'text-delta', index: 0, text: result.text }

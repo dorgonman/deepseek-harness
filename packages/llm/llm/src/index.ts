@@ -21,6 +21,7 @@ import type {
   LlmModelDiscoveryRequest,
   LlmModelInfo,
   LlmResolvedModelInfo,
+  ResidentTarget,
   LlmProviderInfo,
   ModelModality,
   StreamChunk,
@@ -249,6 +250,9 @@ export interface LlmRequestAdmission {
  * DeepSeek and library-backed pi-ai adapters meet this contract through different internals.
  */
 export abstract class LlmAdapter {
+  /** Observe one already-loaded text route without causing inference or changing residency. */
+  observeResident?(provider: string, signal?: AbortSignal): Promise<ResidentTarget | undefined>
+
   /**
    * Describe one provider route owned by this adapter.
    * @param provider - a route passed to `registerAdapter()` for this instance.
@@ -1128,6 +1132,21 @@ export class LlmRuntime extends TypertRemoteService {
     })
   }
 
+  /**
+   * Observe the registered route without falling back to ordinary model discovery.
+   * @param provider - a configured resident-only adapter route.
+   * @param signal - caller cancellation.
+   * @returns the exact ready deployment, or no eligible resident.
+   */
+  async observeResident(provider: string, signal?: AbortSignal): Promise<ResidentTarget | undefined> {
+    signal?.throwIfAborted()
+    const { adapter } = this.registration(provider)
+    if (!adapter.observeResident) throw new LlmError('provider lacks resident observation', 'UNSUPPORTED_OPTION')
+    const target = await adapter.observeResident(provider, signal)
+    signal?.throwIfAborted()
+    return target
+  }
+
   private registration(provider: string): AdapterRegistration {
     const registration = this.adapters.get(provider)
     if (!registration) throw new LlmError(`no adapter registered for provider "${provider}"`, 'NO_ADAPTER')
@@ -1193,6 +1212,10 @@ export class LlmRuntime extends TypertRemoteService {
     }
     if (adapterCall.preparePricedRequest !== undefined) options.signal?.throwIfAborted()
     const pricedRequest = await adapterCall.preparePricedRequest?.(options)
+    if (options.residentBinding !== undefined && (pricedRequest?.price.assurance !== 'exact'
+      || pricedRequest.price.generation !== `${options.residentBinding.hostGeneration}/${options.residentBinding.residentGeneration}`)) {
+      throw new LlmError('resident binding requires exact generation-bound pricing', 'INVALID_PREPARED_CALL')
+    }
     if (pricedRequest === undefined) {
       if (adapterCall.preparePricedRequest !== undefined) options.signal?.throwIfAborted()
       this.emitObservation('llm/request-admission', Object.freeze({

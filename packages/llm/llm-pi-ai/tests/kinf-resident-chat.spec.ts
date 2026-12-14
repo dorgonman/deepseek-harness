@@ -50,6 +50,7 @@ const workerIdentity = {
 }
 const servingIdentity = {
   ...bound,
+  node_id: 'node-a',
   logical_model: MODEL,
   mode: 'mservice',
   runtime_generation: workerIdentity.runtime_version,
@@ -66,6 +67,7 @@ const modelRow = {
   logical_model: MODEL,
   instance: INSTANCE,
   operations: ['chat'],
+  capabilities: ['text'],
   loaded: true,
   ready: true,
   resident_only_budget: {
@@ -547,4 +549,73 @@ it('does not send a priced request if the caller aborts after counting', async (
   controller.abort()
   await expect(collect(priced.stream(GENERATION_REQUEST_ID))).rejects.toThrow()
   expect(server.paths).toEqual([OBSERVE, COUNT])
+})
+
+const nodeObservation = { ...observation, host: { ...servingIdentity, node_id: 'node-a' } }
+
+it('observes without waking a model and binds the selected deployment to a single priced summary', async () => {
+  const server = await kinfServer(observationReply(nodeObservation), observationReply(nodeObservation), countReply(), generationReply())
+  const ctx = await harness(server.url)
+  const target = await ctx.llm.observeResident(PROVIDER)
+  expect(target).toMatchObject({ model: MODEL, contextWindow: RESIDENT_WINDOW, maxOutput: OUTPUT_CAP, binding: { nodeId: 'node-a' } })
+  expect(server.paths).toEqual([OBSERVE])
+  const result = await assemble(ctx, request({ residentBinding: target!.binding }))
+  expect(result.finish).toEqual({ kind: 'stop' })
+  expect(server.paths).toEqual([OBSERVE, OBSERVE, COUNT, PRICED])
+})
+
+it.each([{ resident_generation: 'new-same-model' }, { host_generation: 'new-host' }, { node_id: 'node-b' }])(
+  'refuses a changed deployment before counting or sending Chat: %o', async (mutation) => {
+    const changed = { ...nodeObservation, host: { ...nodeObservation.host, ...mutation } }
+    const server = await kinfServer(observationReply(nodeObservation), observationReply(changed))
+    const ctx = await harness(server.url)
+    const target = await ctx.llm.observeResident(PROVIDER)
+    expect(target).toBeDefined()
+    const chunks = await collect(ctx.llm.stream(request({ residentBinding: target!.binding })))
+    expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'error' } })
+    expect(server.paths).toEqual([OBSERVE, OBSERVE])
+  },
+)
+
+it('does not probe an unavailable resident, a cancelled observation or an ordinary provider', async () => {
+  const server = await kinfServer(observationReply({ ...nodeObservation, host: { ...nodeObservation.host, ready: false } }))
+  const ctx = await harness(server.url)
+  expect(await ctx.llm.observeResident(PROVIDER)).toBeUndefined()
+  await expect(ctx.llm.observeResident(PROVIDER, AbortSignal.abort())).rejects.toThrow()
+  const ordinary = await harness(server.url, false)
+  await expect(ordinary.llm.observeResident(PROVIDER)).rejects.toThrow('resident-only provider')
+  expect(server.paths).toEqual([OBSERVE])
+})
+
+it.each([
+  { operations: ['decision'] },
+  { capabilities: ['vision'] },
+  { capabilities: ['text', 'decision-only'] },
+  { resident_only_budget: undefined },
+  { resident_only_budget: { context_tokens: 0, max_output_tokens: 4096 } },
+])('skips an ineligible resident before any count or generation: %o', async (fields) => {
+  const server = await kinfServer(observationReply({ ...nodeObservation, models: [{ ...modelRow, ...fields }] }))
+  const ctx = await harness(server.url)
+  expect(await ctx.llm.observeResident(PROVIDER)).toBeUndefined()
+  expect(server.paths).toEqual([OBSERVE])
+})
+
+it('skips an otherwise healthy deployment outside the approved provider descriptors', async () => {
+  const logical_model = 'chat-another'
+  const server = await kinfServer(observationReply({
+    ...nodeObservation, host: { ...nodeObservation.host, logical_model }, models: [{ ...modelRow, logical_model }],
+  }))
+  expect(await (await harness(server.url)).llm.observeResident(PROVIDER)).toBeUndefined()
+  expect(server.paths).toEqual([OBSERVE])
+})
+
+it('refuses summary output delivered by a different node even with matching deployment fields', async () => {
+  const server = await kinfServer(observationReply(nodeObservation), observationReply(nodeObservation), countReply(),
+    generationReply(EXACT_INPUT, { ...servingIdentity, node_id: 'other' }))
+  const ctx = await harness(server.url)
+  const target = await ctx.llm.observeResident(PROVIDER)
+  const chunks = await collect(ctx.llm.stream(request({ residentBinding: target!.binding })))
+  expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'error' } })
+  expect(chunks.some(c => c.type === 'text-delta')).toBe(false)
+  expect(server.paths).toEqual([OBSERVE, OBSERVE, COUNT, PRICED])
 })

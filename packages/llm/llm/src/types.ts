@@ -602,10 +602,17 @@ export interface ResidentCallBinding {
   readonly targetConfigRevision: string
   /** Resident generation that must not rotate before acceptance. */
   readonly residentGeneration: string
-  /** Opaque identity of the projected summary envelope this binding priced. */
-  readonly projectionId: string
-  /** Exact origin of the observation when using a directly bound listener. */
-  readonly observedOrigin?: string
+  /** Physical node and endpoint that produced this observation. */
+  readonly nodeId: string
+  readonly observedOrigin: string
+}
+
+/** Passive, text-only deployment observation. Each request still needs its own price. */
+export interface ResidentTarget {
+  readonly model: string
+  readonly contextWindow: number
+  readonly maxOutput: number
+  readonly binding: ResidentCallBinding
 }
 /**
  * A single model request, fully assembled.

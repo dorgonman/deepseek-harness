@@ -43,6 +43,8 @@ import {
 import type {
   GenerateOptions,
   LlmResolvedModelInfo,
+  PreparedAdapterCall,
+  ResidentTarget,
   Message,
   StreamChunk,
 } from '@deepseek-ai/dsh-llm'
@@ -1412,4 +1414,142 @@ describe('hybrid oversized split and MAX_TOKENS (Lane D)', () => {
       await harness.dispose()
     }
   }, 120_000)
+})
+
+describe('resident-only hybrid compaction', () => {
+  const routes = [
+    { provider: 'preferred', node: 'west', nodeId: 'node-west' },
+    { provider: SUMMARY, node: 'east', nodeId: 'node-east' },
+  ]
+  const policy = { summarizationMode: 'resident-only', residentRoutes: routes }
+
+  class Resident extends SummarizerAdapter {
+    observations = 0
+    generation = 'first'
+    output = 1024
+    quotes = 0
+    constructor(readonly node: string, readonly window = 20_000) { super() }
+
+    override async observeResident(): Promise<ResidentTarget | undefined> {
+      this.observations++
+      if (!this.window) return undefined
+      return {
+        model: 'loaded', contextWindow: this.window, maxOutput: this.output,
+        binding: {
+          nodeId: this.node, observedOrigin: 'loopback', instance: 'test', schema: 'resident',
+          hostGeneration: 'host', residentGeneration: this.generation, servingVariantId: 'loaded',
+          servingVariantRevision: 'a', modelArtifact: 'artifact', artifactRevision: 'b', targetConfigRevision: 'c',
+        },
+      }
+    }
+
+    override async prepareCall(provider: string, model: string): Promise<PreparedAdapterCall> {
+      return {
+        model: await this.resolveModel(provider, model),
+        stream: () => { throw new Error('ordinary dispatch forbidden') },
+        preparePricedRequest: async (options) => {
+          this.quotes++
+          return {
+            price: {
+              assurance: 'exact', pricingIdentity: 'test', generation: 'host/' + this.generation,
+              projectionId: 'sha256:' + 'a'.repeat(64), inputTokens: 400, completionTokens: 1024, marginTokens: 0,
+            },
+            stream: () => this.stream(options),
+          }
+        },
+      }
+    }
+  }
+
+  it.each([20_000, 1025, 0])('selects the first eligible route for a preferred window of %i', async (window) => {
+    const preferred = new Resident('node-west', window)
+    const other = new Resident('node-east')
+    const h = await mount(other, policy)
+    onTestFinished(h.dispose)
+    h.ctx.llm.registerAdapter(['preferred'], preferred)
+    await seed(h, 3)
+    const replyCount = h.chat.calls.length
+    await h.engine.compactNow(h.agent, new AbortController().signal)
+    expect(h.events).toContain('compaction/summary')
+    expect(h.chat.calls).toHaveLength(replyCount)
+    expect(preferred.observations).toBe(1)
+    const selected = window === 20_000 ? preferred : other
+    expect(selected.calls[0]).toMatchObject({ model: 'loaded', residentBinding: { nodeId: selected.node } })
+    expect(other.observations).toBe(window === 20_000 ? 0 : 1)
+    const prefix = 'compaction: resident summary served '
+    const reports = h.infos.filter(row => row.startsWith(prefix))
+    expect(reports).toHaveLength(1)
+    expect(JSON.parse(reports[0]!.slice(prefix.length))).toEqual({
+      provider: window === 20_000 ? 'preferred' : SUMMARY, model: 'loaded',
+      node: window === 20_000 ? 'west' : 'east', nodeId: selected.node,
+      instance: 'test', hostGeneration: 'host', residentGeneration: 'first',
+      servingVariantId: 'loaded', servingVariantRevision: 'a', targetConfigRevision: 'c', reason: 'first-eligible',
+    })
+  })
+
+  it.each(['ready', 'mismatch', 'small-cap', 'unknown'] as const)(
+    'respects the work pin before observing or quoting any other node (%s)', async (scenario) => {
+      const selected = new Resident(scenario === 'mismatch' ? 'node-west' : 'node-east')
+      if (scenario === 'small-cap') selected.output = 512
+      const unpinned = new Resident('node-west')
+      const services = await mountServices(selected, policy, new ChatAdapter())
+      onTestFinished(services.dispose)
+      services.ctx.llm.registerAdapter(['preferred'], unpinned)
+      const agent = await services.ctx.agentLoop.create(SessionId('pin-' + scenario), {
+        provider: CHAT, model: scenario === 'unknown' ? 'auto@missing' : 'auto@east',
+      })
+      await seedAgent(agent, 3)
+      const original = surfaceOf(agent)
+      const chatCalls = services.chat.calls.length
+      const finished = services.engine.compactNow(agent, new AbortController().signal)
+      if (scenario === 'ready') {
+        await finished
+        expect(services.events).toContain('compaction/summary')
+        expect(selected.quotes).toBeGreaterThan(0)
+        expect(selected.calls).toHaveLength(selected.quotes)
+      } else {
+        await expect(finished).rejects.toThrow()
+        expect(selected.quotes).toBe(0)
+        expect(selected.calls).toHaveLength(0)
+        expect(surfaceOf(agent)).toBe(original)
+        expect(services.events).not.toContain('compaction/summary')
+      }
+      expect(selected.observations).toBe(scenario === 'unknown' ? 0 : 1)
+      expect(unpinned.observations).toBe(0)
+      expect(services.chat.calls).toHaveLength(chatCalls)
+    },
+  )
+
+  it('refuses mismatched ownership without changing the surface or calling Chat', async () => {
+    const other = new Resident('wrong-owner')
+    const h = await mount(other, { ...policy, residentRoutes: routes.slice(1) })
+    onTestFinished(h.dispose)
+    await seed(h, 3)
+    const original = surfaceOf(h.agent)
+    const count = h.chat.calls.length
+    await expect(h.engine.compactNow(h.agent, new AbortController().signal)).rejects.toThrow()
+    expect(surfaceOf(h.agent)).toBe(original)
+    expect(other.calls).toHaveLength(0)
+    expect(h.chat.calls).toHaveLength(count)
+  })
+
+  it('pins one generation across chunks and refuses a later price without committing a partial summary', async () => {
+    const selected = new Resident('node-east')
+    const h = await mount(selected, { ...policy, residentRoutes: routes.slice(1) })
+    onTestFinished(h.dispose)
+    await seed(h)
+    const original = h.agent.session.snapshotEvents()
+    const nodes = [...h.agent.session.surface.nodes]
+    h.ctx.on('llm/request-admission', () => { selected.generation = 'reloaded' })
+    await expect(h.engine.compactNow(h.agent, new AbortController().signal)).rejects.toThrow()
+    expect(selected.observations).toBe(1)
+    expect(selected.calls).toHaveLength(1)
+    expect(h.events).not.toContain('compaction/summary')
+    expect(h.infos.some(row => row.startsWith('compaction: resident summary served '))).toBe(false)
+    const events = h.agent.session.snapshotEvents()
+    expect(events.slice(0, original.length)).toEqual(original)
+    expect(events.slice(original.length).map(event => event.type))
+      .toEqual(['compaction/start', 'request/admission', 'compaction/end'])
+    expect(h.agent.session.surface.nodes).toEqual(nodes)
+  })
 })
