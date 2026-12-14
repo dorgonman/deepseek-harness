@@ -311,6 +311,8 @@ Every adapter MUST obey these, and every consumer may rely on them:
 
 An auxiliary caller can pass an `LlmAttemptId` to `ctx.llm.stream()` so its priced admission receipt can be matched to the caller's attempt. Hybrid compaction gives each chunk its own attempt ID and reuses it for a transport retry of that chunk. Each admission decision has a distinct request ID. The KINF adapter uses that request ID on the accepted generation and separate IDs on the count requests.
 
+For resident-only compaction, `ctx.llm.observeResident(provider, signal)` returns a `ResidentTarget` with the loaded model, context and output limits, and a `ResidentCallBinding`. Observation does not start inference or reserve capacity. Pass the binding as `residentBinding` when preparing the call. Dispatch requires an exact price for the same host and resident generations. If the target changes or no eligible resident is available, keep the original history and report the failure. Do not retry on ordinary Auto or a cloud provider.
+
 ## `ResolvedRetryPolicy`
 
 Retry configuration resolves before route registration into an immutable discriminated union. Normal mode carries `mode: 'normal'`, finite `maxRetries`, `retryableCodes`, and required `initialDelayMs`, `maxDelayMs`, and `jitterRatio`; always mode carries `mode: 'always'` and the same required backoff fields without a finite maximum. Omitting a provider policy uses the normal default of five retries. Layered settings may retain normal-only `maxRetries` or `retryableCodes` after switching to always mode; the resolver ignores those inactive fields and captures the pure always policy. `LlmRuntime.providerRetryPolicy(provider)` returns the registered value, and `llmRetryPolicyOf(stream)` returns the value captured from the serving registration after the call selects it, so later route disposal or replacement cannot change an in-flight failure's recovery policy. The [generated config catalog](../config-catalog.md) lists the optional input fields.
@@ -949,6 +951,13 @@ interface PreparedLlmCall {
  */
 declare abstract class LlmAdapter {
   /**
+   * Observe a loaded text route without starting inference or changing residency.
+   * @param provider - a registered resident-only route.
+   * @param signal - optional cancellation signal for the passive observation.
+   * @returns the exact eligible deployment, or `undefined` when none is available.
+   */
+  observeResident?(provider: string, signal?: AbortSignal): Promise<ResidentTarget | undefined>;
+  /**
    * Describe one provider route owned by this adapter.
    * @param provider - a route passed to `registerAdapter()` for this instance.
    * @returns detached display metadata whose id must equal `provider`.
@@ -1271,6 +1280,14 @@ async resolveCallConfig(config: LlmCallConfig, signal?: AbortSignal): Promise<Ll
  * @returns a prepared config and its registration-bound stream entry point.
  */
 async prepareCall( config: LlmCallConfig, signal?: AbortSignal, configure?: ConfigureCall, ): Promise<PreparedLlmCall>
+
+/**
+ * Observe the registered route without falling back to ordinary model discovery.
+ * @param provider - a configured resident-only adapter route.
+ * @param signal - caller cancellation.
+ * @returns the exact ready deployment, or no eligible resident.
+ */
+async observeResident(provider: string, signal?: AbortSignal): Promise<ResidentTarget | undefined>
 
 /**
  * Stream one model call as raw chunks (token-level deltas). Replay state is

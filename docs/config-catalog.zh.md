@@ -1038,11 +1038,15 @@ export interface Config {
 ## `@deepseek-ai/dsh-compaction-basic`
 
 - `inject`: `llm` · `tokenMeter` · `sessions` · `sessionProjections`
-- `source`: [`packages/compaction/compaction-basic/src/types.ts:58`](../packages/compaction/compaction-basic/src/types.ts)
+- `source`: [`packages/compaction/compaction-basic/src/types.ts:68`](../packages/compaction/compaction-basic/src/types.ts)
 
 ```ts config-catalog
 /** Basic compaction configuration with an optional exact-target policy table. */
 export interface BasicCompactionConfig extends CompactionPolicyConfig {
+  /** Use only observed deployments. Fixed mode never consults residentRoutes. */
+  summarizationMode?: 'resident-only' | 'fixed'
+  /** Highest preference first. Explicit node pins narrow this list. */
+  residentRoutes?: ResidentRoute[]
   /** Exact provider/model overrides; duplicate targets fail plugin load. */
   modelPolicies?: ModelCompactPolicyConfig[]
   /** Enable automatic step-boundary pressure and overflow-recovery listeners. Defaults to `true`. */
@@ -1081,6 +1085,16 @@ export interface CompactionPolicyConfig {
   compactionRetries?: number
   /** Maximum retries after canonical context overflow; `0` disables recovery. Defaults to `1`. */
   maxOverflowRetries?: number
+}
+
+/** Ordered resident-only capability. Node names are the registered selectors used by Chat. */
+export interface ResidentRoute {
+  /** Registered provider route for passive observation and resident-only dispatch. */
+  provider: string
+  /** Chat selector matched against the explicit node pin of the current turn. */
+  node: string
+  /** Physical node identity that the authenticated deployment observation must report. */
+  nodeId: string
 }
 
 /** Exact provider/model override merged over the default compaction policy. */

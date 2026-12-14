@@ -3354,6 +3354,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'a prepared config and its registration-bound stream entry point.',
       },
       {
+        signature: 'async observeResident(provider: string, signal?: AbortSignal): Promise<ResidentTarget | undefined>',
+        description: 'Observe the registered route without falling back to ordinary model discovery.',
+        parameters: [{ name: 'provider', description: 'a configured resident-only adapter route.' }, { name: 'signal', description: 'caller cancellation.' }],
+        returns: 'the exact ready deployment, or no eligible resident.',
+      },
+      {
         signature: 'stream(options: GenerateOptions, attemptId?: LlmAttemptId): AsyncIterable<StreamChunk>',
         description: 'Stream one model call as raw chunks (token-level deltas). Replay state is retained only when the same adapter instance owns its historical provider and the target provider. Final adapter selection remains fixed through asynchronous exact-model resolution and dispatch. Adapter selection, dispatch, and iteration failures become terminal `error` or `aborted` finish chunks; middleware, nested-call, cleanup, and consumer failures remain thrown.',
         parameters: [{ name: 'options', description: 'the full request; `options.provider` selects the adapter.' }, { name: 'attemptId', description: 'optional auxiliary attempt that owns this dispatch.' }],
@@ -10333,7 +10339,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'LlmAdapter',
-    declaration: 'export abstract class LlmAdapter {\n    providerInfo(provider: string): LlmProviderInfo;\n    providerRetryPolicy(_provider: string): ResolvedRetryPolicy | undefined;\n    imageRequestPricing(_provider: string, _model: string): LlmImageRequestPricing | undefined;\n    imageRequestTarget(_provider: string, _model: string, image: ImageAttachmentRef): ImageRequestTarget;\n    listModels(_provider: string): Promise<readonly LlmModelInfo[]>;\n    modelPendingReason(_provider: string, _model: string): string | undefined;\n    modelManualChatOnly(_provider: string, _model: string): boolean;\n    resolveModel(provider: string, model: string, _signal?: AbortSignal): Promise<LlmResolvedModelInfo>;\n    async prepareCall(provider: string, model: string, signal?: AbortSignal): Promise<PreparedAdapterCall>;\n    abstract stream(options: GenerateOptions): AsyncIterable<StreamChunk>;\n}',
+    declaration: 'export abstract class LlmAdapter {\n    observeResident?(provider: string, signal?: AbortSignal): Promise<ResidentTarget | undefined>;\n    providerInfo(provider: string): LlmProviderInfo;\n    providerRetryPolicy(_provider: string): ResolvedRetryPolicy | undefined;\n    imageRequestPricing(_provider: string, _model: string): LlmImageRequestPricing | undefined;\n    imageRequestTarget(_provider: string, _model: string, image: ImageAttachmentRef): ImageRequestTarget;\n    listModels(_provider: string): Promise<readonly LlmModelInfo[]>;\n    modelPendingReason(_provider: string, _model: string): string | undefined;\n    modelManualChatOnly(_provider: string, _model: string): boolean;\n    resolveModel(provider: string, model: string, _signal?: AbortSignal): Promise<LlmResolvedModelInfo>;\n    async prepareCall(provider: string, model: string, signal?: AbortSignal): Promise<PreparedAdapterCall>;\n    abstract stream(options: GenerateOptions): AsyncIterable<StreamChunk>;\n}',
   },
   {
     name: 'LlmAttemptId',
@@ -11681,7 +11687,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ResidentCallBinding',
-    declaration: 'export interface ResidentCallBinding {\n    readonly schema: string;\n    readonly instance: string;\n    readonly hostGeneration: string;\n    readonly servingVariantId: string;\n    readonly servingVariantRevision: string;\n    readonly modelArtifact: string;\n    readonly artifactRevision: string;\n    readonly targetConfigRevision: string;\n    readonly residentGeneration: string;\n    readonly projectionId: string;\n    readonly observedOrigin?: string;\n}',
+    declaration: 'export interface ResidentCallBinding {\n    readonly schema: string;\n    readonly instance: string;\n    readonly hostGeneration: string;\n    readonly servingVariantId: string;\n    readonly servingVariantRevision: string;\n    readonly modelArtifact: string;\n    readonly artifactRevision: string;\n    readonly targetConfigRevision: string;\n    readonly residentGeneration: string;\n    readonly nodeId: string;\n    readonly observedOrigin: string;\n}',
+  },
+  {
+    name: 'ResidentTarget',
+    declaration: 'export interface ResidentTarget {\n    readonly model: string;\n    readonly contextWindow: number;\n    readonly maxOutput: number;\n    readonly binding: ResidentCallBinding;\n}',
   },
   {
     name: 'ResolvedAlwaysRetryPolicy',

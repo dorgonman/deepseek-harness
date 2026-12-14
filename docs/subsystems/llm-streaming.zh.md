@@ -311,6 +311,8 @@ interface LlmImageRequestPricing {
 
 辅助调用方可以向 `ctx.llm.stream()` 传入 `LlmAttemptId`，用于将计价准入回执关联到调用方的尝试。混合压缩为每个分块分配独立的尝试 ID，同一个分块的传输重试沿用该 ID。每次准入判定都有独立的请求 ID。KINF 适配器在获准的生成请求中使用该请求 ID，并为计数请求分配独立 ID。
 
+仅使用常驻模型压缩时，`ctx.llm.observeResident(provider, signal)` 返回的 `ResidentTarget` 包含已加载的模型、上下文和输出上限，以及 `ResidentCallBinding`。查询不会启动推理或预留容量。准备调用时，将绑定传入 `residentBinding`。派发要求精确计价，且主机和常驻实例的代次都必须与绑定一致。若目标改变或没有合格的常驻模型，保留原始历史并报告失败。不得改用普通 Auto 路由或云端服务重试。
+
 ## `ResolvedRetryPolicy`
 
 重试配置会在路由注册前解析为不可变的可辨识联合。normal mode 携带 `mode: 'normal'`、有限的 `maxRetries`、`retryableCodes`，以及必填的 `initialDelayMs`、`maxDelayMs` 与 `jitterRatio`；always mode 携带 `mode: 'always'` 和相同的必填退避字段，但没有有限上限。省略提供方策略时使用重试五次的 normal 默认值。分层 settings 在切换到 always 模式后可能保留仅属于 normal 的 `maxRetries` 或 `retryableCodes`；解析器会忽略这些未启用字段，并捕获纯 always 策略。`LlmRuntime.providerRetryPolicy(provider)` 返回注册值；调用选定实际提供服务的注册后，`llmRetryPolicyOf(stream)` 返回从中捕获的值，因此之后释放或替换路由都无法改变进行中失败的恢复策略。可选配置输入字段由[生成的配置目录](../config-catalog.zh.md)列出。
@@ -949,6 +951,13 @@ interface PreparedLlmCall {
  */
 declare abstract class LlmAdapter {
   /**
+   * Observe a loaded text route without starting inference or changing residency.
+   * @param provider - a registered resident-only route.
+   * @param signal - optional cancellation signal for the passive observation.
+   * @returns the exact eligible deployment, or `undefined` when none is available.
+   */
+  observeResident?(provider: string, signal?: AbortSignal): Promise<ResidentTarget | undefined>;
+  /**
    * Describe one provider route owned by this adapter.
    * @param provider - a route passed to `registerAdapter()` for this instance.
    * @returns detached display metadata whose id must equal `provider`.
@@ -1271,6 +1280,14 @@ async resolveCallConfig(config: LlmCallConfig, signal?: AbortSignal): Promise<Ll
  * @returns a prepared config and its registration-bound stream entry point.
  */
 async prepareCall( config: LlmCallConfig, signal?: AbortSignal, configure?: ConfigureCall, ): Promise<PreparedLlmCall>
+
+/**
+ * Observe the registered route without falling back to ordinary model discovery.
+ * @param provider - a configured resident-only adapter route.
+ * @param signal - caller cancellation.
+ * @returns the exact ready deployment, or no eligible resident.
+ */
+async observeResident(provider: string, signal?: AbortSignal): Promise<ResidentTarget | undefined>
 
 /**
  * Stream one model call as raw chunks (token-level deltas). Replay state is

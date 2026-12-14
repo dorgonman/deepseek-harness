@@ -56,8 +56,11 @@ export interface ModelCompactPolicyConfig extends CompactionPolicyConfig {
 
 /** Ordered resident-only capability. Node names are the registered selectors used by Chat. */
 export interface ResidentRoute {
+  /** Registered provider route for passive observation and resident-only dispatch. */
   provider: string
+  /** Chat selector matched against the explicit node pin of the current turn. */
   node: string
+  /** Physical node identity that the authenticated deployment observation must report. */
   nodeId: string
 }
 

@@ -250,7 +250,12 @@ export interface LlmRequestAdmission {
  * DeepSeek and library-backed pi-ai adapters meet this contract through different internals.
  */
 export abstract class LlmAdapter {
-  /** Observe one already-loaded text route without causing inference or changing residency. */
+  /**
+   * Observe a loaded text route without starting inference or changing residency.
+   * @param provider - a registered resident-only route.
+   * @param signal - optional cancellation signal for the passive observation.
+   * @returns the exact eligible deployment, or `undefined` when none is available.
+   */
   observeResident?(provider: string, signal?: AbortSignal): Promise<ResidentTarget | undefined>
 
   /**
