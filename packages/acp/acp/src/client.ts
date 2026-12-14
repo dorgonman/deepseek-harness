@@ -66,7 +66,7 @@ export class AcpTurnInFlightError extends Error {
   }
 }
 
-/** Inputs that identify one translated turn and its provenance. */
+/** Inputs that identify a translated turn, its provider route, and its model. */
 export interface AcpTurnTranslatorOptions {
   /** Durable session that receives the translated events. */
   readonly session: Session
@@ -123,8 +123,8 @@ export class AcpTurnTranslator {
   private cancelRequested = false
 
   /**
-   * @param options - the session, the recorded provenance, and the optional
-   * frame publisher and clock.
+   * @param options - the session, provider route, model id, optional frame
+   * publisher, and clock.
    */
   constructor(options: AcpTurnTranslatorOptions) {
     this.session = options.session

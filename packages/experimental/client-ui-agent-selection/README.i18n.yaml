@@ -1,0 +1,46 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/experimental/client-ui-agent-selection/README.md
+/:
+  en: 07ad8b21857e0fdc
+  zh: 38bd4aa84a6df676
+/deepseek-ai-dsh-client-ui-agent-selection:
+  en: dfe107721bb07e27
+  zh: b0f495a91ba2faf2
+/deepseek-ai-dsh-client-ui-agent-selection/summary:
+  en: d7c6615c6ef9596f
+  zh: 115b362f0836ad61
+/deepseek-ai-dsh-client-ui-agent-selection/table-of-contents:
+  en: d152484eb41ac6b4
+  zh: 2f8a621b991260a1
+/deepseek-ai-dsh-client-ui-agent-selection/use-this-package:
+  en: 70a651521655fc6c
+  zh: 4cc452d3df354dbe
+/deepseek-ai-dsh-client-ui-agent-selection/understand-the-implementation:
+  en: 689e5020e0ff6195
+  zh: 137dc2580f5adeaf
+/deepseek-ai-dsh-client-ui-agent-selection/further-exploration:
+  en: b805fca54524400d
+  zh: 8e18c6a6347220bd
+/deepseek-ai-dsh-client-ui-agent-selection/model-experience:
+  en: 215e7ba838619b7b
+  zh: a311da3843709f90
+/deepseek-ai-dsh-client-ui-agent-selection/model-experience/agent-selection:
+  en: 8a01479ec48e777f
+  zh: 4252fd146d54f516
+/deepseek-ai-dsh-client-ui-agent-selection/model-experience/agent-selection/what-the-model-sees:
+  en: 4061f25cd7b6daed
+  zh: f93a8432bb25a400
+/deepseek-ai-dsh-client-ui-agent-selection/model-experience/agent-selection/token-effect:
+  en: aef412896d284fed
+  zh: 5ce76ebc36573c28
+/deepseek-ai-dsh-client-ui-agent-selection/model-experience/agent-selection/kv-cache-effect:
+  en: 69eb5e839863cb97
+  zh: 2cee35b91ba69bea
+/deepseek-ai-dsh-client-ui-agent-selection/known-limitations-and-deferred-work:
+  en: 2fec7c1e230fd582
+  zh: d1f981a5ed450b32
+/deepseek-ai-dsh-client-ui-agent-selection/known-limitations-and-deferred-work/dev-note:
+  en: a2130e3e06448f98
+  zh: 255b75e6f8019a81
