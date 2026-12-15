@@ -201,6 +201,26 @@ describe('Web session model selection', () => {
     expect(followup).not.toHaveBeenCalled()
   })
 
+  it('does not inherit permission for foreground tools from a non-owner selection', async () => {
+    const previous = { provider: 'deepseek-official', model: 'deepseek-chat' }
+    const { ctx, sessionId, agent } = await harness(previous)
+    onTestFinished(() => ctx.fiber.dispose())
+    const selection = { provider: 'foreground', model: 'tools' }
+    const save = vi.fn(async () => {})
+    ctx.llm.registerAdapter([selection.provider], new class extends CatalogAdapter {
+      override modelForegroundTools(): boolean { return true }
+    }('Tools', [{ provider: selection.provider, id: selection.model, name: selection.model }]))
+    const remote = await createSessionTestRemote(ctx, {
+      defaultModelSelection: () => previous, saveDefaultModelSelection: save, cwd: '/tmp',
+    })
+    expectValue(await remote.selectModel({ sessionId, ...selection, persistDefault: true }))
+    const before = agent.session.seq
+    expect(await remote.prompt(promptRequest({ sessionId, mode: 'queue', content: [{ type: 'text', text: 'read' }] })))
+      .toMatchObject({ ok: false, error: { code: 'session/foreground-selection-required', details: selection } })
+    expect(agent.session.seq).toBe(before)
+    expect(save).not.toHaveBeenCalled()
+  })
+
   it('retains a pending selection and prior history without queuing work or changing the default', async () => {
     const previous = { provider: 'deepseek-official', model: 'deepseek-chat' }
     const { ctx, sessionId, agent } = await harness(previous)

@@ -252,6 +252,8 @@ export interface ResolvedPiAiProviderProfile
   pendingModels: RouteCatalog['pendingModels']
   /** Present only on profiles that restrict one or more models to manual Chat. */
   manualChatModels?: RouteCatalog['manualChatModels']
+  /** Explicit tool turns cannot run as automatic or resident requests. */
+  foregroundToolModels?: RouteCatalog['foregroundToolModels']
   /** Per-model budgets never extend another model or a resident-only call. */
   manualChatTimeouts?: RouteCatalog['manualChatTimeouts']
   /** First model diagnostic, or the route failure when no model diagnostic is available. */
@@ -368,6 +370,7 @@ const modelFields = {
   name: z.string(),
   pendingReason: z.string(),
   manualChatOnly: z.boolean(),
+  foregroundTools: z.boolean(),
   manualChatTimeoutMs: z.number().step(1).min(1).max(MAX_TIMER_DELAY_MS),
   contextWindow: z.number().step(1).min(1),
   maxTokens: z.number().step(1).min(1),
@@ -622,6 +625,9 @@ export function resolveProfiles(
       if (validation === 'strict' || !(error instanceof PiAiCatalogError)) throw error
       catalogError ??= error.message
     }
+    if (catalog !== undefined && catalog.foregroundToolModels.size > 0 && source.kinfResidentInstance !== undefined) {
+      throw new Error(`llm-pi-ai: provider "${provider}" cannot use foreground tools for resident requests`)
+    }
     if (catalog !== undefined && catalog.manualChatModels.size > 0 && source.kinfResidentInstance !== undefined) {
       throw new Error(`llm-pi-ai: provider "${provider}" cannot use manual Chat models for resident requests`)
     }
@@ -644,6 +650,8 @@ export function resolveProfiles(
       configuredMaxTokens: catalog?.configuredMaxTokens ?? new Map(),
       pendingModels: catalog?.pendingModels ?? new Map(),
       ...catalog !== undefined && catalog.manualChatModels.size > 0 ? { manualChatModels: catalog.manualChatModels } : {},
+      ...catalog !== undefined && catalog.foregroundToolModels.size > 0
+        ? { foregroundToolModels: catalog.foregroundToolModels } : {},
       ...catalog !== undefined && catalog.manualChatTimeouts.size > 0 ? { manualChatTimeouts: catalog.manualChatTimeouts } : {},
       modelErrors: catalog?.modelErrors ?? new Map(),
       ...piProvider === undefined ? {} : { piProvider },

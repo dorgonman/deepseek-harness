@@ -726,7 +726,9 @@ export interface PiAiModelProfile {
   pendingReason?: string
   /** Restrict this model to owner-selected, tool-free Chat turns. */
   manualChatOnly?: boolean
-  /** SDK and idle budgets for this manual Chat model. Omit to inherit both provider settings. */
+  /** Require an explicit owner turn while keeping the Session's tool policy. */
+  foregroundTools?: boolean
+  /** SDK and idle budgets for this foreground model. Omit to inherit both provider settings. */
   manualChatTimeoutMs?: number
   /** Display name for selectors; defaults to the catalog name, then the id. */
   name?: string
@@ -959,6 +961,8 @@ export interface RouteCatalog {
   pendingModels: ReadonlyMap<string, { name: string; reason: string }>
   /** Models that cannot run as defaults, background jobs, or auxiliary requests. */
   manualChatModels: ReadonlySet<string>
+  /** Owner-selected models that may continue after a tool result in the same turn. */
+  foregroundToolModels: ReadonlySet<string>
   /** Explicit slow-turn budgets by exact active manual model id. */
   manualChatTimeouts: ReadonlyMap<string, number>
   /** Models that cannot be resolved, retained as diagnostics during stored-config reads. */
@@ -1041,6 +1045,7 @@ export function resolveRouteModels(
   const configuredMaxTokens = new Map<string, number>()
   const pendingModels = new Map<string, { name: string; reason: string }>()
   const manualChatModels = new Set<string>()
+  const foregroundToolModels = new Set<string>()
   const manualChatTimeouts = new Map<string, number>()
   const resolveEntry = (entry: PiAiModelProfile): Model<Api> | undefined => {
     assertOfferedCompatFields(provider, `model "${entry.id}"`, entry.compat)
@@ -1049,10 +1054,19 @@ export function resolveRouteModels(
     seen.add(entry.id)
     if (entry.manualChatOnly === true) manualChatModels.add(entry.id)
     const timeout = entry.manualChatTimeoutMs
+    if (entry.foregroundTools === true) {
+      if (entry.manualChatOnly || entry.pendingReason !== undefined || timeout === undefined
+        || entry.reasoningEfforts !== false || entry.input?.length !== 1 || entry.input[0] !== 'text'
+        || !Number.isSafeInteger(entry.contextWindow) || !Number.isSafeInteger(entry.maxTokens)
+        || (entry.maxTokens ?? 0) >= (entry.contextWindow ?? 0)) {
+        invalid(provider, `model "${entry.id}" needs an active foregroundTools text profile with explicit budgets and no reasoning`)
+      }
+      foregroundToolModels.add(entry.id)
+    }
     if (timeout !== undefined) {
-      if (!entry.manualChatOnly || entry.pendingReason !== undefined
+      if ((!entry.manualChatOnly && !entry.foregroundTools) || entry.pendingReason !== undefined
         || !Number.isSafeInteger(timeout) || timeout < 1 || timeout > MAX_TIMER_DELAY_MS) {
-        invalid(provider, `model "${entry.id}" requires active manual Chat and a bounded positive integer manualChatTimeoutMs`)
+        invalid(provider, `model "${entry.id}" requires an explicit foreground model and a bounded positive integer manualChatTimeoutMs`)
       }
       manualChatTimeouts.set(entry.id, timeout)
     }
@@ -1067,6 +1081,9 @@ export function resolveRouteModels(
       return undefined
     }
     const api = request.api ?? base?.api ?? routeApi
+    if (entry.foregroundTools && api !== 'openai-completions') {
+      invalid(provider, `model "${entry.id}" requires openai-completions for foregroundTools`)
+    }
     if (api === undefined) {
       // A route the catalog does not ship names its own protocol. A catalog
       // route reaches here only when its shipped models disagree on one, and a
@@ -1143,5 +1160,7 @@ export function resolveRouteModels(
     invalid(provider, `sets compat "${field}", but no model on the route speaks a protocol that takes it;`
       + ` it exists on ${takers.join(', ')}`)
   }
-  return { models: serviceableModels, pendingModels, manualChatModels, manualChatTimeouts, configuredMaxTokens, modelErrors }
+  return {
+    models: serviceableModels, pendingModels, manualChatModels, foregroundToolModels, manualChatTimeouts, configuredMaxTokens, modelErrors,
+  }
 }

@@ -31,6 +31,8 @@ Mount this package as a Loader entry in a profile that serves browser configurat
 
 A model with `manualChatOnly: true` requires a fresh owner selection after a Host restart. Clients use the field independently of the displayed name or badge.
 
+A model with `foregroundTools: true` requires the same fresh owner selection and can use the tools allowed by the Session. Selecting it leaves the default unchanged. Discovery preserves this restriction and the configured model budgets.
+
 `settings.describe()` returns deployment facts and every namespace under `redactSecrets: true`. `settings.update`, `settings.replace`, and `settings.mutate` expose the settings service's three write operations and return the namespace's new redacted view; stale writes use `settings-conflict` and other provider refusals use `settings-rejected`.
 
 `settings.openSettingsDocument()` prepares the provider-owned document and opens it with the native text editor; it accepts no browser-supplied filesystem target.

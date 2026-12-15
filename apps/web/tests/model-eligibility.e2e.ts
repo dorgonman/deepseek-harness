@@ -18,6 +18,10 @@ it('preserves drafts and selection on a hold and allows a manual model only afte
       models: [
         { id: 'origin-large', name: 'Origin Large' },
         { id: 'manual', name: 'Manual text profile', manualChatOnly: true, input: ['text'], reasoningEfforts: false },
+        {
+          id: 'foreground', name: 'Foreground model', foregroundTools: true, input: ['text'], reasoningEfforts: false,
+          contextWindow: 32768, maxTokens: 256, manualChatTimeoutMs: 14_700_000,
+        },
         { id: 'planned', name: 'Planned local profile with a longer name for a constrained display', pendingReason: reason },
         { id: 'spare', name: 'Spare' },
         { id: 'second', name: 'Second' },
@@ -71,6 +75,13 @@ it('preserves drafts and selection on a hold and allows a manual model only afte
     expect(await input.textContent()).toContain(draft)
   }
   await page.setViewportSize({ width: 1440, height: 820 })
+  await open()
+  const foreground = page.getByRole('menuitemradio', { name: /Foreground model/ })
+  expect(await foreground.getAttribute('aria-disabled')).toBeNull()
+  await foreground.click()
+  await expect.poll(() => trigger.getAttribute('aria-label')).toContain('Foreground model')
+  expect(await input.textContent()).toContain(draft)
+  expect(scaffold.ctx.agentDefaultModel.currentSelection()).toEqual(before)
   await page.getByRole('button', { name: 'Standard mode', exact: true }).click()
   await page.getByRole('menuitem', { name: /^Chat only/ }).click()
   await page.getByRole('button', { name: 'Chat only', exact: true }).waitFor()

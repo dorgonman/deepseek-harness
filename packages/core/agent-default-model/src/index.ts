@@ -62,6 +62,10 @@ export class AgentDefaultModelConfig extends Service {
     ownerContext.on('internal/config', (fiber, next) => {
       const candidate = next() as Config
       if (fiber === ownerContext.fiber
+        && ownerContext.get('llm')?.modelForegroundTools(candidate.provider.get(), candidate.model.get())) {
+        throw new Error('A foreground tool model cannot be saved as the deployment default.')
+      }
+      if (fiber === ownerContext.fiber
         && ownerContext.get('llm')?.modelManualChatOnly(candidate.provider.get(), candidate.model.get())) {
         throw new Error('A manual Chat model cannot be saved as the deployment default.')
       }

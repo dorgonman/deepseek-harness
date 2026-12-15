@@ -3049,7 +3049,7 @@ export interface Config {
 
 - `inject`: `llm`
 - `refs`: `Api` (`@earendil-works/pi-ai`) · `CacheRetention` (`@earendil-works/pi-ai`) · `ChatTemplateKwargValue` (`@earendil-works/pi-ai`) · `Model` (`@earendil-works/pi-ai`) · `ModelThinkingLevel` (`@earendil-works/pi-ai`) · `OpenAICompletionsCompat` (`@earendil-works/pi-ai`) · [`RetryPolicyConfig`](../packages/llm/llm/src/index.ts) · `ThinkingBudgets` (`@earendil-works/pi-ai`) · `Transport` (`@earendil-works/pi-ai`) · `Volatile` (`@deepseek-ai/cordis`)
-- `source`: [`packages/llm/llm-pi-ai/src/config.ts:270`](../packages/llm/llm-pi-ai/src/config.ts)
+- `source`: [`packages/llm/llm-pi-ai/src/config.ts:272`](../packages/llm/llm-pi-ai/src/config.ts)
 
 ```ts config-catalog
 /** Plugin configuration: the provider routes this instance owns. */
@@ -3183,7 +3183,9 @@ export interface PiAiModelProfile {
   pendingReason?: string
   /** Restrict this model to owner-selected, tool-free Chat turns. */
   manualChatOnly?: boolean
-  /** SDK and idle budgets for this manual Chat model. Omit to inherit both provider settings. */
+  /** Require an explicit owner turn while keeping the Session's tool policy. */
+  foregroundTools?: boolean
+  /** SDK and idle budgets for this foreground model. Omit to inherit both provider settings. */
   manualChatTimeoutMs?: number
   /** Display name for selectors; defaults to the catalog name, then the id. */
   name?: string

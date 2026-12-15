@@ -44,6 +44,7 @@ async function buildModelCatalog(ctx: Context): Promise<ModelCatalog> {
           name: model.name,
           ...pendingReason === undefined ? {} : { pendingReason },
           ...ctx.llm.modelManualChatOnly(provider.id, model.id) ? { manualChatOnly: true } : {},
+          ...ctx.llm.modelForegroundTools(provider.id, model.id) ? { foregroundTools: true } : {},
           ...(model.description === undefined ? {} : { description: model.description }),
           ...(reasoning === undefined ? {} : { reasoning }),
           ...(model.badge === undefined ? {} : { badge: model.badge }),

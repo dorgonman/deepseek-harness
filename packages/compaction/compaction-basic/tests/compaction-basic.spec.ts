@@ -391,6 +391,21 @@ describe('compact configuration and defaults', () => {
     expect(retentionOnly).not.toHaveProperty('retainRatio')
   })
 
+  it('fits only an inherited, exhausted foreground tool reserve without touching summary or explicit budgets', () => {
+    const target = { provider: 'gateway', model: 'foreground' }
+    const capacity = { contextWindow: 32_768, reservedCompletionTokens: 256 }
+    for (const headroomTokens of [32_768, 65_536]) {
+      const config = resolveConfig({ headroomTokens, maxTokens: 2_048, retainRatio: 0.1 })
+      const policy = resolveTargetPolicy(config, target, capacity)
+      expect(policy).toMatchObject({ headroomTokens: 8_192, maxTokens: 2_048 })
+      expect(resolveCompactSpec(policy, 32_768, 256).thresholdTokens).toBe(24_320)
+      expect(() => resolveCompactSpec(resolveTargetPolicy(config, target), 32_768, 256)).toThrow(/no pressure budget/)
+      const exact = resolveConfig({ maxTokens: 2_048, modelPolicies: [{ ...target, headroomTokens }] })
+      expect(() => resolveCompactSpec(resolveTargetPolicy(exact, target, capacity), 32_768, 256)).toThrow(/no pressure budget/)
+    }
+    expect(resolveTargetPolicy(resolveConfig({ headroomTokens: 4_096 }), target, capacity).headroomTokens).toBe(4_096)
+  })
+
   it('merges exact provider/model policy overrides and scales ratios per model', () => {
     const config = resolveConfig({
       headroomTokens: 0,

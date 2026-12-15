@@ -97,7 +97,7 @@ interface PiAiSnapshot {
 export interface PiAiAdapterOptions {
   /** Current validated profiles by provider route; called once per operation. */
   profiles: () => ReadonlyMap<string, ResolvedPiAiProviderProfile>
-  /** Consume a one-turn permission from the Session owner. Missing permission denies manual Chat. */
+  /** Consume one foreground step authorized by the Session owner. */
   admitManualChat?: (options: GenerateOptions) => boolean
   /**
    * Resolve the credential for one already-resolved profile; called once per
@@ -401,6 +401,10 @@ export class PiAiAdapter extends LlmAdapter {
     return this.current().profiles.get(provider)?.manualChatModels?.has(model) === true
   }
 
+  override modelForegroundTools(provider: string, model: string): boolean {
+    return this.current().profiles.get(provider)?.foregroundToolModels?.has(model) === true
+  }
+
   override listModels(provider: string): Promise<readonly LlmModelInfo[]> {
     return Promise.resolve().then(async () => {
       const snapshot = this.current()
@@ -418,6 +422,10 @@ export class PiAiAdapter extends LlmAdapter {
         provider,
         id: model.id,
         name: model.name,
+        ...profile.foregroundToolModels?.has(model.id) ? {
+          badge: { text: 'Tools', tone: 'info' },
+          description: 'Select to run a foreground turn with Session tools. Automatic use is disabled.',
+        } : {},
         ...profile.manualChatModels?.has(model.id) ? {
           badge: { text: 'Manual Chat only', tone: 'warning' },
           description: 'Select this model in a Chat only session. Tools and automatic use are disabled.',
@@ -472,6 +480,7 @@ export class PiAiAdapter extends LlmAdapter {
       name: resolvedModel.name,
       inputModalities: [...resolvedModel.input],
       ...profile.manualChatModels?.has(model) ? { nativeTools: false, inputProjectionPolicy: 'reject' as const } : {},
+      ...profile.foregroundToolModels?.has(model) ? { nativeTools: true, inputProjectionPolicy: 'reject' as const } : {},
       context: { contextWindow: resolvedModel.contextWindow },
       ...configuredMaxTokens === undefined ? {} : { defaultMaxTokens: configuredMaxTokens },
       ...reasoningInfo(resolvedModel, defaultLevel),
@@ -490,6 +499,7 @@ export class PiAiAdapter extends LlmAdapter {
       instance, baseURL, apiKey, headers: {}, timeoutMs: profile.timeoutMs ?? Math.ceil(profile.streamIdleTimeoutMs),
     }, signal)
     if (!target || profile.pendingModels.has(target.model) || profile.manualChatModels?.has(target.model)
+      || profile.foregroundToolModels?.has(target.model)
       || !snapshot.models.getModel(provider, target.model)) return undefined
     const descriptor = this.modelOf(snapshot, provider, target.model)
     if (!descriptor.input.includes('text') || descriptor.baseUrl !== baseURL) return undefined
@@ -591,6 +601,11 @@ export class PiAiAdapter extends LlmAdapter {
     const profile = this.profileOf(snapshot, options.provider)
     if (profile.kinfResidentInstance !== undefined) this.requireKinfPricing()
     const model = this.modelOf(snapshot, options.provider, options.model)
+    const foreground = profile.foregroundToolModels?.has(options.model)
+    if (foreground && (options.sessionId === undefined || (options as GenerateOptions<string>).purpose !== undefined
+      || this.config.admitManualChat?.(options) !== true)) {
+      throw new LlmError('Select this model explicitly for a new owner turn with tools.', 'UNSUPPORTED_OPTION')
+    }
     if (profile.manualChatModels?.has(options.model)
       && (options.sessionId === undefined || (options as GenerateOptions<string>).purpose !== undefined || options.tools?.length
         || this.config.admitManualChat?.(options) !== true)) {
@@ -666,11 +681,11 @@ export class PiAiAdapter extends LlmAdapter {
       }
       // pi-ai streamSimple reserves 4096 extra input tokens, forcing one
       // output token even for an empty 2K context. Use the protocol stream
-      // only for already admitted, text-only manual KINF Chat. Preserve the
-      // smaller caller limit and the real window checked by the native owner.
-      const manualCap = options.provider === 'kinf-litellm' && model.api === 'openai-completions'
+      // for those tiny manual chats and capped foreground tools. Preserve
+      // smaller caller limits and the native owner's real window check.
+      const manualCap = foreground || (options.provider === 'kinf-litellm' && model.api === 'openai-completions'
         && !model.reasoning && model.input.length === 1 && model.input[0] === 'text'
-        && model.contextWindow <= 4096 && profile.manualChatModels?.has(options.model)
+        && model.contextWindow <= 4096 && profile.manualChatModels?.has(options.model))
         ? profile.configuredMaxTokens.get(options.model)
         : undefined
       const events = manualCap === undefined

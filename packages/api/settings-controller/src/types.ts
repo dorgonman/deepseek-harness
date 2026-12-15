@@ -58,6 +58,8 @@ export interface ModelCatalogModel {
   readonly name: string
   /** A saved or inherited choice needs a fresh owner selection before a manual Chat turn. */
   readonly manualChatOnly?: boolean
+  /** The owner must select this foreground route before using Session tools. */
+  readonly foregroundTools?: boolean
   /** Provider hold that prevents execution regardless of the selected preset. */
   readonly pendingReason?: string
   readonly description?: string

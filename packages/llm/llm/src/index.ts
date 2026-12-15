@@ -87,7 +87,7 @@ declare module '@deepseek-ai/cordis' {
     'llm/request-admission'(receipt: LlmRequestAdmission): void
 
     /**
-     * Consume permission for one manually selected Chat request. Missing permission denies dispatch.
+     * Consume permission for one explicit foreground model step. Missing permission denies dispatch.
      * @param options - exact Session, route and turn signal about to reach the provider.
      * @mode bail
      */
@@ -330,6 +330,16 @@ export abstract class LlmAdapter {
    * @returns whether automatic use and default persistence are forbidden.
    */
   modelManualChatOnly(_provider: string, _model: string): boolean {
+    return false
+  }
+
+  /**
+   * Identify tools-capable models that need an explicit owner turn.
+   * @param _provider - registered route.
+   * @param _model - exact model id.
+   * @returns whether background requests and defaults are forbidden.
+   */
+  modelForegroundTools(_provider: string, _model: string): boolean {
     return false
   }
 
@@ -852,6 +862,16 @@ export class LlmRuntime extends TypertRemoteService {
    */
   modelManualChatOnly(provider: string, model: string): boolean {
     return this.adapters.get(provider)?.adapter.modelManualChatOnly(provider, model) === true
+  }
+
+  /**
+   * Read the foreground tool policy before queuing input or saving a default.
+   * @param provider - registered route.
+   * @param model - exact model id.
+   * @returns whether the model requires selection by the Session owner.
+   */
+  modelForegroundTools(provider: string, model: string): boolean {
+    return this.adapters.get(provider)?.adapter.modelForegroundTools(provider, model) === true
   }
 
   /**

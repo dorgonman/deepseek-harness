@@ -49,7 +49,7 @@ function textOf(model: ModelDraft, key: string): string {
 
 /** Editing or removing a restricted row can make its original id look unrestricted on the next fetch. */
 function restricted(model: ModelDraft): boolean {
-  return model['manualChatOnly'] === true || textOf(model, 'pendingReason').length > 0
+  return model['manualChatOnly'] === true || model['foregroundTools'] === true || textOf(model, 'pendingReason').length > 0
 }
 
 /** A row's numeric field, or `undefined` when unset or not a number. */
@@ -346,11 +346,13 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
     const names = new Map<string, string>()
     const pending = new Map<string, string>()
     const manual = new Set<string>()
+    const foreground = new Set<string>()
     for (const model of models) {
       const id = textOf(model, 'id')
       if (!id) continue
       names.set(id, textOf(model, 'name'))
       if (model['manualChatOnly'] === true) manual.add(id)
+      if (model['foregroundTools'] === true) foreground.add(id)
       const reason = textOf(model, 'pendingReason')
       if (reason) pending.set(id, reason)
     }
@@ -361,6 +363,7 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
       if (!listed.has(id)) labels.push(t('fetchUnlisted'))
       if (reason !== undefined) labels.push(t('fetchPending'))
       else if (manual.has(id)) labels.push(t('fetchManual'))
+      else if (foreground.has(id)) labels.push(t('fetchTools'))
       if (labels.length === 0) editable.add(id)
       const status = labels.join(' · ')
       const title = [...new Set([id, names.get(id), listed.get(id), reason].filter(Boolean))].join('\n')

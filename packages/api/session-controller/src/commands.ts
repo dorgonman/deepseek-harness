@@ -90,7 +90,10 @@ export class SessionCommandController {
     provider: string
     model: string
     message?: MessageId
-    turn?: AbortSignal
+    foregroundTools: boolean
+    turn?: number
+    signal?: AbortSignal
+    dispatch?: AbortSignal
   }>()
 
   /** First-insertion facts cached per exact Session; the log remains the recovery source. */
@@ -105,16 +108,25 @@ export class SessionCommandController {
   /** Register complete-history empty-prompt eligibility. @returns when command admission is ready. */
   async initialize(): Promise<void> {
     this.continuation = await this.ctx.sessionProjections.register(continuationProjectionDefinition)
-    this.ctx.on('agent/pre-step', ({ agent, messages, modelSelection, signal }, next) => {
+    this.ctx.on('agent/pre-step', ({ agent, messages, modelSelection, signal, turn, step }, next) => {
       const { provider, model } = modelSelection
-      if (!this.ctx.llm.modelManualChatOnly(provider, model)) return next()
+      const foregroundTools = this.ctx.llm.modelForegroundTools(provider, model)
+      if (!foregroundTools && !this.ctx.llm.modelManualChatOnly(provider, model)) return next()
       const permission = this.manual.get(agent)
-      const input = messages[0]
       if (permission === undefined || permission.provider !== provider || permission.model !== model
-        || input === undefined || messages.length !== 1 || input.id !== permission.message
-        || !this.toolFreeChat(agent)) return Promise.resolve({ kind: 'reject' as const })
-      delete permission.message
-      permission.turn = signal
+        || permission.foregroundTools !== foregroundTools || signal.aborted
+        || (!foregroundTools && !this.toolFreeChat(agent))) return Promise.resolve({ kind: 'reject' as const })
+      if (step === 1 && messages.length === 1 && messages[0]?.id === permission.message && permission.message !== undefined) {
+        delete permission.message
+        permission.turn = turn
+        permission.signal = signal
+      } else if (!foregroundTools || step <= 1 || messages.length !== 0
+        || permission.turn !== turn || permission.signal !== signal || permission.dispatch !== undefined) {
+        return Promise.resolve({ kind: 'reject' as const })
+      }
+      // A tool result is part of the same turn. Consume one grant per step,
+      // never an entire signal (the driver can reuse it across turns).
+      permission.dispatch = signal
       return next()
     })
     this.ctx.on('llm/manual-chat', ({ sessionId, provider, model, signal }) => {
@@ -123,8 +135,9 @@ export class SessionCommandController {
       if (agent === undefined) return false
       const permission = this.manual.get(agent)
       if (permission === undefined || permission.provider !== provider || permission.model !== model
-        || permission.turn !== signal || !this.toolFreeChat(agent)) return false
-      delete permission.turn
+        || permission.dispatch !== signal || permission.foregroundTools !== this.ctx.llm.modelForegroundTools(provider, model)
+        || (!permission.foregroundTools && !this.toolFreeChat(agent))) return false
+      delete permission.dispatch
       return true
     })
   }
@@ -210,11 +223,14 @@ export class SessionCommandController {
             : { reasoningEffort: brandString<ReasoningEffortId>(request.reasoningEffort) }),
         }
         await this.ctx.llm.resolveCallConfig(selected)
-        const manual = this.ctx.llm.modelManualChatOnly(selected.provider, selected.model)
+        const foregroundTools = this.ctx.llm.modelForegroundTools(selected.provider, selected.model)
+        const manual = foregroundTools || this.ctx.llm.modelManualChatOnly(selected.provider, selected.model)
         const pending = this.ctx.llm.modelPendingReason(selected.provider, selected.model) !== undefined
         agent.model.select(selected)
         this.manual.delete(agent)
-        if (manual && owner && !pending) this.manual.set(agent, { provider: selected.provider, model: selected.model })
+        if (manual && owner && !pending) {
+          this.manual.set(agent, { provider: selected.provider, model: selected.model, foregroundTools })
+        }
         if (request.persistDefault !== false && !manual && !pending) {
           void this.ctx.agentDefaultModel.saveSelection(selected).catch((error: unknown) => {
             this.ctx.logger.warn(
@@ -503,12 +519,19 @@ export class SessionCommandController {
       throw new RemoteError('session/model-pending', `Model "${provider}/${model}" is pending. ${reason}`,
         { provider, model, reason })
     }
-    if (!this.ctx.llm.modelManualChatOnly(provider, model)) return
+    const foregroundTools = this.ctx.llm.modelForegroundTools(provider, model)
+    if (!foregroundTools && !this.ctx.llm.modelManualChatOnly(provider, model)) return
     const permission = this.manual.get(agent)
     if (owner && source.kind === 'user' && 'rpcId' in source && source.rpcId === request.requestId
       && request.mode === 'queue' && request.content.length > 0 && request.content.every(part => part.type === 'text')
       && permission?.provider === provider && permission.model === model && agent.status === 'idle'
-      && agent.inbox.nextTurn.length === 0 && agent.inbox.nextStep.length === 0 && this.toolFreeChat(agent)) return
+      && permission.foregroundTools === foregroundTools && agent.inbox.nextTurn.length === 0 && agent.inbox.nextStep.length === 0
+      && (foregroundTools || this.toolFreeChat(agent))) return
+    if (foregroundTools) {
+      throw new RemoteError('session/foreground-selection-required',
+        `Select "${provider}/${model}" in an idle Session and send a new text message. Automatic use is disabled.`,
+        { provider, model })
+    }
     throw new RemoteError('session/manual-chat-required',
       `Select "${provider}/${model}" in an idle Chat only session and send a new text message. Automatic use and tools are disabled.`,
       { provider, model })

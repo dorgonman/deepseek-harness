@@ -139,6 +139,56 @@ describe('hand-declared providers', () => {
     }
   })
 
+  it('keeps tools and output limits on an explicit foreground step while refusing auxiliary dispatch', async () => {
+    const server = await mockServer([{ events: textEvents }, { events: textEvents }])
+    const provider = 'acme-gateway'
+    const model = 'foreground'
+    const entry = {
+      id: model, input: ['text'], reasoningEfforts: false, contextWindow: 32768, maxTokens: 256,
+      foregroundTools: true, manualChatTimeoutMs: 14_700_000,
+    }
+    const config = gateway(server.url, { models: [entry], compat: { maxTokensField: 'max_tokens' } })
+    const profiles = resolveProfiles(config.providers)
+    const sessionId = brandString<NonNullable<GenerateOptions['sessionId']>>('owner')
+    const admitManualChat = vi.fn(() => false)
+    const adapter = new PiAiAdapter({
+      profiles: () => profiles,
+      resolveApiKey: async () => 'fixture',
+      auth: memoryAuth(),
+      admitManualChat,
+    })
+    expect(adapter.modelManualChatOnly(provider, model)).toBe(false)
+    expect(adapter.modelForegroundTools(provider, model)).toBe(true)
+    expect(await adapter.listModels(provider)).toMatchObject([{ id: model, badge: { text: 'Tools', tone: 'info' } }])
+    expect(await adapter.resolveModel(provider, model)).toMatchObject({ nativeTools: true, defaultMaxTokens: 256 })
+    const call = await adapter.prepareCall(provider, model)
+    const tools = [{ name: 'read', description: 'Read', parameters: { type: 'object', properties: {} } }]
+    const send = async (extra: Partial<GenerateOptions>) => {
+      const chunks: StreamChunk[] = []
+      for await (const chunk of call.stream({ provider, model, messages: [], tools, ...extra })) chunks.push(chunk)
+      return chunks
+    }
+    await expect(send({ sessionId })).rejects.toMatchObject({ code: 'UNSUPPORTED_OPTION' })
+    admitManualChat.mockReturnValue(true)
+    await expect(send({})).rejects.toMatchObject({ code: 'UNSUPPORTED_OPTION' })
+    await expect(send({ sessionId, purpose: 'compaction' })).rejects.toMatchObject({ code: 'UNSUPPORTED_OPTION' })
+    expect(server.requests).toHaveLength(0)
+    expect(admitManualChat).toHaveBeenCalledTimes(1)
+    for (const maxTokens of [980, 12]) expect((await send({ sessionId, maxTokens })).length).toBeGreaterThan(0)
+    expect(server.requests).toMatchObject([256, 12].map(max_tokens => ({
+      max_tokens, model, tools: [{ type: 'function', function: { name: 'read' } }],
+    })))
+    expect(() => resolveProfiles(gateway(server.url + '/v1', { models: [entry], kinfResidentInstance: 'local' }).providers))
+      .toThrow(/cannot use foreground tools/)
+    for (const change of [
+      { manualChatOnly: true }, { pendingReason: 'held' }, { input: ['image'] }, { manualChatTimeoutMs: undefined },
+      { maxTokens: 32768 }, { contextWindow: undefined }, { reasoningEfforts: true },
+    ]) {
+      expect(() => resolveProfiles(gateway(server.url, { models: [{ ...entry, ...change }] }).providers))
+        .toThrow(/foregroundTools/)
+    }
+  })
+
   it('preserves the reserved output on tiny manual KINF Chat calls and leaves ordinary SDK clamps alone', async () => {
     const server = await mockServer(Array.from({ length: 6 }, () => ({ events: textEvents })))
     const small = { contextWindow: 2048, maxTokens: 64, input: ['text' as const], reasoningEfforts: false as const }

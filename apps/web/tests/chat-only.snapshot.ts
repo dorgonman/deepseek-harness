@@ -1,7 +1,7 @@
 /** A text-only Session keeps the ordinary coding preset and resident summary command available. */
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { readFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -16,18 +16,39 @@ const directory = fileURLToPath(new URL('../../../snapshots/web/chat-only/', imp
 const fixture = join(directory, 'session.v4.jsonl')
 const overlay = fileURLToPath(new URL('../../cli/config/examples/kinf-chat-only.overlay.yml', import.meta.url))
 
-it.skipIf(webSnapshotMode() === 'record')('requires an owner selection and a fresh Chat only message for each manual dispatch', async () => {
+it.skipIf(webSnapshotMode() === 'record')('admits manual Chat and a Standard tool round trip only on fresh owner turns', async () => {
   const scaffold = await launchWebScaffold({ extraOverlayPath: overlay })
   onTestFinished(() => scaffold.close())
   const { ctx } = scaffold
-  const requests: unknown[] = []
+  interface WireRequest {
+    model: string
+    messages: { role: string; content?: unknown; tool_call_id?: string }[]
+    tools?: { function: { name: string } }[]
+  }
+  const requests: WireRequest[] = []
+  const foreground = { provider: 'kinf-litellm', model: 'foreground' }
+  const file = 'foreground-note.txt'
+  const marker = randomUUID()
+  await writeFile(join(scaffold.workspaceCwd, file), marker, { flag: 'wx' })
+  let issued = false
   const server = createServer((request, response) => {
     let body = ''
     request.setEncoding('utf8')
     request.on('data', (chunk: string) => { body += chunk })
     request.on('end', () => {
-      requests.push(JSON.parse(body))
+      const input = JSON.parse(body) as WireRequest
+      requests.push(input)
       response.writeHead(200, { 'content-type': 'text/event-stream' })
+      if (input.model === foreground.model && !issued) {
+        issued = true
+        const call = {
+          index: 0, id: 'call_read_0', type: 'function',
+          function: { name: 'read', arguments: JSON.stringify({ file_path: file }) },
+        }
+        const event = { choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [call] }, finish_reason: 'tool_calls' }] }
+        response.end(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`)
+        return
+      }
       response.end('data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"Hello"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
     })
   })
@@ -38,11 +59,18 @@ it.skipIf(webSnapshotMode() === 'record')('requires an owner selection and a fre
   if (address === null || typeof address === 'string') throw new Error('Missing test listener')
   const apiKeyEnv = credentialRef('MANUAL_CHAT_FIXTURE_KEY')
   await ctx.credentials.set(apiKeyEnv, randomUUID())
-  const selected = { provider: 'manual-gateway', model: 'text-only' }
+  const selected = { provider: 'kinf-litellm', model: 'text-only' }
   await ctx.settings.update('llm-pi-ai', { providers: { [selected.provider]: {
     baseURL: `http://127.0.0.1:${String(address.port)}/v1`, api: 'openai-completions', apiKeyEnv,
     retryPolicy: { mode: 'normal', maxRetries: 0 },
-    models: [{ id: selected.model, manualChatOnly: true, input: ['text'], contextWindow: 98304, maxTokens: 512 }],
+    models: [
+      { id: 'ordinary', input: ['text'], contextWindow: 98304, maxTokens: 512 },
+      { id: selected.model, manualChatOnly: true, input: ['text'], contextWindow: 98304, maxTokens: 512 },
+      {
+        id: foreground.model, foregroundTools: true, manualChatTimeoutMs: 14_700_000,
+        input: ['text'], contextWindow: 32768, maxTokens: 256, reasoningEfforts: false,
+      },
+    ],
   } } })
   const prior = ctx.agentDefaultModel.currentSelection()
   async function rpc(method: string, request: Record<string, unknown>) {
@@ -82,6 +110,49 @@ it.skipIf(webSnapshotMode() === 'record')('requires an owner selection and a fre
     expect(requests[0]).not.toHaveProperty('tools')
     expect(agent.session.deriveMessages().at(-1)).toMatchObject({ role: 'assistant' })
   }
+  const created = await rpc('create', { cwd: scaffold.workspaceCwd, agentPreset: 'standard' })
+  if (created.value?.sessionId === undefined) throw new Error('Missing Standard Session')
+  const sessionId = brandString<SessionId>(created.value.sessionId)
+  const agent = ctx.agents.get(sessionId)
+  if (agent === undefined) throw new Error('Missing Standard Agent')
+  // Switch an existing Standard conversation without editing its history.
+  expect(await rpc('selectModel', {
+    sessionId, provider: foreground.provider, model: 'ordinary', persistDefault: false,
+  })).toMatchObject({ ok: true })
+  expect(await prompt(sessionId)).toMatchObject({ ok: true })
+  await agent.whenIdle()
+  expect(requests).toHaveLength(2)
+  expect(requests[1]?.model).toBe('ordinary')
+  const history = agent.session.deriveMessages()
+  expect(history.at(-1)).toMatchObject({ role: 'assistant' })
+  agent.model.select(foreground)
+  expect(await prompt(sessionId)).toMatchObject({ ok: false, error: { code: 'session/foreground-selection-required' } })
+  expect(await rpc('selectModel', { sessionId, ...foreground, persistDefault: true })).toMatchObject({ ok: true })
+  expect(await prompt(sessionId)).toMatchObject({ ok: true })
+  await agent.whenIdle()
+  const end = agent.session.snapshotEvents().findLast(event => event.type === 'turn/end')
+  expect(end?.data.reason).toEqual({ kind: 'completed' })
+  expect(requests).toHaveLength(4)
+  expect(requests[2]?.tools?.map(tool => tool.function.name)).toContain('read')
+  expect(JSON.stringify(requests[2])).not.toContain(marker)
+  for (const input of requests.slice(2, 4)) {
+    expect(input.model).toBe(foreground.model)
+    const users = input.messages.filter(message => message.role === 'user')
+    expect(users.length).toBeGreaterThan(0)
+    expect(users.every(message => typeof message.content === 'string')).toBe(true)
+  }
+  const result = requests[3]?.messages.find(message => message.role === 'tool')
+  expect(result?.tool_call_id).toBe('call_read_0')
+  expect(typeof result?.content).toBe('string')
+  expect(result?.content).toContain(marker)
+  expect(agent.session.deriveMessages().at(-1)).toMatchObject({ role: 'assistant' })
+  agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Automatic' }], source: { kind: 'user' } }))
+  await agent.whenIdle()
+  expect(requests).toHaveLength(4)
+  expect(await prompt(sessionId)).toMatchObject({ ok: true })
+  await agent.whenIdle()
+  expect(requests).toHaveLength(5)
+  expect(agent.session.deriveMessages().slice(0, history.length)).toEqual(history)
   expect(ctx.agentDefaultModel.currentSelection()).toEqual(prior)
 })
 

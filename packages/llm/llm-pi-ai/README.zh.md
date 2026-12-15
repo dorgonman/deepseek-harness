@@ -39,6 +39,8 @@ kind: "package-reference"
 
 对必须由所有者在仅聊天会话中手动选择的模型设置 `manualChatOnly: true`。适配器拒绝工具、辅助请求和缺少对应单轮授权的调用。此标记不授予 GPU 使用权。操作员必须单独保持确切部署并批准资源。待就绪原因仍会阻止调用，常驻摘要器不能使用手动模型。
 
+对使用会话工具、需要所有者主动选择的 OpenAI completions 模型设置 `foregroundTools: true`。指定文本输入、关闭推理，并填写 `contextWindow`、`maxTokens` 和 `manualChatTimeoutMs`。所有者发送新消息后，同一轮内的每次工具续写都单独授权。工具仍受原有权限控制。恢复会话后需要重新选择。待验证条目、自动请求、默认模型和常驻压缩均不能使用此路由。
+
 每个 profile 都可以设置 `retryPolicy`；省略时使用 normal mode、最多重试五次。`apiKeyEnv` 是按请求经 harness 凭据 seam 解析的凭据引用，因此配置文件绝不包含密钥；解析为空的引用会让请求以 `MISSING_CREDENTIAL` 失败。省略它会让路由保持已配置但无密钥（configured-but-keyless）状态，对已安装目录路由而言即交由 pi-ai 提供方原生的环境发现。
 
 ```yaml

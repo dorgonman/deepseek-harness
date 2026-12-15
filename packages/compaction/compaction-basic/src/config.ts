@@ -490,22 +490,31 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
  * Merge the exact provider/model override over the validated default policy.
  * @param config - validated service defaults and override table.
  * @param target - exact durable provider/model route to match.
+ * @param foreground - capacity reserved for an explicitly selected foreground tool turn, when pricing pressure.
  * @returns detached immutable policy before model-capacity scaling.
  */
 export function resolveTargetPolicy(
   config: ResolvedConfig,
   target: Pick<LlmCallConfig, 'provider' | 'model'>,
+  foreground?: { contextWindow: number; reservedCompletionTokens: number },
 ): ResolvedTargetPolicy {
   const override = config.modelPolicies.find(policy => (
     policy.provider === target.provider && policy.model === target.model
   ))
+  // An inherited reserve for a larger default can consume the entire
+  // foreground window. An exact per-model headroom always wins, including
+  // an invalid one that resolveCompactSpec must report to the operator.
+  const inheritedHeadroom = foreground !== undefined
+    && config.headroomTokens >= foreground.contextWindow - foreground.reservedCompletionTokens
+    ? Math.floor(foreground.contextWindow / 4)
+    : config.headroomTokens
   const inheritedRetention: ResolvedRetention = config.retainTokens === undefined
     ? { retainRatio: config.retainRatio }
     : { retainTokens: config.retainTokens }
   return deepFreeze({
     target: { provider: target.provider, model: target.model },
     thresholdRatio: override?.thresholdRatio ?? config.thresholdRatio,
-    headroomTokens: override?.headroomTokens ?? config.headroomTokens,
+    headroomTokens: override?.headroomTokens ?? inheritedHeadroom,
     ...resolveRetention(override ?? {}, inheritedRetention),
     summarizationProvider: override?.summarizationProvider ?? config.summarizationProvider,
     summarizationModel: override?.summarizationModel ?? config.summarizationModel,

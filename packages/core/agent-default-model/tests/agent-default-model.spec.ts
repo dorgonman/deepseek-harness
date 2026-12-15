@@ -42,6 +42,13 @@ it('rejects a manual Chat default even when the caller bypasses the picker', asy
     override modelManualChatOnly(): boolean { return true }
     override stream(): never { throw new Error('unexpected dispatch') }
   }())
+  ctx.llm.registerAdapter(['foreground'], new class extends LlmAdapter {
+    override modelForegroundTools(): boolean { return true }
+    override stream(): never { throw new Error('unexpected dispatch') }
+  }())
+  const tools = { provider: 'foreground', model: 'explicit' }
+  await expect(ctx.agentDefaultModel.saveSelection(tools)).rejects.toThrow(/foreground tool/)
+  await expect(ctx.settings.replace('default-model', tools)).rejects.toThrow(/foreground tool/)
   const before = ctx.agentDefaultModel.currentSelection()
   await expect(ctx.agentDefaultModel.saveSelection({ provider: 'manual', model: 'exact' })).rejects.toThrow(/manual Chat/)
   await expect(ctx.settings.update('default-model', { provider: 'manual', model: 'exact' })).rejects.toThrow(/manual Chat/)

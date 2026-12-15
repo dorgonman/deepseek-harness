@@ -38,6 +38,7 @@ const PiAiConfig = Schema.object({
       name: Schema.string(),
       pendingReason: Schema.string(),
       manualChatOnly: Schema.boolean(),
+      foregroundTools: Schema.boolean(),
       contextWindow: Schema.number(),
       maxTokens: Schema.number(),
       reasoningEfforts: Schema.union([
@@ -915,10 +916,12 @@ describe('endpoint interrogation', () => {
       { id: 'not-published', name: 'Metal Q8_0', pendingReason: 'Waiting for hardware' },
       { id: 'custom', maxTokens: 512 },
       { id: 'manual', manualChatOnly: true, contextWindow: 98304 },
+      { id: 'slow-tools', foregroundTools: true, contextWindow: 32768 },
     ]
     const discover = vi.fn(() => Promise.resolve(ok([
       { id: 'held', name: 'Remote name', contextWindow: 262144 },
       { id: 'held', name: 'Remote name' }, { id: 'new-chat' }, { id: 'rerank' }, { id: 'manual' },
+      { id: 'slow-tools', name: 'Discovered alias' },
     ])))
     const { mutate } = await mountSection({
       discover, declaredRoutes: ['gateway'],
@@ -926,7 +929,7 @@ describe('endpoint interrogation', () => {
     })
     openEditor('gateway')
     expect(screen.getByRole<HTMLButtonElement>('button', { name: en.resetModels }).disabled).toBe(true)
-    for (const position of [1, 2, 4]) {
+    for (const position of [1, 2, 4, 5]) {
       expandModel(position)
       expect(screen.getByLabelText<HTMLInputElement>(`${en.modelId} ${position}`).disabled).toBe(true)
       expect(screen.getByLabelText<HTMLButtonElement>(`${en.removeModel} ${position}`).disabled).toBe(true)
@@ -936,7 +939,7 @@ describe('endpoint interrogation', () => {
     const dialog = await screen.findByRole('dialog')
     const picker = within(dialog)
     const box = (name: string) => picker.getByRole<HTMLInputElement>('checkbox', { name })
-    expect(picker.getAllByRole('checkbox')).toHaveLength(6)
+    expect(picker.getAllByRole('checkbox')).toHaveLength(7)
     for (const { id } of registered) {
       expect(box(id).disabled).toBe(true)
       expect(box(id).checked).toBe(true)
@@ -944,6 +947,7 @@ describe('endpoint interrogation', () => {
     expect(box('held').getAttribute('aria-description')).toBe(en.fetchPending + ' · Host under maintenance')
     expect(box('custom').getAttribute('aria-description')).toBe(en.fetchUnlisted)
     expect(box('manual').getAttribute('aria-description')).toBe(en.fetchManual)
+    expect(box('slow-tools').getAttribute('aria-description')).toBe(en.fetchTools)
     expect(box('not-published').closest('label')?.title).toContain('Waiting for hardware')
     expect(box('not-published').closest('label')?.textContent).toContain(en.fetchUnlisted + ' · ' + en.fetchPending)
     expect(box('rerank').checked).toBe(false)

@@ -353,7 +353,6 @@ export class BasicCompactionEngine extends CompactionEngine {
     requireBelowThreshold: boolean,
   ): Promise<CompactionResult | null> {
     const target = header.config
-    const policy = resolveTargetPolicy(this.config, target)
     const meter = this.ctx.tokenMeter
     let measurement = meter.measure(agent.session, header)
     const prune = this.ctx.get('toolResultPruner')
@@ -367,11 +366,13 @@ export class BasicCompactionEngine extends CompactionEngine {
         + 'configure contextWindow on that adapter model',
       )
     }
-    const spec = resolveCompactSpec(
-      policy,
-      info.context.contextWindow,
-      reservedCompletionTokens(header, info.defaultMaxTokens),
-    )
+    const { contextWindow } = info.context
+    const output = reservedCompletionTokens(header, info.defaultMaxTokens)
+    const foreground = this.ctx.llm.modelForegroundTools(target.provider, target.model)
+      ? { contextWindow, reservedCompletionTokens: output }
+      : undefined
+    const policy = resolveTargetPolicy(this.config, target, foreground)
+    const spec = resolveCompactSpec(policy, contextWindow, output)
     if (measurement.totalTokens < spec.thresholdTokens) return null
 
     // Once pressure qualifies, land the model-free pass before choosing a

@@ -39,6 +39,8 @@ A model with a nonblank `pendingReason` stays selectable with a warning badge an
 
 Set `manualChatOnly: true` on a model that requires an explicit owner selection in a Chat only Session. The adapter rejects tools, auxiliary calls, and dispatches without a matching one-turn permission. This flag grants no GPU access. A separate operator must hold the exact deployment and admit resources. A pending reason still prevents dispatch, and a resident summarizer cannot use a manual model.
 
+Set `foregroundTools: true` for an owner-selected OpenAI completions model that uses Session tools. Specify text input, disabled reasoning, `contextWindow`, `maxTokens`, and `manualChatTimeoutMs`. A fresh owner message starts the turn. Each tool continuation needs its own step on that turn. Normal tool permissions still apply. A restored Session needs a new selection. Pending rows, automatic requests, defaults and resident compaction cannot use this route.
+
 Each profile may set a `retryPolicy`; omission uses normal mode with five retries. `apiKeyEnv` is a credential reference resolved per request through the harness credential seam, so no secret enters the configuration file; a reference that resolves to nothing fails the request with `MISSING_CREDENTIAL`. Omitting it leaves the route configured-but-keyless, which for an installed catalog route defers to pi-ai's provider-native ambient discovery.
 
 ```yaml

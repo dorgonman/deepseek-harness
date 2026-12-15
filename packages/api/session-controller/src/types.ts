@@ -132,6 +132,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'session/model-unavailable': { readonly provider: string; readonly model: string }
     'session/model-pending': { readonly provider: string; readonly model: string; readonly reason: string }
     'session/manual-chat-required': { readonly provider: string; readonly model: string }
+    'session/foreground-selection-required': { readonly provider: string; readonly model: string }
     'session/conflict': {
       readonly sessionId: SessionId
       readonly requestedCwd: string

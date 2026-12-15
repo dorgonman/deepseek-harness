@@ -454,7 +454,7 @@ export function ModelSelect(
     }
     if (state.current?.provider === selection.provider && state.current.model === selection.model) {
       // A restored choice carries no permission to use a manual model on this Host.
-      if (currentChoice?.model.manualChatOnly) submit(state.current)
+      if (currentChoice?.model.manualChatOnly || currentChoice?.model.foregroundTools) submit(state.current)
       else closeAfterSelection()
       return
     }

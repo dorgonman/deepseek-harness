@@ -31,6 +31,8 @@ kind: "package-reference"
 
 `manualChatOnly: true` 的模型在 Host 重启后必须由所有者重新选择。客户端通过该字段判断要求，无需解析名称或角标。
 
+带有 `foregroundTools: true` 的模型同样需要所有者重新选择，并可使用会话允许的工具。选择此类模型会保留当前默认模型。获取模型列表时会保留此限制和已配置的模型预算。
+
 `settings.describe()` 返回部署信息，以及在 `redactSecrets: true` 下读取的所有 namespace。`settings.update`、`settings.replace` 与 `settings.mutate` 暴露 settings 服务的三种写入操作，并返回该 namespace 的新脱敏视图；陈旧写入使用 `settings-conflict`，其他提供方拒绝使用 `settings-rejected`。
 
 `settings.openSettingsDocument()` 准备提供方持有的文档，并用原生文本编辑器打开；该方法不接受浏览器提供的文件系统目标。
