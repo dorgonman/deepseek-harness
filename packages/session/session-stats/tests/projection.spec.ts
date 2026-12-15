@@ -202,7 +202,7 @@ describe('sessionStats wall-time fold (controlled timestamps)', () => {
     })
   }
 
-  it('accrues model, first-token, and decode time from one fully recorded step', () => {
+  it('includes first-token latency in the model time used for output speed', () => {
     expect(fold([
       at(1_000, 'step/start', { turn: 1, step: 1 }),
       messageAt(4_800, [{
@@ -210,8 +210,26 @@ describe('sessionStats wall-time fold (controlled timestamps)', () => {
       }], { inputTokens: 10, outputTokens: 60 }),
       at(4_900, 'step/end', { turn: 1, step: 1 }),
     ])).toEqual(totals({
-      turns: 1, steps: 1, llmMs: 3_800, ttftMs: 800, ttftSteps: 1, decodeMs: 3_000, decodeTokens: 60,
+      turns: 1, steps: 1, llmMs: 3_800, ttftMs: 800, ttftSteps: 1, decodeMs: 3_800, decodeTokens: 60,
     }))
+  })
+
+  it('counts a complete timed response without inventing a first-token sample', () => {
+    expect(fold([
+      at(1_000, 'step/start', { turn: 1, step: 1 }),
+      messageAt(4_000, [], { inputTokens: 10, outputTokens: 60 }),
+      at(9_000, 'step/end', { turn: 1, step: 1 }),
+    ])).toEqual(totals({
+      turns: 1, steps: 1, llmMs: 3_000, decodeMs: 3_000, decodeTokens: 60,
+    }))
+  })
+
+  it.each([999, 1_000])('excludes nonpositive model time ending at %i from both rate totals', (end) => {
+    expect(fold([
+      at(1_000, 'step/start', { turn: 1, step: 1 }),
+      messageAt(end, [], { inputTokens: 10, outputTokens: 60 }),
+      at(1_100, 'step/end', { turn: 1, step: 1 }),
+    ])).toEqual(totals({ turns: 1, steps: 1 }))
   })
 
   it('keeps the first attempt token boundary across an in-step retry (window resetForRetry parity)', () => {
