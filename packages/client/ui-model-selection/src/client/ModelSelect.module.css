@@ -157,6 +157,7 @@
 }
 
 .warning {
+  overflow-wrap: anywhere;
   background: var(--dsw-alias-bg-module-platform);
   color: var(--dsw-alias-state-warn-label);
 }
@@ -290,6 +291,20 @@
 .option:disabled {
   color: var(--dsw-alias-label-dimmed);
   cursor: default;
+}
+
+.modelOption[aria-disabled='true'] {
+  color: var(--dsw-alias-label-secondary);
+  cursor: help;
+}
+
+.restriction {
+  margin-top: 3px;
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .optionCopy {

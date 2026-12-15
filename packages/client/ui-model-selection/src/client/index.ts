@@ -22,7 +22,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { IconDataOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import { modelSelectable, type ModelDirectoryState } from './directory.ts'
+import { modelSelectable, selectionBlock, type ModelDirectoryState } from './directory.ts'
 import { ModelDirectoryResolver } from './service.ts'
 import type { ModelSelectInjected } from './slots.ts'
 import { ModelSelect } from './ModelSelect.tsx'
@@ -48,14 +48,17 @@ function rowId(providerId: string, modelId: string): string {
 }
 
 /** Flatten the directory into popup rows; failure rows are listed for visibility but never selectable. */
-function optionsOf(directory: ModelDirectoryState, t: TranslateNS<'model'>): SelectOption[] {
+function optionsOf(directory: ModelDirectoryState, t: TranslateNS<'model'>, resolveText: ModelSelectInjected['resolveText']): SelectOption[] {
   const rows: SelectOption[] = []
   for (const group of orderModelProviders(directory.groups)) {
     const name = group.id === 'deepseek-account' ? t('provider.account') : group.name
     for (const model of group.models) {
+      const detail = selectionBlock(directory, model, t)
       rows.push({
         id: rowId(group.id, model.id),
         label: model.name,
+        ...model.badge === undefined ? {} : { badge: resolveText(model.badge.text) },
+        ...detail === undefined ? {} : { detail },
         group: { name: group.id, label: name },
         ...(directory.current !== null
           && directory.current.provider === group.id
@@ -146,7 +149,7 @@ export function apply(ctx: ClientContext): void {
           if (!available(session.sessionId)) {
             throw new Error('model selection is unavailable for addressed subagent sessions')
           }
-          return optionsOf(await models.directoryFor(session.sessionId).load(), t)
+          return optionsOf(await models.directoryFor(session.sessionId).load(), t, text => ctx.locale.resolveText(text))
         },
         onSelect: async (option, session) => {
           if (!available(session.sessionId)) {

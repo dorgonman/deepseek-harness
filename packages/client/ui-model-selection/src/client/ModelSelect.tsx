@@ -46,6 +46,7 @@ import type { ModelLabelOwner, ModelMenuControls, ModelMenuPaneRef, ModelSelectI
 import css from './ModelSelect.module.css'
 import { TextSearchIndex } from '@deepseek-ai/dsh-util-text-search'
 import { orderModelProviders } from './provider-order.ts'
+import { selectionBlock } from './directory.ts'
 
 /** Which pane the dropdown shows: the root menu, one drilled-in list, or a plugin-owned detail pane. */
 type Pane =
@@ -66,9 +67,9 @@ const EFFORT_PANE: DrilledPane = { kind: 'effort' }
 const OFF_HIDDEN_PROVIDERS: ReadonlySet<string> = new Set(['deepseek-account', 'deepseek-official'])
 
 /** Keep the exact id and the catalog's explanation available even when the label is truncated. */
-function modelTitle(label: string, model?: ModelLabelOwner['model']): string {
-  if (!model?.description) return label
-  return `${label}\n${model.id}\n${model.description}`
+function modelTitle(label: string, model?: ModelLabelOwner['model'], detail = model?.description): string {
+  if (!model || !detail) return label
+  return `${label}\n${model.id}\n${detail}`
 }
 
 /** One dynamic effort row; undefined means preserve the provider default. */
@@ -98,6 +99,7 @@ export function ModelSelect(
   const [open, setOpen] = useState(false)
   const [pane, setPane] = useState<Pane>(ROOT_PANE)
   const [query, setQuery] = useState('')
+  const [inspected, setInspected] = useState<ModelSelection | null>(null)
   const [highlightedIndex, setHighlightedIndex] = useState<number | null>(null)
   const [selectionFocus, setSelectionFocus] = useState(false)
   // The in-menu error strip serves catalog loads (its Retry re-runs the
@@ -155,7 +157,8 @@ export function ModelSelect(
     ? -1
     : choices.findIndex(c => c.selection.provider === state.current?.provider && c.selection.model === state.current.model)
   const currentChoice = choices[selectedIndex]
-  const reasoning = currentChoice?.model.reasoning
+  const currentBlock = currentChoice && selectionBlock(state, currentChoice.model, t)
+  const reasoning = currentBlock === undefined ? currentChoice?.model.reasoning : undefined
   const effectiveEffort = state.current?.reasoningEffort ?? reasoning?.defaultEffort
   const effortLabel = currentChoice === undefined
     ? undefined
@@ -260,9 +263,10 @@ export function ModelSelect(
     if (open && pane.kind === 'model' && activeModelIndex >= 0) {
       itemRefs.current[activeModelIndex]?.scrollIntoView({ block: 'nearest' })
     }
-  }, [open, pane, activeModelIndex, visibleModels])
+  }, [open, pane, activeModelIndex, visibleModels, inspected])
 
   const changeQuery = useCallback((next: string): void => {
+    setInspected(null)
     setQuery(next)
     setHighlightedIndex(0)
   }, [])
@@ -274,6 +278,7 @@ export function ModelSelect(
   if (!available) return null
 
   const show = (): void => {
+    setInspected(null)
     setSelectionFocus(false)
     triggerRef.current?.focus()
     setQuery('')
@@ -296,6 +301,7 @@ export function ModelSelect(
   }
 
   const drill = (next: DrilledPane): void => {
+    setInspected(null)
     setQuery('')
     setHighlightedIndex(null)
     paneFocus.current = 'drill'
@@ -439,6 +445,13 @@ export function ModelSelect(
   }
 
   const choose = (selection: ModelSelection): void => {
+    const choice = choices.find(c => c.group.id === selection.provider && c.model.id === selection.model)
+    if (choice === undefined) return
+    if (selectionBlock(state, choice.model, t) !== undefined) {
+      setHighlightedIndex(visibleModels.findIndex(item => item.provider === selection.provider && item.model === selection.model))
+      setInspected(selection)
+      return
+    }
     if (state.current?.provider === selection.provider && state.current.model === selection.model) {
       // A restored choice carries no permission to use a manual model on this Host.
       if (currentChoice?.model.manualChatOnly) submit(state.current)
@@ -530,7 +543,7 @@ export function ModelSelect(
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? `${id}-menu` : undefined}
-        title={modelTitle(triggerLabel, currentChoice?.model)}
+        title={modelTitle(triggerLabel, currentChoice?.model, currentBlock)}
         aria-description={currentChoice?.model.description}
         aria-busy={busy}
         data-selection-focus={selectionFocus ? '' : undefined}
@@ -572,6 +585,7 @@ export function ModelSelect(
         >
           {pane.kind === 'root' && (
             <>
+              {currentBlock !== undefined && <div className={css.warning} role="status">{currentBlock}</div>}
               <button ref={itemRef()} type="button" role="menuitem" className={css.cell} onClick={() => { drill(MODEL_PANE) }}>
                 <span className={css.cellLabel}>{t('menu.model')}</span>
                 <span className={css.cellValue}>
@@ -650,6 +664,8 @@ export function ModelSelect(
                       {group.models.map((model) => {
                         const index = modelIndex++
                         const selected = state.current?.provider === group.id && state.current.model === model.id
+                        const block = selectionBlock(state, model, t)
+                        const expanded = inspected?.provider === group.id && inspected.model === model.id
                         return (
                           <button
                             ref={itemRef()}
@@ -668,13 +684,15 @@ export function ModelSelect(
                               else itemRefs.current[index]?.focus()
                             }}
                             key={model.id}
-                            title={modelTitle(model.name, model)}
-                            aria-description={model.description}
+                            title={modelTitle(model.name, model, block)}
+                            aria-disabled={block !== undefined || undefined}
+                            aria-description={block ?? model.description}
                             disabled={busy}
                             onClick={() => { choose({ provider: group.id, model: model.id }) }}
                           >
                             <span className={css.optionCopy}>
                               <span className={css.modelName}>{renderModelLabel(group.provider, model, 'option', selected)}</span>
+                              {expanded && block !== undefined && <span role="status" className={css.restriction}>{block}</span>}
                             </span>
                             <span className={css.check}>
                               {pending?.provider === group.id && pending.model === model.id

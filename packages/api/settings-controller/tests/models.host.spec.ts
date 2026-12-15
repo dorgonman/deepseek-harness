@@ -98,6 +98,21 @@ describe('models catalog', () => {
     }
   })
 
+  it('publishes a hold without inferring it from the badge or hiding a simultaneous manual restriction', async () => {
+    const { ctx, models } = await boot()
+    try {
+      ctx.llm.registerAdapter(['local'], new class extends CatalogAdapter {
+        override modelManualChatOnly(): boolean { return true }
+        override modelPendingReason(): string { return 'Verify the device first.' }
+      }('Local', [{ provider: 'local', id: 'reserved', name: 'Reserved' }]))
+      expect((await models.catalog()).groups[0]?.models).toEqual([
+        { id: 'reserved', name: 'Reserved', manualChatOnly: true, pendingReason: 'Verify the device first.' },
+      ])
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('groups successful providers and isolates provider failures', async () => {
     const { ctx, models } = await boot()
     ctx.llm.registerAdapter(['deepseek-official'], new CatalogAdapter('DeepSeek', [

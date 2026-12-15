@@ -11,8 +11,11 @@ import { isCompactCheckpointSource } from '@deepseek-ai/dsh-compaction'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 
+/** Name shared by the summary footer and the local lookup tool. */
 export const RECALL_NAME = 'recall_tool_result'
+/** Start of the host-generated index used to verify a checkpoint. */
 export const INDEX_PREFIX = '\n[Tool results: use recall_tool_result(ref, query) for a short original excerpt'
+/** Maximum references included in one visible index page. */
 export const PAGE_SIZE = 8
 // Keep the machine-checkable reference list independent of the human/model hint.
 const AVAILABILITY = '\nThese results are saved in this conversation and remain available offline. '
@@ -35,6 +38,7 @@ const stateSchema = z.strictObject({
   }).nullable(),
 })
 type Entry = z.infer<typeof entry>
+/** Session-local references and the pending checkpoint, without tool output. */
 export type RecallState = z.infer<typeof stateSchema>
 
 /** Newest first. A previous checkpoint is one surface node with potentially many original sources. */
@@ -44,7 +48,12 @@ function select(state: RecallState, nodes: readonly number[]): Entry[] {
     .sort((a, b) => b.raw - a.raw).slice(0, MAX_COMMITTED)
 }
 
-/** Format only host-owned identifiers and validated tool names. */
+/**
+ * Format only host-owned identifiers and validated tool names.
+ * @param rows - visible references ordered from newest to oldest.
+ * @param offset - first reference to show, starting at zero.
+ * @returns One page of reference IDs, validated tool names and step positions.
+ */
 export function page(rows: readonly Entry[], offset: number): string {
   return rows.slice(offset, offset + PAGE_SIZE).map(row => row.ref + ' ' + row.name + ' T' + String(row.turn) + '.' + String(row.step)).join('\n')
 }
@@ -55,7 +64,12 @@ function footer(rows: readonly Entry[]): string | undefined {
   return INDEX_PREFIX + more + ']\n' + page(rows, 0)
 }
 
-/** Generate the exact block after summarization. The model does not copy or grant the index. */
+/**
+ * Build the index after summarization so the host determines which sources are available.
+ * @param state - session-local references before compaction.
+ * @param nodes - surface nodes covered by the summary.
+ * @returns The index and guidance, or undefined for a summary without eligible results.
+ */
 export function checkpointIndex(state: RecallState, nodes: readonly number[]): string | undefined {
   const index = footer(select(state, nodes))
   return index === undefined ? undefined : index + AVAILABILITY

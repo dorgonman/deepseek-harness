@@ -90,7 +90,7 @@ describe('ModelSelect label slot', () => {
   it('renews manual permission when the owner selects the same restored route', async () => {
     const current = { provider: 'local', model: 'manual' }
     const directory = createSnapshotStore(state({
-      current, groups: [{ id: 'local', name: 'Local', models: [{ id: 'manual', name: 'Manual', manualChatOnly: true }] }],
+      current, manualChat: true, groups: [{ id: 'local', name: 'Local', models: [{ id: 'manual', name: 'Manual', manualChatOnly: true }] }],
     }))
     const select = vi.fn().mockResolvedValue({ ok: true, value: undefined })
     render(<ModelSelect {...responsiveHooks()} locked={false} available directory={directory} load={vi.fn()}
@@ -99,6 +99,37 @@ describe('ModelSelect label slot', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: /^模型/ }))
     fireEvent.click(screen.getByRole('menuitemradio', { name: 'Manual' }))
     await waitFor(() => { expect(select).toHaveBeenCalledExactlyOnceWith(current) })
+  })
+
+  it('leaves the current choice intact and explains incompatible and held choices on click and search submit', async () => {
+    const before = state()
+    const directory = createSnapshotStore(state({ groups: [...modelGroups(4), {
+      id: 'other', name: 'Local', models: [
+        { id: 'manual', name: 'Manual', manualChatOnly: true },
+        { id: 'held', name: 'Reserved', manualChatOnly: true, pendingReason: 'Verify the device first.' },
+        { id: 'warning', name: 'Warning', badge: { text: 'Pending', tone: 'warning' } },
+      ],
+    }] }))
+    const select = vi.fn().mockResolvedValue({ ok: true, value: undefined })
+    render(<ModelSelect {...responsiveHooks()} locked={false} available directory={directory} load={vi.fn()}
+      resolveText={resolveText} select={select} t={t} renderSlot={renderLabel} />)
+    fireEvent.click(screen.getByRole('button', { name: /选择模型/ }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /^模型/ }))
+    const manual = screen.getByRole('menuitemradio', { name: 'Manual' })
+    expect(manual.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(manual)
+    expect(screen.getByText(zh['option.chatOnly'])).toBeTruthy()
+    const search = screen.getByRole('searchbox')
+    fireEvent.change(search, { target: { value: 'Reserved' } })
+    for (const key of ['Enter', 'Tab']) {
+      fireEvent.keyDown(search, { key })
+      expect(screen.getByText('Verify the device first.')).toBeTruthy()
+    }
+    expect(directory.getSnapshot().current).toEqual(before.current)
+    expect(select).not.toHaveBeenCalled()
+    fireEvent.change(search, { target: { value: 'Warning' } })
+    fireEvent.keyDown(search, { key: 'Enter' })
+    await waitFor(() => { expect(select).toHaveBeenCalledExactlyOnceWith({ provider: 'other', model: 'warning' }) })
   })
 
   it('distinguishes identical model names and ids by provider across all placements and restores labels on unload', async () => {

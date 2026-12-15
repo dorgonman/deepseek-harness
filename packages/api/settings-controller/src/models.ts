@@ -25,6 +25,7 @@ async function buildModelCatalog(ctx: Context): Promise<ModelCatalog> {
       const models = await ctx.llm.listModels(provider.id)
       const entries = await Promise.all(models.map(async (model) => {
         const resolved = await ctx.llm.resolveModelInfo(provider.id, model.id)
+        const pendingReason = ctx.llm.modelPendingReason(provider.id, model.id)
         let reasoning: ModelReasoning | undefined
         if (resolved.reasoning !== undefined) {
           reasoning = {
@@ -41,6 +42,7 @@ async function buildModelCatalog(ctx: Context): Promise<ModelCatalog> {
         return {
           id: model.id,
           name: model.name,
+          ...pendingReason === undefined ? {} : { pendingReason },
           ...ctx.llm.modelManualChatOnly(provider.id, model.id) ? { manualChatOnly: true } : {},
           ...(model.description === undefined ? {} : { description: model.description }),
           ...(reasoning === undefined ? {} : { reasoning }),

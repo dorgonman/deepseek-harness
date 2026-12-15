@@ -9,18 +9,21 @@ import type { TrackProductEvent } from '@deepseek-ai/dsh-client-product-analytic
 import type {
   ModelSelection, SessionSelectModelValue,
 } from '@deepseek-ai/dsh-api-remotes/client'
-import type { ModelCatalogFailure, ModelProviderGroup } from '@deepseek-ai/dsh-api-settings-controller/types'
+import type { ModelCatalogFailure, ModelCatalogModel, ModelProviderGroup } from '@deepseek-ai/dsh-api-settings-controller/types'
 import type { SubagentAddress } from '@deepseek-ai/dsh-subagent/client'
 import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
-import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
+import { RemoteError, type RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type { ObservableSnapshot, SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { ModelCatalogDirectory } from './catalog.ts'
+import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 
 /** Directory snapshot both entries render from. */
 export interface ModelDirectoryState {
   /** Saved selection, retained even when its provider or model leaves the catalog. */
   current: ModelSelection | null
+  /** Only a top-level Chat only conversation can request a manual route. */
+  manualChat?: boolean
   /** Saved effort caption retained when the selected model is unavailable. */
   retainedEffort?: string
   /** Whether the current selection is present in the available catalog; null while unresolved. */
@@ -46,6 +49,17 @@ export function modelSelectable(address: SubagentAddress | undefined): boolean {
   return address === undefined || address.mode === 'continuable'
 }
 
+/**
+ * Explain a hold before a user selection changes the session. Badges are display text only.
+ * @param state - the current conversation and preset.
+ * @param model - provider-owned catalog entry.
+ * @param t - localized picker copy.
+ * @returns the applicable hold or preset guidance, if any.
+ */
+export function selectionBlock(state: Pick<ModelDirectoryState, 'manualChat'>, model: ModelCatalogModel, t: TranslateNS<'model'>): string | undefined {
+  return model.pendingReason ?? (model.manualChatOnly && !state.manualChat ? t('option.chatOnly') : undefined)
+}
+
 /** One session's shared directory controller; disposed with the session scope. */
 export class ModelDirectory {
   /** The shared snapshot both entries render from (uSES-safe store). */
@@ -58,6 +72,7 @@ export class ModelDirectory {
   private disposed = false
   private readonly unsubscribeCatalog: () => void
   private readonly unsubscribeSelection: () => void
+  private readonly unsubscribePreset: () => void
 
   /**
    * @param selectModel - submit a choice through this Session's owning Remote service.
@@ -65,7 +80,9 @@ export class ModelDirectory {
    * @param address - direct-parent address for a child, absent for an ordinary Session.
    * @param catalog - Host-generation catalog shared by every Session.
    * @param projected - durable model selection projected from Session history.
+   * @param preset - live preset, including edits before the first prompt.
    * @param isBlank - whether this Session has no first message yet.
+   * @param t - picker copy for a preset change before submission.
    * @param track - desktop-only callback after a successful user selection.
    */
   constructor(
@@ -76,12 +93,20 @@ export class ModelDirectory {
     private readonly address: () => SubagentAddress | undefined,
     private readonly catalog: ModelCatalogDirectory,
     private readonly projected: ObservableSnapshot<unknown>,
+    private readonly preset: ObservableSnapshot<unknown>,
     private readonly isBlank: () => boolean,
+    private readonly t: TranslateNS<'model'>,
     private readonly track?: TrackProductEvent,
   ) {
     this.unsubscribeCatalog = catalog.store.subscribe(() => { this.syncInputs() })
     this.unsubscribeSelection = projected.subscribe(() => { this.syncInputs() })
+    this.unsubscribePreset = preset.subscribe(() => { this.syncInputs() })
     this.syncInputs()
+  }
+
+  /** Live projection values can precede the next batched directory notification. */
+  get manualChat(): boolean {
+    return this.address() === undefined && this.preset.getSnapshot() === 'chat-only'
   }
 
   /**
@@ -104,6 +129,16 @@ export class ModelDirectory {
    */
   async select(selection: ModelSelection): Promise<RemoteResult<void>> {
     this.assertAvailable()
+    const { provider, model } = selection
+    const row = this.catalog.store.getSnapshot().value?.groups.find(group => group.id === provider)
+      ?.models.find(entry => entry.id === model)
+    const block = row && selectionBlock(this, row, this.t)
+    if (block !== undefined) {
+      const error = row?.pendingReason !== undefined
+        ? new RemoteError('session/model-pending', block, { provider, model, reason: block })
+        : new RemoteError('session/manual-chat-required', block, { provider, model })
+      return { ok: false, error }
+    }
     const previous = this.store.getSnapshot().current
     const previousEffort = previous?.reasoningEffort ?? (previous === null ? undefined : this.catalog.reasoningFor(previous)?.defaultEffort)
     const nextEffort = selection.reasoningEffort ?? this.catalog.reasoningFor(selection)?.defaultEffort
@@ -152,6 +187,7 @@ export class ModelDirectory {
   dispose(): void {
     this.disposed = true
     this.unsubscribeSelection()
+    this.unsubscribePreset()
     this.unsubscribeCatalog()
   }
 
@@ -191,6 +227,7 @@ export class ModelDirectory {
       && group.models.some(model => model.id === selection.model))
     this.store.set({
       current: selection ?? null,
+      ...this.manualChat ? { manualChat: true } : {},
       ...retainedEffort === undefined ? {} : { retainedEffort },
       routable,
       groups: catalog.value.groups,

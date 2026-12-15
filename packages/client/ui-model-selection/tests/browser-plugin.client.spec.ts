@@ -23,6 +23,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm/types'
 import type { CommandContribution, PopupSelectSpec, SelectOption } from '@deepseek-ai/dsh-client-ui-commands/client'
 import type { SubagentAddress, SubagentSelectModelRequest } from '@deepseek-ai/dsh-subagent/client'
+import type { ModelProviderGroup } from '@deepseek-ai/dsh-api-settings-controller/types'
 import type { ModelSelectInjected } from '../src/client/slots.ts'
 import { apply, inject } from '../src/client/index.ts'
 import { zh } from '../src/client/locales.ts'
@@ -82,7 +83,7 @@ async function bench(locale: 'zh' | 'en' = 'zh') {
   // Whether the Host advertises available models for the current route.
   let routable = true
   let catalogFailure = false
-  let groups = GROUPS
+  let groups: readonly ModelProviderGroup[] = GROUPS
   let selectionFailure: RemoteError<'session/writer-held'> | undefined
   const acceptSelection = async (payload: Pick<SessionSelectModelRequest, 'provider' | 'model' | 'reasoningEffort'>) => {
     if (selectionFailure !== undefined) return Promise.resolve({ ok: false as const, error: selectionFailure })
@@ -228,7 +229,7 @@ async function bench(locale: 'zh' | 'en' = 'zh') {
       addressed.set(id, { parentSessionId: sid('parent'), childSessionId: id, mode })
     },
     lastSelection: () => lastSelection,
-    setGroups: (next: typeof GROUPS) => { groups = next },
+    setGroups: (next: readonly ModelProviderGroup[]) => { groups = next },
     setCatalogFailure: (next: boolean) => { catalogFailure = next },
     setRoutable: (next: boolean) => { routable = next },
     blockOf: (key: string) => blocks.get(sid(key)),
@@ -238,6 +239,43 @@ async function bench(locale: 'zh' | 'en' = 'zh') {
 const projection = (id: string) => ({ sessionId: sid(id) })
 
 describe('ui-model-selection dual entry', () => {
+  it('checks the live preset per session and carries actionable holds through the model command', async () => {
+    const b = await bench('en')
+    try {
+      const plain = { id: 'other', name: 'Local', models: [
+        { id: 'manual', name: 'Manual', manualChatOnly: true },
+        { id: 'held', name: 'Held', manualChatOnly: true, pendingReason: 'Verify the device first.' },
+      ] }
+      b.setGroups([...GROUPS, plain])
+      b.remote.emit('llm/adapters-updated', [])
+      const first = b.mint('standard', true)
+      const other = b.mint('chat')
+      other.projection.apply('agentPreset', 'chat-only', SessionSeq(0))
+      const input = projection('standard')
+      const chat = projection('chat')
+      const offers = await b.popup().options(input, new AbortController().signal)
+      const manual = offers.find(o => o.label === 'Manual')!
+      const held = offers.find(o => o.label === 'Held')!
+      expect(manual.detail).toContain('Chat only')
+      expect(held.detail).toBe('Verify the device first.')
+      await expect(b.popup().onSelect(manual, input)).rejects.toThrow('Chat only')
+      await expect(b.popup().onSelect(held, chat)).rejects.toThrow('Verify the device first.')
+      expect(b.calls.select).toBe(0)
+      await b.popup().onSelect(manual, chat)
+      first.projection.apply('agentPreset', 'chat-only', SessionSeq(1))
+      await b.popup().onSelect(manual, input)
+      first.projection.apply('agentPreset', 'standard', SessionSeq(2))
+      await expect(b.popup().onSelect(manual, input)).rejects.toThrow('Chat only')
+      const face = b.seat().inject!(sid('standard'))
+      await expect(face.select({ provider: 'other', model: 'manual' })).resolves.toMatchObject({
+        ok: false, error: { code: 'session/manual-chat-required' },
+      })
+      expect(b.calls.select).toBe(2)
+    } finally {
+      await b.ctx.fiber.dispose()
+    }
+  })
+
   it('carries writer contention to the model seat and localizes the command failure', async () => {
     const b = await bench()
     b.mint('owned')

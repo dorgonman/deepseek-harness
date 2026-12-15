@@ -58,6 +58,8 @@ export interface ModelCatalogModel {
   readonly name: string
   /** A saved or inherited choice needs a fresh owner selection before a manual Chat turn. */
   readonly manualChatOnly?: boolean
+  /** Provider hold that prevents execution regardless of the selected preset. */
+  readonly pendingReason?: string
   readonly description?: string
   readonly reasoning?: ModelReasoning
   /** Provider-authored label shown beside the name; display data only. */

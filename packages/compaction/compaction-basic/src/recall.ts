@@ -6,7 +6,7 @@
 import type { Session } from '@deepseek-ai/dsh-session'
 import { SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
-import { defineTool, ToolArgsError, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
+import { defineTool, ToolArgsError, ToolContextUnavailableError, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { PAGE_SIZE, RECALL_NAME, page } from './recall-index.ts'
 import type { RecallState } from './recall-index.ts'
 
@@ -43,8 +43,12 @@ function available(handle: ProjectionHandle<RecallState>, session: Session) {
   return state.committed.filter(row => row.raw >= session.inheritedEventCount && visible.has(row.node))
 }
 
-/** The registry supplies the caller. There is no session selector, file access or tool replay. */
-export function recallTool(projection: Promise<ProjectionHandle<RecallState>>) {
+/**
+ * The registry supplies the caller. There is no session selector, file access or tool replay.
+ * @param projection - registration resolving to the index for the calling session.
+ * @returns A tool that lists eligible references or reads a bounded excerpt.
+ */
+export function recallTool(projection: Promise<ProjectionHandle<RecallState>>): ToolDefinition {
   return defineTool({
     name: RECALL_NAME,
     host: 'independent',
