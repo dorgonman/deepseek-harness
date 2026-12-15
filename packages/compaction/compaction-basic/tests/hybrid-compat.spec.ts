@@ -603,6 +603,11 @@ describe('completed tool outcomes in Hybrid requests', () => {
       const cold = await run({ ref: index, query: 'original fragment' }, reopened)
       expect(cold.value).toContain('original fragment')
       expect(reads.mock.calls).toEqual([[raw.seq, raw.seq + 1]])
+      reads.mockClear()
+      const sole = await run({ ref: 'index', query: 'original fragment', limit: 64 }, reopened)
+      expect(sole.value).toContain(index)
+      expect(sole.value).toContain('original fragment')
+      expect(reads.mock.calls).toEqual([[raw.seq, raw.seq + 1]])
       reads.mockResolvedValueOnce([])
       expect((await run({ ref: index }, reopened)).isError).toBe(true)
       const child = await createUnpublishedSession(fixture, {
@@ -611,6 +616,8 @@ describe('completed tool outcomes in Hybrid requests', () => {
       })
       expect((await run({ ref: index }, child)).isError).toBe(true)
       expect((await run({ ref: 'index' }, child)).value).not.toContain(index)
+      const inherited = await run({ ref: 'index', query: 'original fragment' }, child)
+      expect(inherited.value).toBe('No indexed results here.')
     },
   )
 
@@ -655,6 +662,12 @@ describe('completed tool outcomes in Hybrid requests', () => {
     if (footer?.type !== 'text') throw new Error('missing footer')
     expect(footer.text).toContain('ref="index"')
     expect(footer.text.match(/ check T1\.1/gu)).toHaveLength(8)
+    const historyReads = vi.spyOn(session, 'readEvents')
+    const ambiguous = await run({ ref: 'index', query: 'raw result' })
+    expect(ambiguous.isError).toBe(false)
+    expect(ambiguous.value).toContain('Choose a reference')
+    expect(ambiguous.value).not.toContain('raw result')
+    expect(historyReads).not.toHaveBeenCalled()
     const older = (await run({ ref: 'index', offset: 8 })).value
     if (typeof older !== 'string') throw new Error('missing page')
     expect(older.split('\n')).toHaveLength(2)
