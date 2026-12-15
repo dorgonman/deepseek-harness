@@ -48,6 +48,7 @@ import type { ContentBlock, GenerateOptions, Message, RequestMessage, ResidentCa
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 import type {} from '@deepseek-ai/dsh-token-meter'
 import { resolveTargetPolicy } from './config.ts'
+import { projectToolOutcomes } from './outcomes.ts'
 import { COMPACTION_INSTRUCTION } from './summarizer.ts'
 import type { SummarizationInput, SummaryResult } from './summarizer.ts'
 import type { ResolvedTargetPolicy } from './types.ts'
@@ -349,7 +350,9 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
     signal?: AbortSignal,
   ): Promise<SummaryResult> {
     const config = this.config
-    const target = await this.selectTarget(input, agent, signal)
+    // Price and dispatch the same excerpt. The live surface and ordinary Chat never see it.
+    const projected = projectToolOutcomes(input, this.ctx.get('toolResultPruner')?.config.tailChars)
+    const target = await this.selectTarget(projected, agent, signal)
     if (target === undefined) {
       throw new Error(
         'hybrid compaction: no summarization target; set summarizationProvider/summarizationModel '
@@ -373,7 +376,7 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
     const chunks: RequestMessage[][] = []
     let current: RequestMessage[] = []
     let currentTokens = 0
-    for (const group of turnGroups(input.messages)) {
+    for (const group of turnGroups(projected.messages)) {
       const rendered = renderTranscript(group)
       const tokens = meter.estimateMessage(rendered)
       if (current.length > 0 && instructionTokens + currentTokens + tokens > budget) {

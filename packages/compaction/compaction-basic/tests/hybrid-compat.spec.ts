@@ -36,6 +36,7 @@ import { createUnpublishedSession, MemorySessionDataService, mountAgentLoopTestD
 import { brandString } from '@deepseek-ai/dsh-brand'
 import {
   createAssistantMessage,
+  createToolResultMessage,
   createUserMessage,
   LlmAdapter,
   LlmError,
@@ -45,12 +46,14 @@ import type {
   LlmResolvedModelInfo,
   PreparedAdapterCall,
   ResidentTarget,
+  ToolCallId,
   Message,
   StreamChunk,
 } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
+import ToolResultPruner from '@deepseek-ai/dsh-compaction-tool-result-pruner'
 import { ChunkIrresolvableError, classifyChunkFailure } from '../src/hybrid.ts'
 import HybridCompactionEngine from '../src/hybrid.ts'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -435,6 +438,91 @@ function expectFailedCompactionPreservedHistory(
 // ---------------------------------------------------------------------------
 // Base acceptance tests
 // ---------------------------------------------------------------------------
+
+describe('completed tool outcomes in Hybrid requests', () => {
+  it.each(['answered', 'failed', 'unanswered', 'next-turn', 'interrupted', 'rich', 'unpruned', 'disabled'] as const)(
+    'links only finished work and preserves original events (%s)',
+    async (scenario) => {
+      const summary = new SummarizerAdapter()
+      const { ctx, engine, dispose } = await mountDetached(summary)
+      onTestFinished(dispose)
+      const fixture = new Context()
+      onTestFinished(() => fixture.fiber.dispose())
+      await fixture.plugin(MemorySessionDataService)
+      const session = await createUnpublishedSession(fixture, { id: SessionId(`outcome-${scenario}`) })
+      const callId = brandString<ToolCallId>('build')
+      const args = JSON.stringify({ script: 'process detail '.repeat(90) })
+      const output = 'banner\n' + 'step detail '.repeat(300) + 'original fragment ' + 'x'.repeat(200) + '🚀 passed 19'
+      session.append('turn/start', { turn: 1 })
+      const start = session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: 'check the build' }], source: { kind: 'user' },
+      }), { surfaceOp: 'append' })
+      session.append('step/start', { turn: 1, step: 1 })
+      session.append('request/header', { header: { config: { provider: CHAT, model: CHAT } }, reason: 'initial' })
+      session.append('assistant/message', {
+        turn: 1, step: 1, stream: [],
+        message: createAssistantMessage({
+          source: { provider: CHAT, model: CHAT },
+          content: [{ type: 'tool-call', id: callId, name: 'check', arguments: args }],
+        }),
+      }, { surfaceOp: 'append' })
+      session.append('tool/call', { turn: 1, step: 1, callId, name: 'check', arguments: args })
+      const raw = session.append('tool/result', {
+        turn: 1, step: 1,
+        message: createToolResultMessage({
+          callId, isError: scenario === 'failed',
+          content: scenario === 'rich'
+            ? [{ type: 'text', text: output }, { type: 'text', text: 'extra block' }]
+            : [{ type: 'text', text: output }],
+        }),
+      }, { surfaceOp: 'append' })
+      session.append('step/end', { turn: 1, step: 1 })
+      const turn = scenario === 'next-turn' ? 2 : 1
+      if (turn === 2) {
+        session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+        session.append('turn/start', { turn })
+      }
+      if (scenario !== 'unanswered') {
+        const step = turn === 1 ? 2 : 1
+        session.append('step/start', { turn, step })
+        session.append('assistant/message', {
+          turn, step, stream: [],
+          message: createAssistantMessage({
+            source: { provider: CHAT, model: CHAT }, content: [{ type: 'text', text: 'Final build report' }],
+          }),
+          ...scenario === 'interrupted' ? { interrupted: true as const } : {},
+        }, { surfaceOp: 'append' })
+        session.append('step/end', { turn, step })
+      }
+      session.append('turn/end', { turn, reason: { kind: 'completed' } })
+      session.append('turn/start', { turn: turn + 1 })
+      if (scenario !== 'disabled') {
+        const pruner = new ToolResultPruner(ctx, { thresholdChars: 900, headChars: 600, tailChars: 11 })
+        if (scenario !== 'unpruned' && scenario !== 'rich') pruner.pruneSession(session)
+      }
+      const end = session.surface.nodes.at(-1)
+      if (end === undefined) throw new Error('missing tool fixture')
+      const result = await engine.compactRegion(start.seq, end, detachedAgent(session))
+      expect(summary.calls).toHaveLength(1)
+      const text = summary.calls.map(transcriptText).join('')
+      expect(text).toContain('🚀 passed 19')
+      if (scenario === 'answered' || scenario === 'unpruned') {
+        expect(text).toContain('Final build report')
+        expect(text).toContain(`session event ${raw.seq}`)
+        expect(text).not.toContain('process detail')
+        expect(text).not.toContain('step detail')
+        expect(text.length).toBeLessThan(300)
+      } else {
+        expect(text).toContain('process detail')
+        expect(text).toContain('step detail')
+      }
+      const source = session.eventAt(raw.seq)
+      expect(source).toEqual(raw)
+      expect(source?.type === 'tool/result' && source.data.message.content[0]).toEqual({ type: 'text', text: output })
+      expect(result.shadowedSeqs.some(seq => seq === raw.seq || session.eventAt(seq)?.sourceEventSeqs?.includes(raw.seq))).toBe(true)
+    },
+  )
+})
 
 describe('hybrid compatibility on the 0.2.3 engine', () => {
   it('splits a large CJK/JSON history into priced chunks and commits one summary', async () => {

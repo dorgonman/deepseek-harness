@@ -27,6 +27,7 @@ import type {
   Message,
   StreamChunk,
   TokenUsage,
+  ToolSchema,
 } from '@deepseek-ai/dsh-llm'
 import { type SessionId, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { Session as SessionInterface } from '@deepseek-ai/dsh-session'
@@ -1858,12 +1859,13 @@ describe('default one-shot summarizer', () => {
 describe('model-switch pressure', () => {
 
   /** Propose a step on `config`'s route; resolves to that config once pre-step admits the step. */
-  async function request(ctx: Context, session: Session, config: LlmCallConfig, signal = SIGNAL) {
+  async function request(ctx: Context, session: Session, config: LlmCallConfig, signal = SIGNAL, tools?: ToolSchema[]) {
     const { provider, model, reasoningEffort } = config
     await agentEvents(ctx, agent(session, MODEL)).waterfall(
       'agent/pre-step',
       {
         turn: 5, step: 1, signal, messages: [],
+        ...tools === undefined ? {} : { tools },
         modelSelection: { provider, model, ...reasoningEffort === undefined ? {} : { reasoningEffort } },
       },
       () => Promise.resolve({ kind: 'enter' as const, messages: [] }),
@@ -2054,6 +2056,33 @@ describe('model-switch pressure', () => {
     expect(session.snapshotEvents().at(-1)).toMatchObject({
       type: 'compaction/end', data: { error: 'summary credentials expired' },
     })
+  })
+
+  it('prices the captured tool list on a switch, even when empty, and keeps the previous header intact', async () => {
+    const { ctx, adapter } = harness()
+    const session = await createDetachedSession(fixtureCtx, { id: brandString<SessionId>('switch-tools') })
+    const selected = { provider: 'small', model: 'small' }
+    const bulky = { name: 'bulk', description: 'x'.repeat(2_000), parameters: {} }
+    const loader = { name: 'load', description: 'Load tools', parameters: {} }
+    session.append('request/header', {
+      header: { config: { provider: MODEL, model: MODEL }, tools: [bulky] }, reason: 'initial',
+    })
+    session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'hello' }], source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    const before = session.snapshotEvents()
+    await expect(request(ctx, session, selected, SIGNAL, [loader])).resolves.toEqual(selected)
+    await expect(request(ctx, session, selected, SIGNAL, [])).resolves.toEqual(selected)
+    await expect(request(ctx, session, selected)).rejects.toMatchObject({ code: 'MODEL_SWITCH_COMPACTION_FAILED' })
+    expect(session.snapshotEvents()).toEqual(before)
+
+    session.append('request/header', {
+      header: { config: { provider: MODEL, model: MODEL }, tools: [loader] }, reason: 'change',
+    })
+    await expect(request(ctx, session, selected, SIGNAL, [bulky]))
+      .rejects.toMatchObject({ code: 'MODEL_SWITCH_COMPACTION_FAILED' })
+    expect(session.requestHeader()?.tools).toEqual([loader])
+    expect(adapter.lastOptions).toBeUndefined()
   })
 
   it('rejects an oversized indivisible tail instead of accepting the switch', async () => {

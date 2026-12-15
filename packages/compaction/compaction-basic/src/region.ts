@@ -556,13 +556,25 @@ function buildSummarizationInput(
   // oxlint-disable-next-line typescript/no-non-null-assertion
   const head = systemHead(session, session.surface.nodes[0]!)
   const system = head === undefined ? null : session.deriveEventMessage(head)
-  const regionMessages = shadowedSeqs
-    // shadowedSeqs are current surface seqs, so each is a valid log index.
+  const origins = new Map<Message, { turn: number; step: number; seq: SessionSeq }>()
+  const regionMessages: Message[] = []
+  for (const seq of shadowedSeqs) {
     // Existing Session history read; migration deferred.
     // oxlint-disable-next-line typescript/no-non-null-assertion, typescript/no-deprecated
-    .map(seq => session.deriveEventMessage(session.eventAt(seq)!))
-    .filter((message): message is Message => message !== null)
+    const event = session.eventAt(seq)!
+    const message = session.deriveEventMessage(event)
+    if (message === null) continue
+    regionMessages.push(message)
+    if ((event.type === 'assistant/message' && !event.data.interrupted) || event.type === 'tool/result') {
+      // The pruner replaces one result in place and cites the original event.
+      const op = event.surfaceOp
+      const source = event.type === 'tool/result' && op !== 'append' && op.startSeq === op.endSeq
+        && event.sourceEventSeqs?.length === 1 && event.sourceEventSeqs[0] === op.startSeq ? op.startSeq : seq
+      origins.set(message, { turn: event.data.turn, step: event.data.step, seq: source })
+    }
+  }
   return {
+    ...regionMessages.some(message => message.role === 'tool') ? { origins } : {},
     ...header?.tools === undefined ? {} : { tools: header.tools },
     messages: system === null ? regionMessages : [system, ...regionMessages],
   }

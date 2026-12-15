@@ -12,6 +12,7 @@ import type {
   ContentBlock, FinishReason, GenerateOptions, Message, RequestMessage, TokenUsage, ToolSchema,
 } from '@deepseek-ai/dsh-llm'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { SessionSeq } from '@deepseek-ai/dsh-session'
 
 interface SummaryConfig {
   readonly summarizationProvider: string
@@ -102,6 +103,8 @@ export interface SummarizationInput {
   readonly tools?: readonly ToolSchema[]
   /** The derived system head, when present, followed by the shadowed region in surface order. */
   readonly messages: readonly Message[]
+  /** In-memory locations for matching a result to its own call, step and turn. */
+  readonly origins?: ReadonlyMap<Message, { turn: number; step: number; seq: SessionSeq }>
 }
 
 /** Safe summary content plus the exact auxiliary call envelope recorded with it. */

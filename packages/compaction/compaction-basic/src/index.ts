@@ -11,7 +11,7 @@ import type { CompactionResult, CompactionTrigger } from '@deepseek-ai/dsh-compa
 import type { EpochHeader, Session, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { CONTEXT_WINDOW_EXCEEDED_CODE, LlmError } from '@deepseek-ai/dsh-llm'
-import type { LlmCallConfig } from '@deepseek-ai/dsh-llm'
+import type { LlmCallConfig, ToolSchema } from '@deepseek-ai/dsh-llm'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
 import type { Agent, ModelSelection, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import type { CommandId } from '@deepseek-ai/dsh-commands/types'
@@ -61,15 +61,19 @@ function completeRoute(route: { provider?: string; model?: string } | undefined)
  * effort never carries over; a previous output cap carries over only when the
  * caller set it, so the destination adapter materializes its own defaults.
  */
-function switchedHeader(previous: EpochHeader | undefined, selection: Readonly<ModelSelection>): EpochHeader | undefined {
+function switchedHeader(
+  previous: EpochHeader | undefined,
+  selection: Readonly<ModelSelection>,
+  tools: readonly ToolSchema[] | undefined,
+): EpochHeader | undefined {
   if (previous === undefined || completeRoute(previous.config) === undefined) return undefined
   if (previous.config.provider === selection.provider && previous.config.model === selection.model) return undefined
   const config: LlmCallConfig = { ...previous.config, ...selection }
   if (selection.reasoningEffort === undefined) delete config.reasoningEffort
   if (previous.adapterDefaults?.maxTokens === true) delete config.maxTokens
-  const header: EpochHeader = { ...previous, config }
-  delete header.adapterDefaults
-  return header
+  // A resumed session can have a much larger or smaller tool registry than the last request.
+  const proposed = tools ?? previous.tools
+  return { config, ...proposed !== undefined && proposed.length > 0 ? { tools: [...proposed] } : {} }
 }
 
 /** Resolve the exact provider/model durably routed for the latest request. */
@@ -176,11 +180,11 @@ export class BasicCompactionEngine extends CompactionEngine {
     }
 
     ctx.on('agent/pre-step', async (
-      { agent, signal, modelSelection },
+      { agent, signal, modelSelection, tools },
       next,
     ): Promise<PreStepDecision> => {
       if (signal.aborted) return next()
-      const switched = switchedHeader(agent.session.requestHeader(), modelSelection)
+      const switched = switchedHeader(agent.session.requestHeader(), modelSelection, tools)
       if (switched !== undefined) {
         // The step's route is fixed here, and the claimed input is still
         // recoverable: a failure returns it to the queue instead of losing it
