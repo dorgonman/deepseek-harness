@@ -557,6 +557,8 @@ describe('completed tool outcomes in Hybrid requests', () => {
       }
       expect(index).toMatch(new RegExp('^r' + raw.seq + '-'))
       expect(checkpoint).not.toContain('original fragment')
+      expect(checkpoint).toContain('remain available offline')
+      expect(ctx.tools.get('recall_tool_result')?.description).toContain('No filesystem access')
       expect(text).not.toContain('recall_tool_result')
       const run = recallRunner(ctx, session)
       if (!index) throw new Error('missing checkpoint index')
@@ -591,6 +593,7 @@ describe('completed tool outcomes in Hybrid requests', () => {
       const replay = summary.calls[1]
       if (!replay) throw new Error('missing second summary request')
       expect(transcriptText(replay)).not.toContain(index)
+      expect(transcriptText(replay)).not.toContain('remain available offline')
       expect((await run({ ref: index, query: '🚀測試' })).value).toContain('original fragment')
       session.append('turn/end', { turn: turn + 1, reason: { kind: 'completed' } })
       const seed = await session.readEvents()
@@ -668,6 +671,12 @@ describe('completed tool outcomes in Hybrid requests', () => {
     const projected = beforeEnd.reduce(recallProjection.apply, recallProjection.init(session.header, session.inheritedEventCount))
     expect(projected.committed).toHaveLength(0)
     expect(projected.pending?.rows).toHaveLength(10)
+    // A checkpoint written before the availability hint still replays to the same refs.
+    const original = JSON.parse(JSON.stringify(events, (key, value: unknown) =>
+      key === 'text' && value === footer.text ? footer.text.slice(0, footer.text.lastIndexOf('\n')) : value)) as SessionEvent[]
+    expect(JSON.stringify(original)).not.toContain('remain available offline')
+    const restored = original.reduce(recallProjection.apply, recallProjection.init(session.header, session.inheritedEventCount))
+    expect(restored.committed.map(row => row.ref)).toEqual(projected.pending?.rows.map(row => row.ref))
     const validated = recallProjection.stateSchema.parse(JSON.parse(JSON.stringify(projected)))
     const committed = events.slice(compacted.endSeq).reduce(recallProjection.apply, validated)
     expect(committed.committed).toHaveLength(10)

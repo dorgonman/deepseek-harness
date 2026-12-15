@@ -14,6 +14,11 @@ import type { SessionEvent } from '@deepseek-ai/dsh-session'
 export const RECALL_NAME = 'recall_tool_result'
 export const INDEX_PREFIX = '\n[Tool results: use recall_tool_result(ref, query) for a short original excerpt'
 export const PAGE_SIZE = 8
+// Keep the machine-checkable reference list independent of the human/model hint.
+const AVAILABILITY = '\nThese results are saved in this conversation and remain available offline. '
+  + 'When tools are allowed and a later question needs a missing detail, call recall_tool_result '
+  + 'with the reference above and the exact label from the question as query before reporting it unavailable. '
+  + 'This reads history only. It never opens the file, runs a shell or repeats the operation.'
 const MAX_COMMITTED = 128
 const MAX_RECENT = 256
 const pos = z.int().nonnegative()
@@ -52,7 +57,14 @@ function footer(rows: readonly Entry[]): string | undefined {
 
 /** Generate the exact block after summarization. The model does not copy or grant the index. */
 export function checkpointIndex(state: RecallState, nodes: readonly number[]): string | undefined {
-  return footer(select(state, nodes))
+  const index = footer(select(state, nodes))
+  return index === undefined ? undefined : index + AVAILABILITY
+}
+
+/** Existing checkpoints without the explanatory sentence keep exactly the same source bindings. */
+function matchesIndex(text: string, rows: readonly Entry[]): boolean {
+  const index = footer(rows)
+  return index !== undefined && (text === index || text === index + AVAILABILITY)
 }
 
 function recordResult(state: RecallState, event: SessionEvent<'tool/result'>): RecallState {
@@ -92,7 +104,7 @@ function fold(state: RecallState, event: SessionEvent): RecallState {
       const { compactionId, summary, shadowedSeqs } = event.data
       const rows = select(state, shadowedSeqs)
       const block = summary.at(-1)
-      if (block?.type !== 'text' || block.text !== footer(rows)) return { ...state, pending: null }
+      if (block?.type !== 'text' || !matchesIndex(block.text, rows)) return { ...state, pending: null }
       return { ...state, pending: { id: compactionId, summary: event.seq, replacement: null, rows } }
     }
     case 'user/message': {
@@ -104,7 +116,7 @@ function fold(state: RecallState, event: SessionEvent): RecallState {
       const cited = new Set<number>(links?.slice(2))
       if (!isCompactCheckpointSource(source) || source.compactionId !== pending.id || event.surfaceOp === 'append'
         || event.seq !== pending.summary + 1 || links?.[1] !== pending.summary
-        || block?.type !== 'text' || block.text !== footer(pending.rows)
+        || block?.type !== 'text' || !matchesIndex(block.text, pending.rows)
         || pending.rows.some(row => !cited.has(row.node))) return { ...state, pending: null }
       return { ...state, pending: { ...pending, replacement: event.seq } }
     }
