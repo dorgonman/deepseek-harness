@@ -7,7 +7,7 @@
  * @module @deepseek-ai/dsh-api-settings-controller/types
  */
 
-import type { LlmModelBadge } from '@deepseek-ai/dsh-llm/types'
+import type { LlmModelBadge, LlmProviderInfo } from '@deepseek-ai/dsh-llm/types'
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface RemoteErrorDetailsMap {
@@ -72,6 +72,7 @@ export interface ModelCatalogModel {
 export interface ModelProviderGroup {
   readonly id: string
   readonly name: string
+  readonly picker?: LlmProviderInfo['picker']
   readonly models: readonly ModelCatalogModel[]
 }
 

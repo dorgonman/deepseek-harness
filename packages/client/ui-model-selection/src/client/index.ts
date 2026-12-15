@@ -50,20 +50,20 @@ function rowId(providerId: string, modelId: string): string {
 /** Flatten the directory into popup rows; failure rows are listed for visibility but never selectable. */
 function optionsOf(directory: ModelDirectoryState, t: TranslateNS<'model'>, resolveText: ModelSelectInjected['resolveText']): SelectOption[] {
   const rows: SelectOption[] = []
+  let marked = false
   for (const group of orderModelProviders(directory.groups)) {
-    const name = group.id === 'deepseek-account' ? t('provider.account') : group.name
+    const name = group.id === 'deepseek-account' && !group.picker ? t('provider.account') : group.label
     for (const model of group.models) {
       const detail = selectionBlock(directory, model, t)
+      const active = !marked && directory.current?.provider === group.id && directory.current.model === model.id
+      if (active) marked = true
       rows.push({
-        id: rowId(group.id, model.id),
+        id: rowId(group.sectionKey, model.id),
         label: model.name,
         ...model.badge === undefined ? {} : { badge: resolveText(model.badge.text) },
         ...detail === undefined ? {} : { detail },
-        group: { name: group.id, label: name },
-        ...(directory.current !== null
-          && directory.current.provider === group.id
-          && directory.current.model === model.id
-          ? { active: true } : {}),
+        group: { name: group.sectionKey, label: name },
+        ...active ? { active: true } : {},
       })
     }
   }
@@ -85,9 +85,9 @@ function optionsOf(directory: ModelDirectoryState, t: TranslateNS<'model'>, reso
  * @returns the row's model selection, or undefined for failure rows / stale ids.
  */
 function selectionOf(state: ModelDirectoryState, id: string): ModelSelection | undefined {
-  for (const group of state.groups) {
+  for (const group of orderModelProviders(state.groups)) {
     for (const model of group.models) {
-      if (rowId(group.id, model.id) !== id) continue
+      if (rowId(group.sectionKey, model.id) !== id) continue
       const sameRoute = state.current?.provider === group.id && state.current.model === model.id
       const reasoningEffort = sameRoute
         ? state.current?.reasoningEffort ?? model.reasoning?.defaultEffort

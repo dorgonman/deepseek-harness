@@ -479,6 +479,11 @@ interface LlmProviderInfo {
   id: string
   /** Human-readable provider name for selectors and diagnostics. */
   name: string
+  /** Presentation only. Shortcuts refer to canonical IDs in this provider's complete catalog. */
+  picker?: {
+    catalogLabel: string
+    groups: { label: string; models: string[] }[]
+  }
 }
 ```
 

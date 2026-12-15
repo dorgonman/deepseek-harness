@@ -86,6 +86,7 @@ Each profile may set a `retryPolicy`; omission uses normal mode with five retrie
 |---|---|---|
 | `apiKeyEnv` | absent | Credential reference resolved per request; omission defers to pi-ai ambient discovery |
 | `displayName` | provider name | Label shown by selector surfaces |
+| `picker` | absent | Ordered `groups` of `{ label, models }` shortcuts and a `catalogLabel` for the full list. Model IDs resolve within this provider. |
 | `api` | catalog protocol | Wire protocol; only needed for routes the catalog does not supply |
 | `baseURL` | catalog endpoint | Endpoint of every model on the route |
 | `kinfResidentInstance` | absent | Exact KINF managed instance for authenticated count and priced compaction |

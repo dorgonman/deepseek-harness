@@ -1214,6 +1214,46 @@ it('hides the inherited effort until a listed model is selected', async () => {
 })
 
 
+it('pins available shortcuts, keeps the full catalog and navigates by canonical provider', async () => {
+  const ids = ['auto@auto', 'auto@pair', 'a', 'b', 'c', 'd']
+  const models = [
+    ...ids.map(id => ({ id, name: id })),
+    { id: 'future', name: 'Future', pendingReason: 'Offline' },
+    { id: 'chat', name: 'Chat', manualChatOnly: true },
+  ]
+  const groups = [...state().groups, {
+    id: 'local', name: 'Local', models,
+    picker: { catalogLabel: 'Experimental', groups: [
+      { label: 'Auto', models: [ids[0]!] },
+      { label: 'Workstation', models: [...ids, 'd', 'absent', 'future', 'chat'] },
+      { label: 'Offline device', models: ['future'] },
+    ] },
+  }]
+  const directory = createSnapshotStore(state({ current: { provider: 'local', model: ids[0]! }, groups }))
+  const select = vi.fn().mockResolvedValue({ ok: true, value: undefined })
+  render(<ModelSelect {...responsiveHooks()} renderSlot={renderLabel} locked={false} available directory={directory} load={vi.fn()}
+    resolveText={resolveText} select={select} t={t} />)
+  fireEvent.click(screen.getByRole('button', { name: /auto@auto/ }))
+  fireEvent.click(screen.getByRole('menuitem', { name: /^模型/ }))
+  expect(screen.getByText('Auto')).toBeTruthy()
+  expect(screen.getByText('Workstation')).toBeTruthy()
+  expect(screen.getByText('Experimental')).toBeTruthy()
+  expect(screen.queryByText('Offline device')).toBeNull()
+  const rows = screen.getAllByRole('menuitemradio')
+  expect(rows.map(row => row.textContent)).toEqual([...ids, ...models.map(model => model.name), 'DeepSeek-V4-Flash'])
+  expect(rows.filter(row => row.getAttribute('aria-checked') === 'true')).toEqual([rows[0]])
+  expect(screen.getByRole('menuitemradio', { name: 'Future' }).getAttribute('aria-disabled')).toBe('true')
+  const search = screen.getByRole('searchbox')
+  fireEvent.change(search, { target: { value: 'auto@pair' } })
+  expect(screen.getAllByRole('menuitemradio')).toHaveLength(1)
+  fireEvent.change(search, { target: { value: '' } })
+  for (let i = 0; i < 5; i++) fireEvent.keyDown(search, { key: 'ArrowDown' })
+  expect(search.getAttribute('aria-activedescendant')).toBe(screen.getAllByRole('menuitemradio')[5]!.id)
+  fireEvent.keyDown(search, { key: 'Enter' })
+  await waitFor(() => { expect(select).toHaveBeenCalledExactlyOnceWith({ provider: 'local', model: 'd' }) })
+  expect(models).toHaveLength(8)
+})
+
 it('places account and official models before third-party models', async () => {
   const groups = ['custom', 'deepseek-official', 'deepseek-account', 'another'].map(id => ({
     id, name: id, models: [1, 2].map(index => ({ id: `${id}-${index}`, name: `${id}-${index}` })),

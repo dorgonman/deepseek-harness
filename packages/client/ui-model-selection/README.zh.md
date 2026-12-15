@@ -77,6 +77,8 @@ composer 菜单中的模型名称和推理等级均使用 400（regular）字重
 
 composer 的 `ModelSelect` 与 `/model` 选项构建器共用[提供方排序](src/client/provider-order.ts)，两个搜索框均在每个提供方内使用共享的[文本搜索](../../util/text-search/README.zh.md)。命令通过 [popupSelect API](../ui-commands/README.zh.md#use-this-package) 提供可选分组；两个入口均使用 `MenuGroup`，并在渲染分组变化时重建其吸顶观察器。命令弹窗撑满 composer 浮层，按钮则保留紧凑菜单。
 
+可选的提供方 `picker` 把快捷组放在前面，后面是带标签的完整目录。快捷组会跳过缺失、待验证和仅支持手动聊天的模型。同一 ID 只出现在首个匹配的快捷组里。输入区搜索时只查一次完整目录，只有一行标为已选。分组键只用于展示，所有入口都提交原始提供方和模型 ID。
+
 两个入口共用一份由 `ModelDirectoryResolver`（`ctx.modelDirectories`）持有的会话级目录：`/model` popupSelect 贡献项（经 `ctx.commandUi` 注册）与 composer 的具名 `conversation.input.model` 位都经 `models.catalog` 加载会话的可用目录、通过同一个 `ModelDirectory` 实例提交，因此任一入口所做的切换正是另一个入口接下来显示的。目录加载与选择共享一个代次计数器，旧响应不会覆盖新结果。目录把最近一次提交的选择发布为 `pending`，直到它完成或被连接重置作废；连接重置丢弃所有常驻投影，并在显示前重新拉取 Host 恢复的选择。目录按会话惰性解析，随会话作用域一并 dispose（资源释放）；普通 Session 调用 `session.selectModel`，本地可继续子代理携带子 Session id 调用 `subagents.selectModelByUser`，并读取子代理自身的 `modelSelection` 投影。每份常驻目录都会直接在转发的 `llm/adapters-updated`、`llm/models-updated`、`settings/document-updated` 与凭据更新事件上重拉。
 
 再次选择当前高亮的手动聊天模型会向 Host 重新提交相同的选择。恢复后的会话无需切换模型或更改部署默认值即可重新获得授权。

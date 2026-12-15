@@ -534,7 +534,16 @@ export class LlmRuntime extends TypertRemoteService {
         ?? resolveRetryPolicy(undefined, `llm: provider "${provider}" retryPolicy`)
       registrations.push({
         adapter,
-        provider: { id: info.id, name: info.name },
+        provider: {
+          id: info.id,
+          name: info.name,
+          ...info.picker === undefined ? {} : {
+            picker: {
+              catalogLabel: info.picker.catalogLabel,
+              groups: info.picker.groups.map(({ label, models }) => ({ label, models: [...models] })),
+            },
+          },
+        },
         retryPolicy,
       })
     }
@@ -564,7 +573,7 @@ export class LlmRuntime extends TypertRemoteService {
    */
   @Remote
   listProviders(): LlmProviderInfo[] {
-    return [...this.adapters.values()].map(({ provider }) => ({ ...provider }))
+    return [...this.adapters.values()].map(({ provider }) => structuredClone(provider))
   }
 
   /**

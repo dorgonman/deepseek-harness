@@ -86,6 +86,7 @@ kind: "package-reference"
 |---|---|---|
 | `apiKeyEnv` | 无 | 按请求解析的凭据引用；省略时交由 pi-ai 环境发现 |
 | `displayName` | 提供方名 | 选择器界面显示的标签 |
+| `picker` | 无 | `groups` 按顺序列出由 `{ label, models }` 定义的快捷组，`catalogLabel` 标记完整列表。模型 ID 在当前提供方内解析。 |
 | `api` | 目录协议 | 协议格式；仅目录不提供的路由需要 |
 | `baseURL` | 目录端点 | 路由上所有模型的端点 |
 | `kinfResidentInstance` | 无 | 用于认证输入计数及计价压缩的确切 KINF 托管实例 |

@@ -156,6 +156,7 @@ function registrationFacts(profiles: ReadonlyMap<string, ResolvedPiAiProviderPro
     .map(([provider, profile]) => ({
       provider,
       displayName: profile.displayName,
+      ...profile.picker === undefined ? {} : { picker: profile.picker },
       retryPolicy: profile.retryPolicy,
       pendingModels: [...profile.pendingModels],
       manualChatModels: [...profile.manualChatModels ?? []],

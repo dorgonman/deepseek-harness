@@ -140,13 +140,17 @@ export function ModelSelect(
           : { reasoningEffort: model.reasoning.defaultEffort },
       } satisfies ModelSelection,
     }))), [groups])
-  const showSearch = choices.length > 4
+  const showSearch = state.groups.reduce((total, group) => total + group.models.length, 0) > 4
   const groupIndexes = useMemo(() => groups.map(group => ({
     group, index: new TextSearchIndex(group.models, model => ({ fuzzy: [model.name, model.id], substring: [model.description] })),
   })), [groups])
-  const filteredGroups = useMemo(() => groupIndexes.map(({ group, index }) => ({
-    ...group, models: index.search(showSearch ? query : ''),
-  })).filter(group => group.models.length > 0), [groupIndexes, query, showSearch])
+  const filteredGroups = useMemo(() => {
+    const search = showSearch ? query.trim() : ''
+    return groupIndexes
+      .filter(({ group }) => !search || !group.shortcut)
+      .map(({ group, index }) => ({ ...group, models: index.search(search) }))
+      .filter(group => group.models.length > 0)
+  }, [groupIndexes, query, showSearch])
   const visibleModels = useMemo(() => filteredGroups.flatMap(group => group.models.map(model => ({
     provider: group.id, model: model.id,
   }))), [filteredGroups])
@@ -660,10 +664,10 @@ export function ModelSelect(
               >
                 {filteredGroups.map((group) => {
                   return (
-                    <MenuGroup key={group.id} label={group.provider.name}>
+                    <MenuGroup key={group.sectionKey} label={group.picker ? group.label : group.provider.name}>
                       {group.models.map((model) => {
                         const index = modelIndex++
-                        const selected = state.current?.provider === group.id && state.current.model === model.id
+                        const selected = index === currentVisibleIndex
                         const block = selectionBlock(state, model, t)
                         const expanded = inspected?.provider === group.id && inspected.model === model.id
                         return (

@@ -321,6 +321,35 @@ describe('ui-model-selection dual entry', () => {
       : { placeholder: 'Search models…', empty: 'No models available.', noResults: 'No matching models.' })
   })
 
+  it('uses distinct shortcut keys and one route for both popup entries', async () => {
+    const b = await bench()
+    try {
+      b.setGroups([GROUPS[0]!, {
+        id: 'local', name: 'Local',
+        picker: { catalogLabel: 'Lab', groups: [{ label: 'Daily', models: ['a/b'] }] },
+        models: [{ id: 'a/b', name: 'Available' }, { id: 'pending', name: 'Pending', pendingReason: 'Offline' }],
+      }])
+      b.remote.emit('llm/adapters-updated', [])
+      b.mint('s1')
+      const input = projection('s1')
+      const popup = b.popup()
+      const choices = await popup.options(input, new AbortController().signal)
+      const rows = choices.filter(row => row.label === 'Available')
+      expect(choices[0]).toBe(rows[0])
+      expect(rows.map(row => row.group?.label)).toEqual(['Daily', 'Lab'])
+      expect(rows[0]!.id).not.toBe(rows[1]!.id)
+      for (const row of rows) {
+        await popup.onSelect(row, input)
+        expect(b.hostCurrent()).toMatchObject({ provider: 'local', model: 'a/b' })
+      }
+      const next = await popup.options(input, new AbortController().signal)
+      expect(next.filter(row => row.active).map(row => row.label)).toEqual(['Available'])
+      await expect(popup.onSelect(next.find(row => row.label === 'Pending')!, input)).rejects.toThrow('Offline')
+    } finally {
+      await b.ctx.fiber.dispose()
+    }
+  })
+
   it('orders popup provider groups account-first while retaining third-party catalog order', async () => {
     const b = await bench()
     try {

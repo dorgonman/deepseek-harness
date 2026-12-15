@@ -86,6 +86,23 @@ async function bootConfigured(credentials: object) {
 }
 
 describe('models catalog', () => {
+  it('passes only declared picker sections alongside one complete model list', async () => {
+    const { ctx, models } = await boot()
+    const picker = { catalogLabel: 'Full', groups: [{ label: 'Daily', models: ['exact'] }] }
+    try {
+      ctx.llm.registerAdapter(['gateway'], new class extends CatalogAdapter {
+        override providerInfo(provider: string): LlmProviderInfo {
+          return { ...super.providerInfo(provider), picker }
+        }
+      }('Gateway', [{ provider: 'gateway', id: 'exact', name: 'Agent' }]))
+      expect((await models.catalog()).groups).toEqual([
+        { id: 'gateway', name: 'Gateway', picker, models: [{ id: 'exact', name: 'Agent' }] },
+      ])
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('exposes manual Chat selection requirements independently of display labels', async () => {
     const { ctx, models } = await boot()
     try {

@@ -13,6 +13,13 @@ it('preserves drafts and selection on a hold and allows a manual model only afte
   await scaffold.ctx.settings.update('llm-pi-ai', { providers: {
     'origin-gateway': {
       displayName: 'Origin Gateway',
+      picker: {
+        catalogLabel: 'All profiles',
+        groups: [
+          { label: 'Global auto', models: ['origin-large'] },
+          { label: 'Local device', models: ['foreground', 'planned', 'manual'] },
+        ],
+      },
       api: 'openai-completions',
       baseURL: 'https://gateway.origin.example/v1',
       models: [
@@ -52,6 +59,15 @@ it('preserves drafts and selection on a hold and allows a manual model only afte
     await page.setViewportSize({ width, height: 820 })
     await open()
     const search = page.getByRole('searchbox', { name: 'Search models…' })
+    const menu = page.locator('[data-model-menu]')
+    await menu.getByText('Global auto', { exact: true }).waitFor()
+    const labels = await menu.innerText()
+    expect(labels).toMatch(/Global auto[\s\S]*Local device[\s\S]*All profiles/)
+    expect(await menu.getByRole('menuitemradio', { name: /Foreground model/ }).count()).toBe(2)
+    expect(await manual.count()).toBe(1)
+    expect(await menu.getByRole('menuitemradio', { name: /Planned local/ }).count()).toBe(1)
+    await search.fill('foreground')
+    expect(await menu.getByRole('menuitemradio', { name: /Foreground model/ }).count()).toBe(1)
     await search.fill('manual')
     expect(await manual.getAttribute('aria-disabled')).toBe('true')
     await search.press('Enter')
@@ -76,7 +92,7 @@ it('preserves drafts and selection on a hold and allows a manual model only afte
   }
   await page.setViewportSize({ width: 1440, height: 820 })
   await open()
-  const foreground = page.getByRole('menuitemradio', { name: /Foreground model/ })
+  const foreground = page.getByRole('menuitemradio', { name: /Foreground model/ }).first()
   expect(await foreground.getAttribute('aria-disabled')).toBeNull()
   await foreground.click()
   await expect.poll(() => trigger.getAttribute('aria-label')).toContain('Foreground model')

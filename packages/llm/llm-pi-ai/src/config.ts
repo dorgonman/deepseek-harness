@@ -22,7 +22,7 @@ import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import type { CredentialRef } from '@deepseek-ai/dsh-credentials'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import { resolveRetryPolicy, RetryPolicySchema } from '@deepseek-ai/dsh-llm'
-import type { ResolvedRetryPolicy, RetryPolicyConfig } from '@deepseek-ai/dsh-llm'
+import type { LlmProviderInfo, ResolvedRetryPolicy, RetryPolicyConfig } from '@deepseek-ai/dsh-llm'
 import { deepEqualJson } from '@deepseek-ai/dsh-util-values'
 import { kinfResidentOrigin } from './kinf-resident-chat.ts'
 import {
@@ -111,6 +111,8 @@ export interface PiAiProviderProfile {
   apiKeyEnv?: string
   /** Name shown by configuration surfaces; defaults to the route key. */
   displayName?: string
+  /** Ordered picker shortcuts and a label for the complete provider catalog. */
+  picker?: LlmProviderInfo['picker']
   /**
    * Wire protocol every model on this route speaks. Omission keeps each
    * installed catalog model's own protocol, which is why a catalog route needs
@@ -396,6 +398,13 @@ const modelOverride: z<PiAiModelOverride> = z.object(modelFields)
 const profile = z.object({
   apiKeyEnv: z.string().role('credential-ref'),
   displayName: z.string(),
+  picker: z.union([z.object({
+    catalogLabel: z.string().required(),
+    groups: z.array(z.object({
+      label: z.string().required(),
+      models: z.array(z.string()).required(),
+    })).required(),
+  }), z.const(undefined)]),
   api: z.union(supportedProtocols()),
   baseURL: z.string(),
   kinfResidentInstance: z.string(),
@@ -539,6 +548,14 @@ export function resolveProfiles(
       const timeoutMs = source.timeoutMs ?? Math.ceil(source.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS)
       if (!Number.isInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > 999_999) {
         throw new Error(`llm-pi-ai: provider "${provider}" has an invalid KINF request timeout`)
+      }
+    }
+    if (source.picker !== undefined) {
+      const { catalogLabel, groups } = source.picker
+      if (!catalogLabel.trim() || !Array.isArray(groups)
+        || groups.some(group => !group.label.trim() || !Array.isArray(group.models)
+          || group.models.some(id => !id.trim()))) {
+        throw new Error(`llm-pi-ai: provider "${provider}" needs picker labels and exact model IDs`)
       }
     }
     if (source.displayName !== undefined && source.displayName.length === 0) {
