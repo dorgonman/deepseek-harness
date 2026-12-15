@@ -40,6 +40,8 @@
  * @module @deepseek-ai/dsh-compaction-basic/hybrid
  */
 
+import { Service, type Context } from '@deepseek-ai/cordis'
+import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { randomUUID } from 'node:crypto'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import BasicCompactionEngine from '@deepseek-ai/dsh-compaction-basic'
@@ -51,7 +53,9 @@ import { resolveTargetPolicy } from './config.ts'
 import { projectToolOutcomes } from './outcomes.ts'
 import { COMPACTION_INSTRUCTION } from './summarizer.ts'
 import type { SummarizationInput, SummaryResult } from './summarizer.ts'
-import type { ResolvedTargetPolicy } from './types.ts'
+import type { BasicCompactionConfig, ResolvedTargetPolicy } from './types.ts'
+import { checkpointIndex, INDEX_PREFIX, recallProjection, type RecallState } from './recall-index.ts'
+import { recallTool } from './recall.ts'
 
 const INSTRUCTION_MESSAGE = deepFreeze({
   role: 'user',
@@ -299,8 +303,34 @@ interface SummaryTarget {
   window?: number
 }
 
+// Rebuild reference blocks from trusted session links. Never ask the model to transcribe old indexes.
+function withoutPriorIndex(input: SummarizationInput): SummarizationInput {
+  const messages = input.messages.map((message) => {
+    if (message.role !== 'user' || message.source.kind !== 'compact-checkpoint') return message
+    const block = message.content.at(-2)
+    if (block?.type !== 'text' || !block.text.startsWith(INDEX_PREFIX)) return message
+    return { ...message, content: message.content.filter(item => item !== block) }
+  })
+  return { ...input, messages }
+}
+
 /** Summarizes turn-aligned chunks and commits a checkpoint after every required call succeeds. */
 export default class HybridCompactionEngine extends BasicCompactionEngine {
+  private readonly recall?: Promise<ProjectionHandle<RecallState>>
+
+  constructor(ctx: Context, config: BasicCompactionConfig = {}) {
+    super(ctx, config)
+    if (this.config.toolRecall) {
+      this.recall = this.ctx.sessionProjections.register(recallProjection)
+      const tool = recallTool(this.recall)
+      this.ctx.inject(['tools'], (scope) => { scope.tools.register(tool) })
+    }
+  }
+
+  protected override async [Service.init](): Promise<void> {
+    await Promise.all([super[Service.init](), this.recall])
+  }
+
   private async selectTarget(input: SummarizationInput, agent: Agent, signal?: AbortSignal): Promise<SummaryTarget | undefined> {
     const config = this.config
     if (!config.residentRoutes) {
@@ -351,7 +381,8 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
   ): Promise<SummaryResult> {
     const config = this.config
     // Price and dispatch the same excerpt. The live surface and ordinary Chat never see it.
-    const projected = projectToolOutcomes(input, this.ctx.get('toolResultPruner')?.config.tailChars)
+    const clean = this.recall ? withoutPriorIndex(input) : input
+    const projected = projectToolOutcomes(clean, this.ctx.get('toolResultPruner')?.config.tailChars)
     const target = await this.selectTarget(projected, agent, signal)
     if (target === undefined) {
       throw new Error(
@@ -430,8 +461,11 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
       const plannedChunks = requested.filter(c => c.planned).length
       this.ctx.logger.info(`compaction: hybrid summarized ${plannedChunks} planned chunk(s), `
         + `${accounting.dispatches} total attempt(s), ${accounting.successfulLeaves} successful leaf/leaves`)
+      const toolIndex = this.recall && input.shadowedSeqs
+        ? checkpointIndex((await this.recall).stateOf(agent.session), input.shadowedSeqs) : undefined
       return {
         summary,
+        ...toolIndex === undefined ? {} : { toolIndex },
         rawOutput,
         llmStreamCall: true,
         provider: target.provider,

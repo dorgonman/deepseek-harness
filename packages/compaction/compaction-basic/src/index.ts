@@ -140,6 +140,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     residentRoutes: z.array(z.object({ provider: z.string().required(), node: z.string().required(), nodeId: z.string().required() })),
     modelPolicies: z.array(modelPolicy),
     auto: z.boolean(),
+    toolRecall: z.boolean(),
   })
 
   /** Resolved and validated compaction configuration. */

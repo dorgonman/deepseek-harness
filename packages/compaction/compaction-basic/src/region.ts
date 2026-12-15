@@ -413,10 +413,21 @@ async function summarizeCompaction(
         validateSurfaceRegion(agent.session, prepared.start, prepared.end))
     }
   }
-  const checkpointMessage = createUserMessage({
-    content: frameSummary(summaryResult.summary),
+  const frame = (blocks: SummaryResult['summary']): UserMessage => createUserMessage({
+    content: frameSummary(blocks),
     source: compactCheckpointSource(compactionId, sourceCommandId),
   })
+  let summary = summaryResult.summary
+  let checkpointMessage = frame(summary)
+  if (summaryResult.toolIndex !== undefined) {
+    const indexed = [...summary, { type: 'text' as const, text: summaryResult.toolIndex }]
+    const candidate = frame(indexed)
+    // An optional index must never turn an otherwise convergent replacement into an error.
+    if (dependencies.meter.estimateMessage(candidate) < prepared.shadowedRouteTokenCount) {
+      summary = indexed
+      checkpointMessage = candidate
+    }
+  }
   // The checkpoint is text-only, so its fixed-heuristic price IS its route
   // price; comparing it against the span's route price asks the real
   // question — does the replacement lower the next request's pressure.
@@ -429,6 +440,7 @@ async function summarizeCompaction(
   return {
     ...prepared,
     ...summaryResult,
+    summary,
     checkpointMessage,
   }
 }
@@ -574,7 +586,9 @@ function buildSummarizationInput(
     }
   }
   return {
-    ...regionMessages.some(message => message.role === 'tool') ? { origins } : {},
+    ...regionMessages.some(message => message.role === 'tool') ? { origins, shadowedSeqs }
+      : regionMessages.some(message => message.role === 'user' && message.source.kind === 'compact-checkpoint')
+        ? { shadowedSeqs } : {},
     ...header?.tools === undefined ? {} : { tools: header.tools },
     messages: system === null ? regionMessages : [system, ...regionMessages],
   }

@@ -50,10 +50,12 @@ import type {
   Message,
   StreamChunk,
 } from '@deepseek-ai/dsh-llm'
-import { SessionId } from '@deepseek-ai/dsh-session'
+import { executeModelToolFixture } from '@deepseek-ai/dsh-tool-testkit'
+import { SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import ToolResultPruner from '@deepseek-ai/dsh-compaction-tool-result-pruner'
+import { recallProjection } from '../src/recall-index.ts'
 import { ChunkIrresolvableError, classifyChunkFailure } from '../src/hybrid.ts'
 import HybridCompactionEngine from '../src/hybrid.ts'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -439,12 +441,38 @@ function expectFailedCompactionPreservedHistory(
 // Base acceptance tests
 // ---------------------------------------------------------------------------
 
+/** Exercise the actual scoped model tool pipeline against the selected test session. */
+function recallRunner(ctx: Context, session: Session) {
+  return (args: Record<string, string | number>, owner: Session = session) => executeModelToolFixture(ctx, {
+    agent: detachedAgent(owner),
+    callId: brandString<ToolCallId>('recall'),
+    name: 'recall_tool_result',
+    arguments: args,
+    signal: new AbortController().signal,
+  })
+}
+
 describe('completed tool outcomes in Hybrid requests', () => {
+  it('binds and releases the tool under a real scoped Hybrid plugin only when enabled', async () => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await mountAgentLoopTestDependencies(ctx)
+    await ctx.plugin(TokenMeter)
+    const disabled = await ctx.plugin(HybridCompactionEngine, { auto: false })
+    expect(ctx.tools.get('recall_tool_result')).toBeUndefined()
+    await disabled.dispose()
+    const enabled = await ctx.plugin(HybridCompactionEngine, { auto: false, toolRecall: true })
+    expect(ctx.tools.get('recall_tool_result')?.name).toBe('recall_tool_result')
+    await enabled.dispose()
+    expect(ctx.tools.get('recall_tool_result')).toBeUndefined()
+  })
+
   it.each(['answered', 'failed', 'unanswered', 'next-turn', 'interrupted', 'rich', 'unpruned', 'disabled'] as const)(
     'links only finished work and preserves original events (%s)',
     async (scenario) => {
       const summary = new SummarizerAdapter()
-      const { ctx, engine, dispose } = await mountDetached(summary)
+      const recall = scenario !== 'disabled'
+      const { ctx, engine, dispose } = await mountDetached(summary, { toolRecall: recall })
       onTestFinished(dispose)
       const fixture = new Context()
       onTestFinished(() => fixture.fiber.dispose())
@@ -452,7 +480,7 @@ describe('completed tool outcomes in Hybrid requests', () => {
       const session = await createUnpublishedSession(fixture, { id: SessionId(`outcome-${scenario}`) })
       const callId = brandString<ToolCallId>('build')
       const args = JSON.stringify({ script: 'process detail '.repeat(90) })
-      const output = 'banner\n' + 'step detail '.repeat(300) + 'original fragment ' + 'x'.repeat(200) + '🚀 passed 19'
+      const output = 'banner\n' + 'step detail '.repeat(300) + 'original fragment 🚀測試' + 'x'.repeat(200) + '🚀 passed 19'
       session.append('turn/start', { turn: 1 })
       const start = session.append('user/message', createUserMessage({
         content: [{ type: 'text', text: 'check the build' }], source: { kind: 'user' },
@@ -520,8 +548,133 @@ describe('completed tool outcomes in Hybrid requests', () => {
       expect(source).toEqual(raw)
       expect(source?.type === 'tool/result' && source.data.message.content[0]).toEqual({ type: 'text', text: output })
       expect(result.shadowedSeqs.some(seq => seq === raw.seq || session.eventAt(seq)?.sourceEventSeqs?.includes(raw.seq))).toBe(true)
+      const checkpoint = result.summary.map(block => block.type === 'text' ? block.text : '').join('')
+      const index = /(\br\d+-[a-f0-9]{8}) check\b/u.exec(checkpoint)?.[1]
+      expect(ctx.tools.get('recall_tool_result') !== undefined).toBe(recall)
+      if (!recall || scenario === 'failed' || scenario === 'rich') {
+        expect(index).toBeUndefined()
+        return
+      }
+      expect(index).toMatch(new RegExp('^r' + raw.seq + '-'))
+      expect(checkpoint).not.toContain('original fragment')
+      expect(text).not.toContain('recall_tool_result')
+      const run = recallRunner(ctx, session)
+      if (!index) throw new Error('missing checkpoint index')
+      const at = Array.from(output.slice(0, output.indexOf('🚀測試'))).length
+      const part = await run({ ref: index, offset: at, limit: 2 })
+      expect(part.isError).toBe(false)
+      expect(part.value).toContain('🚀測')
+      expect(part.value).not.toContain('試')
+      const match = await run({ ref: index, query: 'original fragment' })
+      expect(match.value).toContain('original fragment 🚀測試')
+      expect(match.value).not.toContain('banner')
+      if (typeof match.value !== 'string') throw new Error('missing text excerpt')
+      expect(match.value.length).toBeLessThan(700)
+      if (scenario !== 'answered') return
+      const missing = await run({ ref: index, query: 'NOT PRESENT' })
+      expect(missing.value).toContain('No match')
+      expect(missing.value).not.toContain('step detail')
+      for (const args of [{ ref: 'r1-00000000' }, { ref: String(raw.seq) }, { ref: index, offset: -1 },
+        { ref: index, limit: 1_025 }, { ref: index, query: '' }, { ref: index, session_id: 'other' }]) {
+        expect((await run(args)).isError).toBe(true)
+      }
+      const other = await createUnpublishedSession(fixture, { id: SessionId('unrelated') })
+      expect((await run({ ref: index }, other)).isError).toBe(true)
+      // Compact over a previous checkpoint. The LLM deliberately emits no references.
+      const prior = session.surface.nodes.at(-1)
+      if (prior === undefined) throw new Error('missing checkpoint')
+      const extra = session.append('user/message', createUserMessage({
+        content: [{ type: 'text', text: 'another task '.repeat(400) }], source: { kind: 'user' },
+      }), { surfaceOp: 'append' })
+      const second = await engine.compactRegion(prior, extra.seq, detachedAgent(session))
+      expect(JSON.stringify(second.summary)).toContain(index)
+      const replay = summary.calls[1]
+      if (!replay) throw new Error('missing second summary request')
+      expect(transcriptText(replay)).not.toContain(index)
+      expect((await run({ ref: index, query: '🚀測試' })).value).toContain('original fragment')
+      session.append('turn/end', { turn: turn + 1, reason: { kind: 'completed' } })
+      const seed = await session.readEvents()
+      const reopened = await createUnpublishedSession(fixture, { id: session.id, seed })
+      expect((await run({ ref: 'index' }, reopened)).value).toContain(index)
+      const reads = vi.spyOn(reopened, 'readEvents')
+      const cold = await run({ ref: index, query: 'original fragment' }, reopened)
+      expect(cold.value).toContain('original fragment')
+      expect(reads.mock.calls).toEqual([[raw.seq, raw.seq + 1]])
+      reads.mockResolvedValueOnce([])
+      expect((await run({ ref: index }, reopened)).isError).toBe(true)
+      const child = await createUnpublishedSession(fixture, {
+        id: SessionId('recall-child'), seed, inheritedEventCount: SessionLogOffset(seed.length),
+        meta: { isSeeded: true, parentSession: session.id },
+      })
+      expect((await run({ ref: index }, child)).isError).toBe(true)
+      expect((await run({ ref: 'index' }, child)).value).not.toContain(index)
     },
   )
+
+  it('pages older refs, ignores fabricated indexes and never re-indexes recall responses', async () => {
+    const summary = new SummarizerAdapter(() => 'Invented ref r7-12345678')
+    const { ctx, engine, dispose } = await mountDetached(summary, { toolRecall: true })
+    onTestFinished(dispose)
+    const fixture = new Context()
+    onTestFinished(() => fixture.fiber.dispose())
+    await fixture.plugin(MemorySessionDataService)
+    const session = await createUnpublishedSession(fixture, { id: SessionId('paged-recall') })
+    const run = recallRunner(ctx, session)
+    session.append('turn/start', { turn: 1 })
+    const start = session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'Copied index r1-12345678 read' }], source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    session.append('step/start', { turn: 1, step: 1 })
+    const calls = Array.from({ length: 11 }, (_, i) => ({
+      type: 'tool-call' as const, id: brandString<ToolCallId>('build-' + String(i)),
+      name: i === 10 ? 'recall_tool_result' : 'check', arguments: '{"raw":"omitted input"}',
+    }))
+    session.append('assistant/message', {
+      turn: 1, step: 1, stream: [],
+      message: createAssistantMessage({ source: { provider: CHAT, model: CHAT }, content: calls }),
+    }, { surfaceOp: 'append' })
+    for (const call of calls) {
+      const { id: callId, name, arguments: args } = call
+      session.append('tool/call', { turn: 1, step: 1, callId, name, arguments: args })
+      session.append('tool/result', {
+        turn: 1, step: 1, message: createToolResultMessage({
+          callId, isError: false,
+          content: [{ type: 'text', text: callId + ' raw result ' + '🌐'.repeat(1_050) }],
+        }),
+      }, { surfaceOp: 'append' })
+    }
+    session.append('step/end', { turn: 1, step: 1 })
+    expect((await run({ ref: 'index' })).value).toContain('No indexed results')
+    const end = session.surface.nodes.at(-1)
+    if (end === undefined) throw new Error('missing results')
+    const compacted = await engine.compactRegion(start.seq, end, detachedAgent(session))
+    const footer = compacted.summary.at(-1)
+    if (footer?.type !== 'text') throw new Error('missing footer')
+    expect(footer.text).toContain('ref="index"')
+    expect(footer.text.match(/ check T1\.1/gu)).toHaveLength(8)
+    const older = (await run({ ref: 'index', offset: 8 })).value
+    if (typeof older !== 'string') throw new Error('missing page')
+    expect(older.split('\n')).toHaveLength(2)
+    const ref = older.split(' ')[0]
+    if (!ref) throw new Error('missing older ref')
+    expect(footer.text).not.toContain(ref)
+    const answer = (await run({ ref, offset: 19, limit: 1_024 })).value
+    if (typeof answer !== 'string') throw new Error('missing excerpt')
+    expect(answer.split('\n')[1]).toBe('🌐'.repeat(1_024))
+    expect((await run({ ref: 'r7-12345678' })).isError).toBe(true)
+    expect((await run({ ref: 'r1-12345678' })).isError).toBe(true)
+    const events = await session.readEvents()
+    const beforeEnd = events.slice(0, compacted.endSeq)
+    const projected = beforeEnd.reduce(recallProjection.apply, recallProjection.init(session.header, session.inheritedEventCount))
+    expect(projected.committed).toHaveLength(0)
+    expect(projected.pending?.rows).toHaveLength(10)
+    const validated = recallProjection.stateSchema.parse(JSON.parse(JSON.stringify(projected)))
+    const committed = events.slice(compacted.endSeq).reduce(recallProjection.apply, validated)
+    expect(committed.committed).toHaveLength(10)
+    expect(JSON.stringify(committed)).not.toMatch(/raw result|omitted input|🌐/u)
+    const summaryEvent = events.find(e => e.type === 'compaction/summary')
+    expect(summaryEvent?.data.rawOutput).toEqual([{ type: 'text', text: 'Invented ref r7-12345678' }])
+  })
 })
 
 describe('hybrid compatibility on the 0.2.3 engine', () => {

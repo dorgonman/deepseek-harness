@@ -14,6 +14,7 @@ import type {
   ResolvedConfig,
   ResolvedRetention,
   ResolvedTargetPolicy,
+  ResidentRoute,
 } from './types.ts'
 
 /** Default request-pressure fraction for every routed model. */
@@ -44,6 +45,7 @@ const BASIC_COMPACT_CONFIG_KEYS: ReadonlySet<string> = new Set([
   'summarizationMode',
   'residentRoutes',
   'auto',
+  'toolRecall',
 ])
 
 /** Complete exact-target override key set. */
@@ -417,13 +419,17 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
   if (migratedConfig.auto !== undefined && typeof migratedConfig.auto !== 'boolean') {
     throw new Error('BasicCompactionConfig: auto must be a boolean')
   }
+  if (migratedConfig.toolRecall !== undefined && typeof migratedConfig.toolRecall !== 'boolean') {
+    throw new Error('BasicCompactionConfig: toolRecall must be a boolean')
+  }
   const routes = migratedConfig.residentRoutes
   if (migratedConfig.summarizationMode === 'resident-only') {
     const valid = (field: unknown) => typeof field === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(field)
-    if (!Array.isArray(routes) || !routes.length || routes.length > 32 || Array.from(routes).some(route =>
-      !route || typeof route !== 'object' || !['provider', 'node', 'nodeId'].every(key => Object.hasOwn(route, key))
-      || !valid(route.provider) || !valid(route.node) || route.node === 'auto' || !valid(route.nodeId)
-      || Object.keys(route).some(key => !['provider', 'node', 'nodeId'].includes(key)))
+    if (!Array.isArray(routes) || !routes.length || routes.length > 32
+      || Array.from(routes).some((route: ResidentRoute | null | undefined) =>
+        !route || typeof route !== 'object' || !['provider', 'node', 'nodeId'].every(key => Object.hasOwn(route, key))
+        || !valid(route.provider) || !valid(route.node) || route.node === 'auto' || !valid(route.nodeId)
+        || Object.keys(route).some(key => !['provider', 'node', 'nodeId'].includes(key)))
       || new Set(routes.map(route => route.provider)).size !== routes.length
       || routes.some(a => routes.some(b => (a.node === b.node) !== (a.nodeId === b.nodeId)))) {
       throw new Error('resident-only requires distinct providers and explicit registered nodes in residentRoutes')
@@ -475,6 +481,7 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
     maxOverflowRetries: migratedConfig.maxOverflowRetries ?? 1,
     modelPolicies: modelPolicies.map(entry => entry.policy),
     auto: migratedConfig.auto ?? true,
+    ...migratedConfig.toolRecall ? { toolRecall: true as const } : {},
     ...routes?.length ? { residentRoutes: routes.map(route => ({ ...route })) } : {},
   })
 }

@@ -99,6 +99,8 @@ const CHECKPOINT_PREAMBLE =
  * compaction instruction is then the only novel input.
  */
 export interface SummarizationInput {
+  /** Current surface positions, including pruner replacements and previous checkpoints. */
+  readonly shadowedSeqs?: readonly SessionSeq[]
   /** The conversation's tool schemas, reused for prefix-cache alignment; absent when the request carried none. */
   readonly tools?: readonly ToolSchema[]
   /** The derived system head, when present, followed by the shadowed region in surface order. */
@@ -109,6 +111,8 @@ export interface SummarizationInput {
 
 /** Safe summary content plus the exact auxiliary call envelope recorded with it. */
 export type SummaryResult = {
+  /** Optional host-produced reference block, separately priced before commit. */
+  toolIndex?: string
   summary: ContentBlock[]
   provider: string
   model: string

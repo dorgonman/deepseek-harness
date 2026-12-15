@@ -74,6 +74,8 @@ export interface BasicCompactionConfig extends CompactionPolicyConfig {
   modelPolicies?: ModelCompactPolicyConfig[]
   /** Enable automatic step-boundary pressure and overflow-recovery listeners. Defaults to `true`. */
   auto?: boolean
+  /** Opt in to bounded, session-local tool result lookup in Hybrid checkpoints. */
+  toolRecall?: boolean
 }
 
 /** Exactly one validated retention form. */
@@ -98,6 +100,7 @@ interface ResolvedPolicyFields {
 export type ResolvedConfig = ResolvedPolicyFields & ResolvedRetention & {
   readonly modelPolicies: readonly Readonly<ModelCompactPolicyConfig>[]
   readonly auto: boolean
+  readonly toolRecall?: true
   readonly residentRoutes?: readonly Readonly<ResidentRoute>[]
 }
 
