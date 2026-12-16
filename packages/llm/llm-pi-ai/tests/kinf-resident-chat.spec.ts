@@ -2,7 +2,7 @@ import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { AttachmentId } from '@deepseek-ai/dsh-attachment'
-import LlmRuntime, { createAssistantMessage, createSystemMessage, createUserMessage, LlmAttemptId, ProviderRequestId, userAgent } from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { createAssistantMessage, createSystemMessage, createUserMessage, LlmAttemptId, ProviderRequestId, resolveRetryPolicy, userAgent } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, LlmRequestAdmission, RequestMessage, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { createLiveSession, MemorySessionDataService, replaySessionFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { SessionId } from '@deepseek-ai/dsh-session'
@@ -245,6 +245,125 @@ it.each(['auto@auto', 'auto@windows-3090', 'wrong-id', 'wrong-host', 'stale', 'i
     }
   },
 )
+
+it.each([
+  ['rejected', 'KINF_TOOL_ARGUMENTS_REJECTED'],
+  ['rejected-with-text', 'KINF_TOOL_ARGUMENTS_REJECTED'],
+  ['partial', 'KINF_RESPONSE_INTERRUPTED'],
+  ['bare-eof', 'KINF_RESPONSE_INTERRUPTED'],
+  ['cancel-read', 'ABORTED'],
+  ['undelivered', 'SERVER'],
+  ['before-acceptance', 'SERVER'],
+  ['unmatched', 'SERVER'],
+  ['foreign', 'SERVER'],
+  ['wrong-variant', 'SERVER'],
+  ['stale', 'SERVER'],
+  ['duplicate', 'SERVER'],
+  ['wrong-model', 'SERVER'],
+  ['unverified', 'SERVER'],
+  ['other-provider', 'SERVER'],
+  ['auth', 'AUTH'],
+] as const)('keeps a failed KINF turn scoped to its own delivery (%s)', async (scenario, expected) => {
+  const partial = scenario === 'partial' || scenario === 'rejected-with-text' || scenario === 'bare-eof'
+  const controller = new AbortController()
+  const provider = scenario === 'other-provider' ? 'other-fixture' : 'kinf-litellm'
+  // The same text is present on every error. Only a matching host receipt
+  // establishes a schema rejection, even if the provider returned HTTP 500.
+  const body = JSON.stringify({ error: { message: '[kinf.invalid_tool_arguments.type] Rejected by the fixture.' } })
+  const status = scenario === 'auth' ? 401 : 500
+  const events = textEvents.slice(0, 2)
+  if (scenario !== 'bare-eof') events.push(body)
+  const ingress = await mockServer([partial ? { events } : { status, body, headers: { 'x-request-id': 'fixture-response' } }])
+  const observer = await kinfServer(() => {
+    if (scenario === 'cancel-read') controller.abort()
+    const submission = ingress.requests[0] as { extra_headers: Record<string, string> }
+    const id = submission.extra_headers['X-Request-ID']
+    const host = { ...servingIdentity, registered_node: 'test-node' }
+    const job = {
+      id, request_id: scenario === 'unmatched' ? 'another' : id, state: 'failed', generation_complete: true,
+      delivery_state: scenario === 'undelivered' ? 'disconnected' : 'delivered',
+      model: scenario === 'wrong-model' ? 'chat-another' : MODEL, accepted_at_unix_ms: Date.now(),
+      served_identity: { ...servingIdentity, node_id: scenario === 'foreign' ? 'peer' : host.node_id,
+        serving_variant_id: scenario === 'wrong-variant' ? 'chat-other' : MODEL },
+      failure_code: scenario === 'unverified' ? 'unrelated' : 'invalid_tool_arguments',
+    }
+    const jobs = scenario === 'duplicate' ? [job, job] : [job]
+    const stamp = scenario === 'before-acceptance' ? job.accepted_at_unix_ms - 1 : Date.now()
+    return json({ ...observation, host, observed_at_unix_ms: scenario === 'stale' ? 1 : stamp,
+      jobs: scenario === 'partial' || scenario === 'bare-eof' ? [] : jobs })
+  })
+  vi.stubEnv('KINF_COUNT_FIXTURE_KEY', API_KEY)
+  const ctx = new Context()
+  onTestFinished(() => ctx.fiber.dispose())
+  await ctx.plugin(LlmRuntime)
+  const models = [{ id: MODEL, contextWindow: CONTEXT_WINDOW, maxTokens: OUTPUT_CAP, input: ['text' as const] }]
+  await ctx.plugin(PiAi, { providers: {
+    [provider]: { api: 'openai-completions', baseURL: ingress.url + '/v1', apiKeyEnv: 'KINF_COUNT_FIXTURE_KEY', models },
+    'kinf-resident-summary': { api: 'openai-completions', baseURL: observer.url + '/v1',
+      apiKeyEnv: 'KINF_COUNT_FIXTURE_KEY', kinfResidentInstance: INSTANCE, models },
+  } })
+  const sessionId = SessionId('controlled-turn')
+  const chunks = await collect(ctx.llm.stream({
+    provider, model: MODEL, sessionId, signal: controller.signal,
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'test' }] }],
+  }))
+  expect(chunks.filter(chunk => chunk.type === 'finish')).toHaveLength(1)
+  const kind = scenario === 'cancel-read' ? 'aborted' : 'error'
+  expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind, failure: { code: expected } } })
+  const policy = resolveRetryPolicy(undefined, 'llm-pi-ai')
+  expect(policy.mode === 'normal' && policy.retryableCodes.includes(expected)).toBe(expected === 'SERVER')
+  if (!partial && scenario !== 'auth' && scenario !== 'cancel-read') {
+    expect(chunks.at(-1)).toMatchObject({ reason: { failure: { status: 500, requestId: 'fixture-response' } } })
+  }
+  expect(chunks.some(chunk => chunk.type === 'text-delta' && chunk.text === 'hello')).toBe(partial)
+  expect(ingress.paths).toEqual(['/v1/chat/completions'])
+  if (scenario !== 'cancel-read') expect(observer.paths).toEqual(scenario === 'auth' || scenario === 'other-provider' ? [] : [OBSERVE])
+  expect(await ctx.llm.requestProgress(sessionId, new AbortController().signal)).toBeNull()
+})
+
+it.each([
+  [false, 'TIMEOUT'],
+  [true, 'KINF_RESPONSE_INTERRUPTED'],
+] as const)('keeps the original idle deadline without replaying partial KINF output (%s)', async (partial, code) => {
+  const ingress = await mockServer([{ holdOpen: true, events: partial ? textEvents.slice(0, 2) : [] }])
+  vi.stubEnv('KINF_CHAT_FIXTURE_KEY', 'synthetic-ingress')
+  const ctx = new Context()
+  const controller = new AbortController()
+  onTestFinished(async () => {
+    vi.useRealTimers()
+    controller.abort()
+    await ctx.fiber.dispose()
+  })
+  await ctx.plugin(LlmRuntime)
+  await ctx.plugin(PiAi, { providers: {
+    'kinf-litellm': {
+      api: 'openai-completions', baseURL: ingress.url + '/v1', apiKeyEnv: 'KINF_CHAT_FIXTURE_KEY', streamIdleTimeoutMs: 500,
+      models: [{ id: MODEL, contextWindow: CONTEXT_WINDOW, maxTokens: OUTPUT_CAP, input: ['text'] }],
+    },
+  } })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const output = Promise.withResolvers<undefined>()
+  const pending = (async () => {
+    const chunks: StreamChunk[] = []
+    for await (const chunk of ctx.llm.stream({
+      provider: 'kinf-litellm', model: MODEL, sessionId: SessionId('idle-watch'), signal: controller.signal,
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'test' }] }],
+    })) {
+      chunks.push(chunk)
+      if (chunk.type === 'text-delta' && chunk.text === 'hello') output.resolve(undefined)
+    }
+    return chunks
+  })()
+  await ingress.requestReceived
+  if (partial) await output.promise
+  await vi.advanceTimersByTimeAsync(500)
+  vi.useRealTimers()
+  const chunks = await pending
+  expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'error', failure: { code } } })
+  await ingress.responseClosed
+  expect(ingress.paths).toEqual(['/v1/chat/completions'])
+  expect(ingress.closedResponses).toBe(1)
+})
 
 it('correlates a queued chat before the first byte and retires only the caller’s observation', async () => {
   const ingress = await mockServer([{ holdOpen: true }])

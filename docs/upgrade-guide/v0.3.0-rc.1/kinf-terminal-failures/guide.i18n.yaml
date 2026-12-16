@@ -1,0 +1,16 @@
+# Bilingual-pair consistency record for guide.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/upgrade-guide/v0.3.0-rc.1/kinf-terminal-failures/guide.md
+/:
+  en: b3d25682a6d715c7
+  zh: 07e5c56603637831
+/kinf-chat-reports-rejected-tool-arguments-and-interrupted-output:
+  en: a6f928fe9f87d597
+  zh: 0e54f67bcd01bd6d
+/kinf-chat-reports-rejected-tool-arguments-and-interrupted-output/change:
+  en: 25ebca312afa6e1b
+  zh: e3da9acee4e24366
+/kinf-chat-reports-rejected-tool-arguments-and-interrupted-output/migration:
+  en: 28ae8a7d8b9a320b
+  zh: 8459612f54070f9e

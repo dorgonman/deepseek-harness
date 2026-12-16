@@ -71,7 +71,7 @@ import type { ResolvedPiAiProviderProfile } from './config.ts'
 import { requestImageTarget, toPiContext } from './context.ts'
 import { resolveImageRequestBudget } from './image-policy.ts'
 import { deliveredKinfJob, observeKinfResident, prepareKinfResidentChat, readKinfSnapshot } from './kinf-resident-chat.ts'
-import { kinfMeasurements, kinfProgress, kinfRequestId, kinfTimings } from './kinf-progress.ts'
+import { kinfMeasurements, kinfProgress, kinfRejectedTool, kinfRequestId, kinfTimings } from './kinf-progress.ts'
 import { conversationUpdates, createModels, getSupportedThinkingLevels } from './models.ts'
 import { toStreamChunks } from './stream.ts'
 import { bindThinkingToPrefix } from './prefix-binding.ts'
@@ -104,6 +104,11 @@ interface ActiveKinfRequest {
   readonly sessionId: NonNullable<GenerateOptions['sessionId']>
   readonly signal: AbortSignal
   reading?: { time: number; result: Promise<ModelRequestProgress | null> }
+}
+
+function hasKinfOutput(chunk: StreamChunk): boolean {
+  if (chunk.type === 'tool-call-delta') return chunk.argumentsDelta.length > 0
+  return (chunk.type === 'text-delta' || chunk.type === 'reasoning-delta') && chunk.text.length > 0
 }
 
 /** Constructor options for {@link PiAiAdapter}: the two resolution hooks the plugin owns. */
@@ -629,8 +634,23 @@ export class PiAiAdapter extends LlmAdapter {
     started: number,
     signal: AbortSignal,
     requested: string,
+    partial: boolean,
     active?: ActiveKinfRequest,
   ): Promise<StreamChunk> {
+    if (chunk.reason.kind === 'error') {
+      const failure = chunk.reason.failure
+      if (!['SERVER', 'PI_AI_ERROR', 'TRANSPORT', 'INVALID_REQUEST'].includes(failure.code)
+        && !(partial && failure.code === 'TIMEOUT')) return chunk
+      // LiteLLM can return the same HTTP status for a broken stream and a
+      // model refusal. Only a fresh native receipt identifies the latter.
+      const data = active && await this.observation(snapshot, signal)
+      signal.throwIfAborted()
+      let code: 'KINF_TOOL_ARGUMENTS_REJECTED' | 'KINF_RESPONSE_INTERRUPTED'
+      if (data && kinfRejectedTool(data, active)) code = 'KINF_TOOL_ARGUMENTS_REJECTED'
+      else if (partial) code = 'KINF_RESPONSE_INTERRUPTED'
+      else return chunk
+      return { ...chunk, reason: { kind: 'error', failure: { ...failure, code } } }
+    }
     const replay = chunk.replayState
     if (!replay || typeof replay.response !== 'object' || replay.response === null) return chunk
     const { responseModel: _alias, kinfTimings: _untrusted, ...response } = replay.response as Record<string, unknown>
@@ -697,6 +717,7 @@ export class PiAiAdapter extends LlmAdapter {
     const streamIdleTimeoutMs = manualTimeout ?? profile.streamIdleTimeoutMs
     using watchdog = idleWatchdog(upstream, streamIdleTimeoutMs, 'LLM_STREAM_IDLE_TIMEOUT')
     let active: ActiveKinfRequest | undefined
+    let partial = false
 
     try {
       const containsImage = options.messages.some(message => contentHasImage(message.content))
@@ -743,7 +764,9 @@ export class PiAiAdapter extends LlmAdapter {
         headers: requestHeaders(profile.headers, options, model.baseUrl, this.config.prepareHeaders),
       }
       const sessionId = options.sessionId
-      if (kinf && sessionId && (options as GenerateOptions<string>).purpose === undefined && !options.residentBinding
+      const kinfChat = kinf && sessionId !== undefined
+        && (options as GenerateOptions<string>).purpose === undefined && !options.residentBinding
+      if (kinfChat && sessionId
         && snapshot.profiles.get('kinf-resident-summary')?.kinfResidentInstance
         && !Object.keys(streamOptions.headers ?? {}).some(key => key.toLowerCase() === 'x-request-id')) {
         streamOptions.onPayload = (payload) => {
@@ -778,10 +801,12 @@ export class PiAiAdapter extends LlmAdapter {
             exhausted = true
             return
           }
-          if (kinf && (active || options.model.startsWith('auto@')) && result.value.type === 'finish') {
-            yield await this.kinfFinish(result.value, snapshot, started, watchdog.signal, options.model, active)
+          const chunk = result.value
+          if (kinf && chunk.type === 'finish' && (active || options.model.startsWith('auto@') || (partial && chunk.reason.kind === 'error'))) {
+            yield await this.kinfFinish(chunk, snapshot, started, watchdog.signal, options.model, partial, active)
           } else {
-            yield result.value
+            if (kinfChat && hasKinfOutput(chunk)) partial = true
+            yield chunk
           }
         }
       } finally {
@@ -795,7 +820,9 @@ export class PiAiAdapter extends LlmAdapter {
       }
     } catch (error: unknown) {
       if (timeoutOf(watchdog.signal, 'LLM_STREAM_IDLE_TIMEOUT') !== undefined) {
-        throw new LlmError(`pi-ai stream idle timeout after ${streamIdleTimeoutMs}ms`, 'TIMEOUT', { cause: error })
+        const message = `pi-ai stream idle timeout after ${streamIdleTimeoutMs}ms`
+        if (partial) throw LlmError.fromFailure({ message, code: 'KINF_RESPONSE_INTERRUPTED' }, { cause: error })
+        throw new LlmError(message, 'TIMEOUT', { cause: error })
       }
       if (options.signal?.aborted) {
         throw new LlmError('pi-ai request aborted by caller', 'ABORTED', { cause: error })
