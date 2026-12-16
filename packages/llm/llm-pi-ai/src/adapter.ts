@@ -26,6 +26,7 @@
  * @module dsh-llm-pi-ai/adapter
  */
 
+import { createHmac, randomBytes } from 'node:crypto'
 import type {
   Api,
   AuthContext,
@@ -323,6 +324,7 @@ function requestHeaders(
 export class PiAiAdapter extends LlmAdapter {
   private snapshot: PiAiSnapshot | undefined
   private readonly activeKinf = new Map<ActiveKinfRequest['sessionId'], ActiveKinfRequest>()
+  readonly #kinfScopeKey = randomBytes(32)
   private benchmarks?: { snapshot: PiAiSnapshot; time: number; profiles: Promise<Map<string, ModelPerformance>> }
 
   constructor(private readonly config: PiAiAdapterOptions) {
@@ -766,6 +768,9 @@ export class PiAiAdapter extends LlmAdapter {
       const sessionId = options.sessionId
       const kinfChat = kinf && sessionId !== undefined
         && (options as GenerateOptions<string>).purpose === undefined && !options.residentBinding
+      if (kinf && streamOptions.headers?.['x-kinf-prompt-scope'] !== undefined) {
+        throw new LlmError('X-Kinf-Prompt-Scope is reserved for the submitting Session.', 'REQUEST_HEADERS')
+      }
       if (kinfChat && sessionId
         && snapshot.profiles.get('kinf-resident-summary')?.kinfResidentInstance
         && !Object.keys(streamOptions.headers ?? {}).some(key => key.toLowerCase() === 'x-request-id')) {
@@ -773,7 +778,11 @@ export class PiAiAdapter extends LlmAdapter {
           if (!payload || typeof payload !== 'object' || Array.isArray(payload) || 'extra_headers' in payload) return
           active = { sessionId, snapshot, started, model: options.model, signal: watchdog.signal, id: kinfRequestId() }
           this.activeKinf.set(sessionId, active)
-          return { ...payload, extra_headers: { 'X-Request-ID': active.id } }
+          // This value correlates adjacent prompts without exposing a Session ID
+          // or enabling durable model affinity. Each attempt still has its own ID.
+          const scope = createHmac('sha256', this.#kinfScopeKey)
+            .update(JSON.stringify([model.baseUrl, options.model, sessionId])).digest('hex')
+          return { ...payload, extra_headers: { 'X-Request-ID': active.id, 'X-Kinf-Prompt-Scope': scope } }
         }
       }
       // pi-ai streamSimple reserves 4096 extra input tokens, forcing one

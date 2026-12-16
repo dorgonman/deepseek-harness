@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { readFile, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { isDeepStrictEqual } from 'node:util'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, it, onTestFinished } from 'vitest'
@@ -22,17 +23,22 @@ it.skipIf(webSnapshotMode() === 'record')('admits manual Chat and a Standard too
   const { ctx } = scaffold
   interface WireRequest {
     model: string
+    extra_headers?: Record<string, string>
     messages: { role: string; content?: unknown; tool_call_id?: string }[]
     tools?: { function: { name: string } }[]
   }
   const requests: WireRequest[] = []
-  const foreground = { provider: 'kinf-litellm', model: 'foreground' }
+  const foreground = { provider: 'kinf-litellm', model: 'chat-foreground' }
   const file = 'foreground-note.txt'
   const marker = randomUUID()
   await writeFile(join(scaffold.workspaceCwd, file), marker, { flag: 'wx' })
   const readReady = Promise.withResolvers<() => void>()
   let issued = false
   const server = createServer((request, response) => {
+    if (request.url === '/v1/observations') {
+      response.writeHead(503).end()
+      return
+    }
     let body = ''
     request.setEncoding('utf8')
     request.on('data', (chunk: string) => { body += chunk })
@@ -72,6 +78,9 @@ it.skipIf(webSnapshotMode() === 'record')('admits manual Chat and a Standard too
         input: ['text'], contextWindow: 32768, maxTokens: 256, reasoningEfforts: false,
       },
     ],
+  }, 'kinf-resident-summary': {
+    baseURL: `http://127.0.0.1:${String(address.port)}/v1`, api: 'openai-completions', apiKeyEnv,
+    kinfResidentInstance: 'fixture', models: [{ id: 'chat-fixture', input: ['text'], contextWindow: 32768, maxTokens: 256 }],
   } } })
   const prior = ctx.agentDefaultModel.currentSelection()
   async function rpc(method: string, request: Record<string, unknown>) {
@@ -163,6 +172,17 @@ it.skipIf(webSnapshotMode() === 'record')('admits manual Chat and a Standard too
   const end = agent.session.snapshotEvents().findLast(event => event.type === 'turn/end')
   expect(end?.data.reason).toEqual({ kind: 'completed' })
   expect(requests).toHaveLength(6)
+  const steps = requests.slice(2)
+  const scopes = steps.map(r => r.extra_headers?.['X-Kinf-Prompt-Scope'])
+  expect(scopes[0]).toMatch(/^[0-9a-f]{64}$/)
+  expect(new Set(scopes).size).toBe(1)
+  expect(new Set(steps.map(r => r.extra_headers?.['X-Request-ID'])).size).toBe(4)
+  for (const [i, input] of steps.slice(1).entries()) {
+    const previous = steps[i]!
+    expect(isDeepStrictEqual(input.tools, previous.tools)).toBe(true)
+    expect(isDeepStrictEqual(input.messages.slice(0, previous.messages.length), previous.messages)).toBe(true)
+    expect(input.messages[previous.messages.length]?.role).toBe('assistant')
+  }
   const usersAt = (index: number) => requests[index]?.messages.filter(m => m.role === 'user').map(m => m.content)
   const steering = usersAt(3)?.slice(-3)
   expect(steering).toEqual(expect.arrayContaining(['First steer', 'Second steer', 'Promoted steer']))

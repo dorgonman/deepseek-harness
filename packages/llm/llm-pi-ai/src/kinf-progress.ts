@@ -100,7 +100,7 @@ export function kinfMeasurements(snapshot: KinfSnapshot): Map<string, ModelPerfo
   return output
 }
 
-/** Fresh random ID in the Gateway's established response namespace. No Session identity crosses the proxy.
+/** Fresh random ID in the Gateway's response namespace, independent of the prompt scope.
  * @returns an opaque, independently generated ID for one submission.
  */
 export function kinfRequestId(): string {

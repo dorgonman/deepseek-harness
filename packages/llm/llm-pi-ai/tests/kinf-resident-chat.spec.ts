@@ -365,6 +365,61 @@ it.each([
   expect(ingress.closedResponses).toBe(1)
 })
 
+it('limits the KINF prompt scope to one adapter, Session and selection', async () => {
+  const ingress = await mockServer(Array.from({ length: 7 }, () => ({ events: textEvents })))
+  const observer = await kinfServer(() => ({ status: 503 }))
+  vi.stubEnv('KINF_CHAT_FIXTURE_KEY', 'synthetic-ingress')
+  vi.stubEnv('KINF_COUNT_FIXTURE_KEY', API_KEY)
+  const setup = { contextWindow: CONTEXT_WINDOW, maxTokens: OUTPUT_CAP, input: ['text' as const] }
+  const other = 'chat-other'
+  async function client(headers?: Record<string, string>) {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    await ctx.plugin(LlmRuntime)
+    const profile = {
+      api: 'openai-completions' as const, baseURL: ingress.url + '/v1', apiKeyEnv: 'KINF_CHAT_FIXTURE_KEY',
+      models: [MODEL, other].map(id => ({ ...setup, id })),
+    }
+    await ctx.plugin(PiAi, { providers: {
+      'kinf-litellm': { ...profile, ...headers && { headers } },
+      'other-fixture': profile,
+      'kinf-resident-summary': {
+        api: 'openai-completions', baseURL: observer.url + '/v1', apiKeyEnv: 'KINF_COUNT_FIXTURE_KEY',
+        kinfResidentInstance: INSTANCE, models: [{ ...setup, id: MODEL }],
+      },
+    } })
+    return ctx
+  }
+
+  const sessionId = SessionId('private-conversation')
+  const chat = {
+    provider: 'kinf-litellm', model: MODEL, sessionId,
+    messages: [{ role: 'user' as const, content: [{ type: 'text' as const, text: 'hello' }] }],
+  }
+  const first = await client()
+  await assemble(first, chat)
+  await assemble(first, chat)
+  await assemble(first, { ...chat, sessionId: SessionId('separate-conversation') })
+  await assemble(first, { ...chat, model: other })
+  await assemble(await client(), chat)
+  await assemble(first, { ...chat, provider: 'other-fixture' })
+  await assemble(first, { provider: chat.provider, model: chat.model, messages: chat.messages })
+  const wire = ingress.requests as { extra_headers?: Record<string, string> }[]
+  const scopes = wire.map(r => r.extra_headers?.['X-Kinf-Prompt-Scope'])
+  expect(scopes[0]).toMatch(/^[0-9a-f]{64}$/)
+  expect(scopes[1]).toBe(scopes[0])
+  expect(new Set(scopes.slice(0, 5)).size).toBe(4)
+  expect(scopes.slice(5)).toEqual([undefined, undefined])
+  expect(new Set(wire.slice(0, 5).map(r => r.extra_headers?.['X-Request-ID'])).size).toBe(5)
+  expect(JSON.stringify(wire)).not.toContain('conversation')
+  expect(JSON.stringify(wire)).not.toContain('X-Kinf-Session')
+  const conflict = await client({ 'x-KINF-Prompt-Scope': 'f'.repeat(64) })
+  expect((await assemble(conflict, chat)).finish).toMatchObject({
+    kind: 'error', failure: { code: 'REQUEST_HEADERS', message: 'X-Kinf-Prompt-Scope is reserved for the submitting Session.' },
+  })
+  expect(ingress.requests).toHaveLength(7)
+})
+
 it('correlates a queued chat before the first byte and retires only the callerâ€™s observation', async () => {
   const ingress = await mockServer([{ holdOpen: true }])
   const observer = await kinfServer(() => {
@@ -403,6 +458,7 @@ it('correlates a queued chat before the first byte and retires only the callerâ€
     await ingress.requestReceived
     const submitted = ingress.requests[0] as { extra_headers: Record<string, string> }
     expect(submitted.extra_headers['X-Request-ID']).toMatch(/^kinf-\d{1,20}-\d{1,20}$/)
+    expect(submitted.extra_headers['X-Kinf-Prompt-Scope']).toMatch(/^[0-9a-f]{64}$/)
     expect(submitted).toMatchObject({
       messages: [{ role: 'user', content: 'hello' }],
     })
@@ -462,6 +518,7 @@ it('admits the exact resident window and sends the counted projection under its 
   expect(server.headers[2]?.['x-request-id']).toEqual(expect.any(String))
   expect(server.headers[2]?.['x-request-id']).not.toBe(server.headers[1]?.['x-request-id'])
   expect(server.headers[2]?.['x-request-id']).toBe(admissions[0]?.requestId)
+  expect(server.headers.every(headers => !headers['x-kinf-prompt-scope'])).toBe(true)
   expect(JSON.stringify(admissions)).not.toContain(API_KEY)
   expect(JSON.stringify(admissions)).not.toContain('Runtime context')
 })
