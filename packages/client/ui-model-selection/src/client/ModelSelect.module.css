@@ -249,6 +249,63 @@
   overflow-y: auto;
 }
 
+/* The menu opens upward. Keep the rows anchored below the preview so that
+   changing the highlighted model cannot move the next row under the pointer. */
+.measuredMenu {
+  --preview-limit: min(185px, 26dvh);
+  width: min(420px, calc(100vw - 24px));
+  max-height: min(530px, calc(100dvh - 96px));
+}
+
+.measuredMenu .groups {
+  /* A new conversation anchors the composer near the center of the window. */
+  max-height: clamp(110px, calc(50dvh - var(--preview-limit) - 12px), 304px);
+}
+
+.performance {
+  flex: none;
+  box-sizing: border-box;
+  max-height: var(--preview-limit);
+  overflow-y: auto;
+  margin: 0 4px 4px;
+  padding: 5px 6px 8px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1);
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--dsw-alias-label-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.reference {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+}
+
+.performance strong {
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+
+.comparison {
+  display: grid;
+  grid-template-columns: 1.5fr 1fr 1fr;
+  column-gap: 6px;
+  margin-top: 4px;
+  text-align: end;
+}
+
+.comparison > :nth-child(3n + 1) {
+  text-align: start;
+}
+
+.agentSample {
+  margin-top: 4px;
+}
+
 .option {
   box-sizing: border-box;
   display: flex;

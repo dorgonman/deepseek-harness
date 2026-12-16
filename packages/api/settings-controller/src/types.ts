@@ -7,7 +7,7 @@
  * @module @deepseek-ai/dsh-api-settings-controller/types
  */
 
-import type { LlmModelBadge, LlmProviderInfo } from '@deepseek-ai/dsh-llm/types'
+import type { LlmModelBadge, LlmProviderInfo, ModelPerformance } from '@deepseek-ai/dsh-llm/types'
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface RemoteErrorDetailsMap {
@@ -66,6 +66,8 @@ export interface ModelCatalogModel {
   readonly reasoning?: ModelReasoning
   /** Provider-authored label shown beside the name; display data only. */
   readonly badge?: LlmModelBadge
+  readonly performance?: ModelPerformance
+  readonly automaticPlacement?: boolean
 }
 
 /** One provider and its successfully loaded model catalog. */

@@ -565,6 +565,66 @@ interface LlmModelBadge {
 ```
 
 ```ts type-equiv
+/** Native decode and the observed output span have different denominators. */
+interface ModelLatencySample {
+  readonly firstMs: number
+  readonly wallMs: number
+  readonly queueMs: number
+  readonly prefillTps?: number
+  readonly decodeTps?: number
+  readonly outputSpanTps?: number
+}
+```
+
+```ts type-equiv
+/** Conditions shared by comparable deployment measurements. */
+interface ModelWorkload {
+  readonly date: string
+  readonly samples: number
+  readonly inputTokens: number
+  readonly outputTokens: number
+}
+```
+
+```ts type-equiv
+/** Reference measurements for a registered node and one exact deployment. */
+interface ModelPerformance {
+  readonly node: string
+  readonly runtime: string
+  readonly short?: ModelWorkload & {
+    readonly cold: ModelLatencySample
+    readonly warm: ModelLatencySample
+  }
+  readonly agent?: ModelWorkload & {
+    readonly queueMs: number
+    readonly prefillTps: number
+    readonly decodeTps: number
+    readonly turnMs: number
+  }
+}
+```
+
+```ts type-equiv
+/** The Session resource used to look up an active provider request. */
+type LlmProgressSessionId = Branded<'SessionId'>
+```
+
+```ts type-equiv
+/** Ephemeral display data for the caller's generation. No peer identities or transcript entries. */
+type ModelRequestProgress =
+  | { readonly phase: 'assigning' | 'unavailable' }
+  | {
+    readonly phase: 'queued' | 'waiting_for_tools' | 'handover' | 'loading' | 'processing' | 'generating'
+    readonly node: string
+    readonly model: string
+    readonly requestsAhead?: number
+    readonly active?: number
+    readonly estimatedWaitMs?: number
+    readonly performance?: ModelPerformance
+  }
+```
+
+```ts type-equiv
 /** One adapter-discovered model; catalog membership is advisory, not request validation. */
 interface LlmModelInfo {
   /** Provider route that owns this model entry. */
@@ -582,6 +642,10 @@ interface LlmModelInfo {
    * omits it, and no model request or Session event carries it.
    */
   badge?: LlmModelBadge
+  /** Optional deployment comparisons for the model selector only. */
+  performance?: ModelPerformance
+  /** Placement will be resolved by the provider after submission. */
+  automaticPlacement?: boolean
 }
 ```
 
@@ -956,6 +1020,13 @@ interface PreparedLlmCall {
  */
 declare abstract class LlmAdapter {
   /**
+   * Read progress only when this adapter owns an active request for the Session.
+   * @param sessionId - authenticated Session identity.
+   * @param signal - cancellation of the observation alone.
+   * @returns undefined when idle, or one optional live reading.
+   */
+  requestProgress?(sessionId: LlmProgressSessionId, signal: AbortSignal): Promise<ModelRequestProgress | null> | undefined;
+  /**
    * Observe a loaded text route without starting inference or changing residency.
    * @param provider - a registered resident-only route.
    * @param signal - optional cancellation signal for the passive observation.
@@ -1135,6 +1206,14 @@ registerAdapter(providers: string[], adapter: LlmAdapter): AdapterRegistrationHa
  * @returns detached provider metadata in registration order.
  */
 @Remote listProviders(): LlmProviderInfo[]
+
+/**
+ * Query the active adapter without starting a generation or opening a Session.
+ * @param sessionId - Session resource checked by the Remote gateway.
+ * @param signal - caller lifetime of this passive read.
+ * @returns one current reading, or null when no provider is reporting.
+ */
+@Remote async requestProgress(sessionId: LlmProgressSessionId, signal: AbortSignal): Promise<ModelRequestProgress | null>
 
 /**
  * Declare provider routes an adapter plugin can activate through

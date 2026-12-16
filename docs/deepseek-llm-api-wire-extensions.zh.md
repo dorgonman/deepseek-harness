@@ -8,6 +8,8 @@
 
 ## 协议命名空间与版本
 
+配置 KINF 聊天补全路由时使用的独立字段 `extra_headers.X-Request-ID` 详见 [pi-ai 请求头](../packages/llm/llm-pi-ai/README.zh.md)。
+
 | 位置 | 命名方式 | 示例 |
 |---|---|---|
 | HTTP 字段名 | 使用小写 kebab-case。用户、会话、压缩标头与插件注册的标头统一使用 `x-deepseek-harness-` 前缀。HTTP 匹配字段名时不区分大小写。 | `user-agent`, `x-deepseek-harness-session-id`, `x-deepseek-harness-session-type` |

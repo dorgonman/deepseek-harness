@@ -320,6 +320,19 @@
   font-variant-numeric: tabular-nums;
 }
 
+.requestProgress {
+  max-width: 100%;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+  padding-bottom: 4px;
+}
+
+.requestDetail {
+  color: var(--dsw-alias-label-secondary);
+  user-select: text;
+}
+
 .runningIcon {
   position: relative;
   display: inline-flex;

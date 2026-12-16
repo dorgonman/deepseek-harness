@@ -81,7 +81,7 @@ export const CHAT_NODE_INJECT: ChatNodeInjected = {
 /** Services required by the Chat target and its presentation registrations. */
 export const inject = [
   'slots', 'sessions', 'uiWorkspace', 'uiSession', 'uiConversation', 'locale',
-  'configForms', 'connection', 'remote', 'remote.session', 'sidebarRight', 'fileDrag',
+  'configForms', 'connection', 'remote', 'remote.session', 'remote.llm', 'sidebarRight', 'fileDrag',
 ]
 
 /**
@@ -249,7 +249,13 @@ export function apply(ctx: Context): void {
     inject: (sessionId: SessionId): ChatFlowDataInjected => {
       const binding = ctx.sessions.binding(sessionId)
       if (binding === undefined) throw new Error(`ui-chat: unknown session "${sessionId}"`)
-      return { ...nodeSources(binding), hooks: { presentation, connectionState } }
+      return {
+        ...nodeSources(binding), hooks: { presentation, connectionState },
+        async readRequestProgress(signal) {
+          const result = await ctx.remote.llm.requestProgress(sessionId, signal)
+          return result.ok ? result.value : null
+        },
+      }
     },
   }, ChatFlow))
 

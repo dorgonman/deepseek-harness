@@ -245,6 +245,7 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'permissionPresets/catalog': 'owner-only', // owner permission presets
   'permissionPresets/set': 'owner-only', // owner switches the sandbox and approval preset; a viewer may not call it at any tier
   'llm/discoverModels': 'owner-only', // owner discovers models
+  'llm/requestProgress': 'owner-only', // a live queue observation belongs to the requesting owner
   'web/listProviders': 'owner-only', // owner web search and fetch settings
   'agentPresets/composed': 'owner-only', // owner agent presets
   'agentPresets/list': 'owner-only', // owner agent presets

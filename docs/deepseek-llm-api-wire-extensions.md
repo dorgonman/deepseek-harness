@@ -8,6 +8,8 @@ The adapter sends eligible fields and headers to its resolved `baseURL`. By defa
 
 ## Wire namespaces and versioning
 
+For the separate `extra_headers.X-Request-ID` field on configured KINF Chat Completions routes, see [pi-ai request headers](../packages/llm/llm-pi-ai/README.md).
+
 | Location | Naming | Examples |
 |---|---|---|
 | HTTP field names | Lowercase kebab-case. User, Session, and compaction headers share the `x-deepseek-harness-` prefix with plugin headers. HTTP matches names case-insensitively. | `user-agent`, `x-deepseek-harness-session-id`, `x-deepseek-harness-session-type` |

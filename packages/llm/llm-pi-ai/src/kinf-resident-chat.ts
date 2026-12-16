@@ -200,7 +200,7 @@ function eligibleText(payload: JsonObject, instance: string, model: string): boo
   return Array.isArray(row.operations) && row.operations.length === 1 && row.operations[0] === 'chat'
     && Array.isArray(row.capabilities) && row.capabilities.includes('text')
     && !row.capabilities.includes('decision-only') && !row.capabilities.includes('decision_only')
-    && whole(budget?.context_tokens) && whole(budget?.max_output_tokens)
+    && whole(budget?.context_tokens) && whole(budget.max_output_tokens)
     && budget.max_output_tokens > 0 && budget.context_tokens > budget.max_output_tokens
 }
 
@@ -374,20 +374,15 @@ async function exchange(
 }
 
 /**
- * Read the completed job behind a LiteLLM Auto alias. Never infer the result
- * from the currently loaded model, which can change before the stream ends.
+ * Read one bounded, authenticated snapshot without invoking admission or pricing.
  * @param route - configured local observation endpoint and scoped credential.
- * @param id - response ID carried through the gateway stream.
- * @param started - local timestamp immediately before the SDK call.
- * @param signal - caller cancellation.
- * @returns the exact serving variant when the observation matches.
+ * @param signal - caller cancellation for this read.
+ * @returns host and job data for local projection only.
  */
-export async function observedKinfModel(
+export async function readKinfSnapshot(
   route: Pick<KinfResidentRoute, 'baseURL' | 'instance' | 'apiKey'>,
-  id: string,
-  started: number,
   signal?: AbortSignal,
-): Promise<string | undefined> {
+): Promise<KinfSnapshot | undefined> {
   const origin = kinfResidentOrigin(route.baseURL)
   const timeoutMs = 1000
   const headers = requestHeaders({ ...route, timeoutMs, headers: {} })
@@ -397,15 +392,36 @@ export async function observedKinfModel(
     || host?.instance !== route.instance || host.mode !== 'mservice' || !Array.isArray(payload.jobs)
     || typeof host.host_generation !== 'string' || !host.host_generation
     || typeof host.node_id !== 'string' || !host.node_id) return undefined
-  const matches = payload.jobs.map(object).filter(job => job?.request_id === id)
+  return { host, jobs: payload.jobs.map(object), models: Array.isArray(payload.models) ? payload.models.map(object) : [],
+    observedAt: payload.observed_at_unix_ms }
+}
+
+/** Verified observation data kept inside this provider. */
+export interface KinfSnapshot {
+  readonly observedAt: unknown
+  readonly host: JsonObject
+  readonly jobs: readonly (JsonObject | undefined)[]
+  readonly models: readonly (JsonObject | undefined)[]
+}
+
+/**
+ * Read the completed job behind a LiteLLM response without consulting current residency.
+ * @param snapshot - locally authenticated host observation.
+ * @param id - response ID carried through the gateway stream.
+ * @param started - local timestamp immediately before the SDK call.
+ * @returns the exact delivered job when serving identity matches.
+ */
+export function deliveredKinfJob(snapshot: KinfSnapshot, id: string, started: number): JsonObject | undefined {
+  const { host } = snapshot
+  const matches = snapshot.jobs.filter(job => job?.request_id === id)
   const job = matches[0]
   if (matches.length !== 1 || job?.id !== id || job.state !== 'completed' || job.generation_complete !== true
-    || job.delivery_state !== 'delivered' || !whole(job.accepted_at_unix_ms) || job.accepted_at_unix_ms < started) return undefined
+    || job.delivery_state !== 'delivered' || !whole(job.accepted_at_unix_ms) || job.accepted_at_unix_ms < started || job.accepted_at_unix_ms > Date.now()) return undefined
   const served = object(job.served_identity)
-  if (served?.mode !== 'mservice' || served.instance !== route.instance || served.host_generation !== host.host_generation
+  if (served?.mode !== 'mservice' || served.instance !== host.instance || served.host_generation !== host.host_generation
     || served.node_id !== host.node_id || served.logical_model !== job.model || served.serving_variant_id !== job.model
     || typeof job.model !== 'string' || !/^chat-[A-Za-z0-9][A-Za-z0-9_-]{0,94}$/.test(job.model)) return undefined
-  return job.model
+  return job
 }
 
 function refused(reply: Exchange, operation: 'observation' | 'count' | 'generation'): LlmError {

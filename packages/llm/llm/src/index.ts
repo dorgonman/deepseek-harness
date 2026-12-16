@@ -20,6 +20,8 @@ import type {
   LlmModelContext,
   LlmModelDiscoveryRequest,
   LlmModelInfo,
+  ModelRequestProgress,
+  LlmProgressSessionId,
   LlmResolvedModelInfo,
   ResidentTarget,
   LlmProviderInfo,
@@ -250,6 +252,14 @@ export interface LlmRequestAdmission {
  * DeepSeek and library-backed pi-ai adapters meet this contract through different internals.
  */
 export abstract class LlmAdapter {
+  /**
+   * Read progress only when this adapter owns an active request for the Session.
+   * @param sessionId - authenticated Session identity.
+   * @param signal - cancellation of the observation alone.
+   * @returns undefined when idle, or one optional live reading.
+   */
+  requestProgress?(sessionId: LlmProgressSessionId, signal: AbortSignal): Promise<ModelRequestProgress | null> | undefined
+
   /**
    * Observe a loaded text route without starting inference or changing residency.
    * @param provider - a registered resident-only route.
@@ -577,6 +587,22 @@ export class LlmRuntime extends TypertRemoteService {
   }
 
   /**
+   * Query the active adapter without starting a generation or opening a Session.
+   * @param sessionId - Session resource checked by the Remote gateway.
+   * @param signal - caller lifetime of this passive read.
+   * @returns one current reading, or null when no provider is reporting.
+   */
+  @Remote
+  async requestProgress(sessionId: LlmProgressSessionId, signal: AbortSignal): Promise<ModelRequestProgress | null> {
+    const adapters = new Set([...this.adapters.values()].map(entry => entry.adapter))
+    for (const adapter of adapters) {
+      const reading = adapter.requestProgress?.(sessionId, signal)
+      if (reading !== undefined) return reading
+    }
+    return null
+  }
+
+  /**
    * Declare provider routes an adapter plugin can activate through
    * configuration. Registration is all-or-nothing: an empty list, invalid
    * entry, or a provider already declared by any registration throws
@@ -832,6 +858,8 @@ export class LlmRuntime extends TypertRemoteService {
         id: model.id,
         name: model.name,
         ...model.description === undefined ? {} : { description: model.description },
+        ...model.performance === undefined ? {} : { performance: structuredClone(model.performance) },
+        ...model.automaticPlacement === undefined ? {} : { automaticPlacement: model.automaticPlacement },
         ...inputModalities === undefined ? {} : { inputModalities },
         ...badge === undefined ? {} : {
           badge: { text: typeof badge.text === 'string' ? badge.text : { ...badge.text }, tone: badge.tone },

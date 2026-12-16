@@ -246,6 +246,68 @@ it.each(['auto@auto', 'auto@windows-3090', 'wrong-id', 'wrong-host', 'stale', 'i
   },
 )
 
+it('correlates a queued chat before the first byte and retires only the caller’s observation', async () => {
+  const ingress = await mockServer([{ holdOpen: true }])
+  const observer = await kinfServer(() => {
+    const submission = ingress.requests[0] as { extra_headers: Record<string, string> }
+    const id = submission.extra_headers['X-Request-ID']
+    const host = { ...servingIdentity, registered_node: 'test-node' }
+    return json({ ...observation, host, observed_at_unix_ms: Date.now(), jobs: [{
+      id, request_id: id, accepted_at_unix_ms: Date.now(), state: 'queued', model: MODEL,
+      cancel_reason: '', generation_complete: false,
+      progress: { phase: 'queued', requests_ahead: 2, active: 1, estimated_wait_ms: 20000 },
+    }, { id: 'other', request_id: 'other', model: MODEL, state: 'queued' }] })
+  })
+  vi.stubEnv('KINF_COUNT_FIXTURE_KEY', API_KEY)
+  vi.stubEnv('KINF_CHAT_FIXTURE_KEY', 'synthetic-ingress')
+  const ctx = new Context()
+  onTestFinished(() => ctx.fiber.dispose())
+  await ctx.plugin(LlmRuntime)
+  const setup = { contextWindow: CONTEXT_WINDOW, maxTokens: OUTPUT_CAP, input: ['text' as const] }
+  await ctx.plugin(PiAi, { providers: {
+    'kinf-litellm': {
+      api: 'openai-completions', baseURL: ingress.url + '/v1', apiKeyEnv: 'KINF_CHAT_FIXTURE_KEY',
+      models: [{ ...setup, id: 'auto@auto' }],
+    },
+    'kinf-resident-summary': {
+      api: 'openai-completions', baseURL: observer.url + '/v1', apiKeyEnv: 'KINF_COUNT_FIXTURE_KEY',
+      kinfResidentInstance: INSTANCE, models: [{ ...setup, id: MODEL }],
+    },
+  } })
+  const chat = new AbortController()
+  const sessionId = SessionId('status-only')
+  const pending = assemble(ctx, {
+    provider: 'kinf-litellm', model: 'auto@auto', sessionId, signal: chat.signal,
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'hello' }] }],
+  }).catch((error: unknown) => error)
+  try {
+    await ingress.requestReceived
+    const submitted = ingress.requests[0] as { extra_headers: Record<string, string> }
+    expect(submitted.extra_headers['X-Request-ID']).toMatch(/^kinf-\d{1,20}-\d{1,20}$/)
+    expect(submitted).toMatchObject({
+      messages: [{ role: 'user', content: 'hello' }],
+    })
+    expect(JSON.stringify(ingress.requests[0])).not.toContain(sessionId)
+    const viewer = new AbortController()
+    expect(await ctx.llm.requestProgress(SessionId('unrelated'), viewer.signal)).toBeNull()
+    expect(observer.paths).toEqual([])
+    const reading = ctx.llm.requestProgress(sessionId, viewer.signal)
+    const shared = ctx.llm.requestProgress(sessionId, chat.signal)
+    viewer.abort()
+    expect(await reading).toBeNull()
+    expect(await shared).toEqual({
+      phase: 'queued', model: MODEL, node: 'test-node', requestsAhead: 2, active: 1, estimatedWaitMs: 20000,
+    })
+    expect(observer.paths).toEqual([OBSERVE])
+    expect(ingress.closedResponses).toBe(0)
+  } finally {
+    chat.abort()
+    await pending
+  }
+  expect(await ctx.llm.requestProgress(sessionId, new AbortController().signal)).toBeNull()
+  expect(ingress.paths).toEqual(['/v1/chat/completions'])
+})
+
 it('admits the exact resident window and sends the counted projection under its issued receipt', async () => {
   const receipt = countReceipt()
   const server = await kinfServer(observationReply(), countReply(receipt), generationReply())

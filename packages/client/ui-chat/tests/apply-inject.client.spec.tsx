@@ -95,7 +95,10 @@ async function bench(initialSettings?: ChatSettings, withBrowserRegistry = true,
       type: 'compaction/summary', seq: throughSeq ?? 42, time: 0, data: { summary: [{ type: 'text', text: '# Summary' }] },
     } }] },
   }))
-  runtime.remote.provideNamespaces({ desktopFiles: { open }, session: { events } })
+  const requestProgress = vi.fn<ClientRemote['llm']['requestProgress']>(
+    async () => ({ ok: true, value: { phase: 'assigning' } }),
+  )
+  runtime.remote.provideNamespaces({ desktopFiles: { open }, session: { events }, llm: { requestProgress } })
   const openSession = vi.fn<(id: SessionId) => void>()
   runtime.ctx.provide('uiWorkspace', {
     openWorkspace: vi.fn(async (_workspaceId: WorkspaceId, beforeOpen: (id: SessionId) => void) => {
@@ -158,12 +161,26 @@ async function bench(initialSettings?: ChatSettings, withBrowserRegistry = true,
       const preference: object = row.inject!()
       return preference as LinkOpeningRowInjected
     },
-    events, runtime, chat, chatSettings, browserAvailable,
+    events, requestProgress, runtime, chat, chatSettings, browserAvailable,
     layout, open, sidebarRight, sidebarRightTabs, session, chatViewApi, chatFlowApi, rootReference, openSession,
   }
 }
 
 describe('Chat inject API', () => {
+  it('reads progress for the bound Session and hides refusals', async () => {
+    const b = await bench()
+    try {
+      const { readRequestProgress } = b.chatFlowApi(b.rootReference).injected
+      const signal = new AbortController().signal
+      expect(await readRequestProgress!(signal)).toEqual({ phase: 'assigning' })
+      expect(b.requestProgress).toHaveBeenCalledWith(ROOT, signal)
+      b.requestProgress.mockResolvedValueOnce({ ok: false, error: new RemoteError('gateway/internal', 'offline', {}) })
+      expect(await readRequestProgress!(signal)).toBeNull()
+    } finally {
+      await b.runtime.dispose()
+    }
+  })
+
   it('routes text gestures from each Chat view to the registered consumer with its own Session', async () => {
     const b = await bench()
     try {

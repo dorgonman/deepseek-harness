@@ -47,6 +47,7 @@ import css from './ModelSelect.module.css'
 import { TextSearchIndex } from '@deepseek-ai/dsh-util-text-search'
 import { orderModelProviders } from './provider-order.ts'
 import { selectionBlock } from './directory.ts'
+import { PerformanceNote } from './PerformanceNote.tsx'
 
 /** Which pane the dropdown shows: the root menu, one drilled-in list, or a plugin-owned detail pane. */
 type Pane =
@@ -157,6 +158,10 @@ export function ModelSelect(
   const currentVisibleIndex = visibleModels.findIndex(model =>
     model.provider === state.current?.provider && model.model === state.current.model)
   const activeModelIndex = Math.min(highlightedIndex ?? Math.max(0, currentVisibleIndex), visibleModels.length - 1)
+  const highlighted = visibleModels[activeModelIndex]
+  const preview = choices.find(choice => choice.group.id === highlighted?.provider && choice.model.id === highlighted.model)
+  const showBenchmarks = pane.kind === 'model' && filteredGroups.some(group =>
+    group.models.some(model => model.performance || model.automaticPlacement !== undefined))
   const selectedIndex = state.current === null
     ? -1
     : choices.findIndex(c => c.selection.provider === state.current?.provider && c.selection.model === state.current.model)
@@ -580,7 +585,8 @@ export function ModelSelect(
           data-model-menu=""
           tabIndex={pane.kind === 'detail' ? -1 : undefined}
           id={`${id}-menu`}
-          className={clsx(css.menu, (pane.kind === 'root' || pane.kind === 'detail') && css.settingsMenu)}
+          className={clsx(css.menu, (pane.kind === 'root' || pane.kind === 'detail') && css.settingsMenu,
+            showBenchmarks && css.measuredMenu)}
           style={anchorStyle}
           // A detail pane holds plugin controls and prose, not menu items.
           role={pane.kind === 'model' || pane.kind === 'detail' ? 'group' : 'menu'}
@@ -610,6 +616,7 @@ export function ModelSelect(
 
           {pane.kind === 'model' && (
             <>
+              {preview && <PerformanceNote model={preview.model} t={t} />}
               {showSearch && <div className={css.searchRow}>
                 <Input
                   ref={searchRef}

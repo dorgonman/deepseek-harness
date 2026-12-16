@@ -90,6 +90,8 @@ A forked Session, such as a fork subagent or a branched conversation, shows a di
 <a id="turn-token-usage"></a>
 ## Turn token usage
 
+During a KINF request the owner can see assignment, queue, startup and generation progress in the running row. Requests ahead and requests running have separate counts. Tool continuations and cancellations can change the estimated order. A wait estimate appears only when the scheduler has comparable history. A hidden page pauses polling. Missing or stale data clears the previous position. This display does not consume context or change the Turn clock.
+
 A completed Turn shows an expandable usage row only when the loaded window includes `turn/start` and every started model attempt reports safe, exact usage. The row omits unavailable optional buckets. Incomplete or contradictory accounting hides the complete disclosure instead of presenting a partial total.
 
 Settings → General → Chat experience → Performance & usage appears after Show coding view, and stores `ui-chat.performanceUsage` as `detailed` (default) or `compact`. Compact shows only available output speed and cache-hit percentage beneath the composer, without interactive statistic dialogs or per-Turn usage. Detailed exposes session statistics and per-Turn token usage. Neither mode shows elapsed time in the completed-turn footer. The preference changes presentation only; accounting and Session events remain intact.

@@ -370,6 +370,56 @@ export interface LlmModelBadge {
   tone: LlmModelBadgeTone
 }
 
+/** Native decode and the observed output span have different denominators. */
+export interface ModelLatencySample {
+  readonly firstMs: number
+  readonly wallMs: number
+  readonly queueMs: number
+  readonly prefillTps?: number
+  readonly decodeTps?: number
+  readonly outputSpanTps?: number
+}
+
+/** Conditions shared by comparable deployment measurements. */
+export interface ModelWorkload {
+  readonly date: string
+  readonly samples: number
+  readonly inputTokens: number
+  readonly outputTokens: number
+}
+
+/** Reference measurements for a registered node and one exact deployment. */
+export interface ModelPerformance {
+  readonly node: string
+  readonly runtime: string
+  readonly short?: ModelWorkload & {
+    readonly cold: ModelLatencySample
+    readonly warm: ModelLatencySample
+  }
+  readonly agent?: ModelWorkload & {
+    readonly queueMs: number
+    readonly prefillTps: number
+    readonly decodeTps: number
+    readonly turnMs: number
+  }
+}
+
+/** The Session resource used to look up an active provider request. */
+export type LlmProgressSessionId = Branded<'SessionId'>
+
+/** Ephemeral display data for the caller's generation. No peer identities or transcript entries. */
+export type ModelRequestProgress =
+  | { readonly phase: 'assigning' | 'unavailable' }
+  | {
+    readonly phase: 'queued' | 'waiting_for_tools' | 'handover' | 'loading' | 'processing' | 'generating'
+    readonly node: string
+    readonly model: string
+    readonly requestsAhead?: number
+    readonly active?: number
+    readonly estimatedWaitMs?: number
+    readonly performance?: ModelPerformance
+  }
+
 /** One adapter-discovered model; catalog membership is advisory, not request validation. */
 export interface LlmModelInfo {
   /** Provider route that owns this model entry. */
@@ -387,6 +437,10 @@ export interface LlmModelInfo {
    * omits it, and no model request or Session event carries it.
    */
   badge?: LlmModelBadge
+  /** Optional deployment comparisons for the model selector only. */
+  performance?: ModelPerformance
+  /** Placement will be resolved by the provider after submission. */
+  automaticPlacement?: boolean
 }
 
 /** Provider-owned context capacity for one exact provider/model route. */

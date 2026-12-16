@@ -190,6 +190,12 @@ Config 更新严格验证发生变化的 provider。初始加载将已存储的�
 <a id="request-headers"></a>
 ### 请求头
 
+部署同时配置 `kinf-litellm` 聊天补全路由和 `kinf-resident-summary` 回环观测端时，默认启用 KINF 进度显示。对于常规会话中指定 KINF 自动选择器或聊天配方的请求，适配器通过 `extra_headers.X-Request-ID` 向配置的 LiteLLM 端点发送随机 128 位标识，供其转发给 KINF。每次提交都独立生成新标识，与会话 ID 无关。已有的请求 ID 或 `extra_headers` 优先。
+
+主机使用观测端自身的凭据从配置的回环网关读取 `/v1/observations`。模型目录可复用 30 秒内的测量查询。在可见的聊天页等待时，会话所有者可以查看匹配的阶段和汇总计数。请求结束时释放临时映射。确认交付后，服务身份和阶段耗时可随助手回复保存在本地会话历史中。删除历史时一并删除这些字段。实时排位不写入对话记录。
+
+如需避免这项关联，可使用其他提供方路由。未配置观测端也会禁用 KINF 常驻模型压缩。进度查询无法提交任务、更改路由或重试失败的生成。详见[设计记录](../../../.agents/notes/implemented/feature/2026-12-16-kinf-request-progress.zh.md)。
+
 插件可通过同步的 `llm-pi-ai/request-headers` waterfall 贡献模型不可见的传输元数据。每次推理调用提供不可变的路由元数据（`PiAiRequestHeaderContext`）和从 profile 标头复制出的独立 `Headers`；配置名称仅大小写不同时，以最后一个条目为准。端点来自已准备的模型，因此并发调用与配置变更不会交换请求头状态。监听器修改该副本、调用 `next()`，并在返回时释放对它的引用；所属插件卸载时，`ctx.on()` 会移除注册。Harness 的应用标识在所有贡献器之后写入，pi-ai 接收独立的标头记录。
 
 该事件覆盖有无 Session id 的推理调用及辅助调用，不用于模型发现。贡献器异常或无效 HTTP 标头会在推理发送前以 `REQUEST_HEADERS` 使调用失败，不发送部分准备好的请求。失败信息包含 provider 和贡献器的顶层错误消息，该消息必须排除凭据与标头值。原生标头校验可能在 `TypeError` 中回显值，因此 TypeError 详情与非 Error 抛出值改用安全的排查提示；嵌套 cause 仍附在抛出的错误上，但不会复制到公开失败信息中。贡献不会改变消息、工具 schema 或 Session 日志。直接使用 `PiAiAdapter` 的调用方可提供等效的 `prepareHeaders` 回调。

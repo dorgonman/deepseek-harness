@@ -88,6 +88,8 @@ const configure = (maxTokens: number): ConfigureCall =>
 
 ### What you can do
 
+An adapter may attach measured deployment samples to its model catalog and implement `requestProgress` for an active Session. The owner can call `llm/requestProgress` with the Session ID. The runtime returns the handling adapter’s display data or `null` when none reports progress. Cancelling this read leaves generation running.
+
 - **Extract content text** — `extractTextContent(content, options?)` from `@deepseek-ai/dsh-llm/message` joins only `text` blocks in order, preserving whitespace and empty text blocks while omitting all other block types without placeholders. The optional `options.separator` defaults to `''`. `options.trim` instead trims each text block and omits blocks left empty, so they add no separator. It accepts read-only content and returns `''` when no text blocks exist.
 - **Stream one model call** — `ctx.llm.stream(options)` yields raw chunks (token-level deltas) for any registered provider and model; consumers assemble them with `BlockAssembler`.
 - **Register provider adapters** — an adapter owns one or more provider routes, and its registration captures that route's retry policy; registering the same route twice fails with `DUPLICATE_ADAPTER`.

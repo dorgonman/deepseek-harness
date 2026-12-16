@@ -10,6 +10,18 @@
 
 /** Simplified Chinese dictionary (the key-set source of truth). */
 export const zh = {
+  'speed.auto': '自动分配节点和模型。速度取决于实际分配的配置。',
+  'speed.unknown': '暂无此节点和模型配置的实测数据。',
+  'speed.sample': '短提示 · {input} 入 / {output} 出 · 各 {count} 次',
+  'speed.first': '首个输出',
+  'speed.cold': '冷启动',
+  'speed.warm': '已常驻',
+  'speed.span': '输出阶段',
+  'speed.decode': '原生生成',
+  'speed.agent': '工具首步 · {input} 入 / {output} 出 · {count} 次',
+  'speed.prefill': '处理输入',
+  'speed.queue': '排队及启动',
+  'speed.turn': '全轮',
   'provider.account': 'DeepSeek 账号',
   'command.label': '模型',
   'command.description': '选择本会话使用的模型',
@@ -41,6 +53,18 @@ export type ModelKey = keyof typeof zh
 
 /** English dictionary, checked complete against the zh key set. */
 export const en = {
+  'speed.auto': 'Speed depends on which node and model handle the request.',
+  'speed.unknown': 'No matching measurements for this deployment.',
+  'speed.sample': 'Short prompt · {input} in / {output} out · n={count} each',
+  'speed.first': 'First output',
+  'speed.cold': 'Cold start',
+  'speed.warm': 'Resident',
+  'speed.span': 'Output span',
+  'speed.decode': 'Decode',
+  'speed.agent': 'Agent step 1 · {input} in / {output} out · n={count}',
+  'speed.prefill': 'Prefill',
+  'speed.queue': 'Queue + setup',
+  'speed.turn': 'Full turn',
   'provider.account': 'DeepSeek Account',
   'command.label': 'Model',
   'command.description': 'Select the model for this conversation',
@@ -69,6 +93,18 @@ export const en = {
 
 /** Japanese copy, checked against the English keys. */
 export const ja = {
+  'speed.auto': '速度は割り当てられるノードとモデルによって異なります。',
+  'speed.unknown': 'この構成の実測データはありません。',
+  'speed.sample': '短い入力 · 入力 {input} / 出力 {output} · 各 {count} 回',
+  'speed.first': '初回出力',
+  'speed.cold': 'コールド',
+  'speed.warm': '常駐時',
+  'speed.span': '出力区間',
+  'speed.decode': 'デコード',
+  'speed.agent': 'ツール初回 · 入力 {input} / 出力 {output} · {count} 回',
+  'speed.prefill': '入力処理',
+  'speed.queue': '待機と起動',
+  'speed.turn': 'ターン全体',
   'provider.account': 'DeepSeek アカウント',
   'command.label': 'モデル',
   'command.description': 'この会話で使用するモデルを選択',
@@ -97,6 +133,18 @@ export const ja = {
 
 /** Spanish dictionary, checked against the English keys. */
 export const es = {
+  'speed.auto': 'La velocidad depende del nodo y del modelo asignados.',
+  'speed.unknown': 'Sin mediciones para esta configuración.',
+  'speed.sample': 'Breve · {input} entrada / {output} salida · n={count} c/u',
+  'speed.first': 'Primera salida',
+  'speed.cold': 'En frío',
+  'speed.warm': 'Residente',
+  'speed.span': 'Tramo de salida',
+  'speed.decode': 'Generación',
+  'speed.agent': 'Agente 1 · {input} in / {output} out · n={count}',
+  'speed.prefill': 'Entrada',
+  'speed.queue': 'Cola e inicio',
+  'speed.turn': 'Turno completo',
   'provider.account': 'Cuenta DeepSeek',
   'command.label': 'modelo',
   'command.description': 'Selecciona el modelo para esta conversación',
@@ -125,6 +173,18 @@ export const es = {
 
 /** French dictionary, checked against the English keys. */
 export const fr = {
+  'speed.auto': 'La vitesse dépend du nœud et du modèle attribués.',
+  'speed.unknown': 'Aucune mesure pour cette configuration.',
+  'speed.sample': 'Court · {input} entrée / {output} sortie · n={count} par cas',
+  'speed.first': 'Première sortie',
+  'speed.cold': 'À froid',
+  'speed.warm': 'En mémoire',
+  'speed.span': 'Phase de sortie',
+  'speed.decode': 'Décodage',
+  'speed.agent': 'Agent 1 · {input} entrée / {output} sortie · n={count}',
+  'speed.prefill': 'Prétraitement',
+  'speed.queue': 'File et démarrage',
+  'speed.turn': 'Tour complet',
   'provider.account': 'Compte DeepSeek',
   'command.label': 'Modèle',
   'command.description': 'Sélectionnez le modèle pour cette conversation',
@@ -153,6 +213,18 @@ export const fr = {
 
 /** German dictionary, checked against the English keys. */
 export const de = {
+  'speed.auto': 'Die Geschwindigkeit hängt vom zugewiesenen Knoten und Modell ab.',
+  'speed.unknown': 'Keine Messwerte für diese Konfiguration.',
+  'speed.sample': 'Kurz · {input} ein / {output} aus · je n={count}',
+  'speed.first': 'Erste Ausgabe',
+  'speed.cold': 'Kaltstart',
+  'speed.warm': 'Geladen',
+  'speed.span': 'Ausgabephase',
+  'speed.decode': 'Decodierung',
+  'speed.agent': 'Agent 1 · {input} ein / {output} aus · n={count}',
+  'speed.prefill': 'Eingabe',
+  'speed.queue': 'Warten und Start',
+  'speed.turn': 'Gesamtdauer',
   'provider.account': 'DeepSeek-Konto',
   'command.label': 'Modell',
   'command.description': 'Wählen Sie das Modell für dieses Gespräch aus',
@@ -181,6 +253,18 @@ export const de = {
 
 /** Russian dictionary, checked against the English keys. */
 export const ru = {
+  'speed.auto': 'Скорость зависит от назначенного узла и модели.',
+  'speed.unknown': 'Для этой конфигурации нет замеров.',
+  'speed.sample': 'Короткий · {input} вход / {output} выход · по {count}',
+  'speed.first': 'Первый вывод',
+  'speed.cold': 'Холодный',
+  'speed.warm': 'Загружена',
+  'speed.span': 'Фаза вывода',
+  'speed.decode': 'Генерация',
+  'speed.agent': 'Агент 1 · {input} вход / {output} выход · n={count}',
+  'speed.prefill': 'Ввод',
+  'speed.queue': 'Очередь и запуск',
+  'speed.turn': 'Весь ход',
   'provider.account': 'DeepSeek Аккаунт',
   'command.label': 'Модель',
   'command.description': 'Выберите модель для этого разговора',
@@ -209,6 +293,18 @@ export const ru = {
 
 /** Portuguese dictionary, checked against the English keys. */
 export const pt = {
+  'speed.auto': 'A velocidade depende do nó e do modelo atribuídos.',
+  'speed.unknown': 'Sem medições para esta configuração.',
+  'speed.sample': 'Curto · {input} entrada / {output} saída · n={count} cada',
+  'speed.first': 'Primeira saída',
+  'speed.cold': 'A frio',
+  'speed.warm': 'Residente',
+  'speed.span': 'Fase de saída',
+  'speed.decode': 'Geração',
+  'speed.agent': 'Agente 1 · {input} entrada / {output} saída · n={count}',
+  'speed.prefill': 'Entrada',
+  'speed.queue': 'Fila e início',
+  'speed.turn': 'Turno completo',
   'provider.account': 'DeepSeek Conta',
   'command.label': 'Modelo',
   'command.description': 'Selecione o modelo para esta conversa',

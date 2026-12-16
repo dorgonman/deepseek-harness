@@ -3256,6 +3256,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'detached provider metadata in registration order.',
       },
       {
+        signature: '@Remote async requestProgress(sessionId: LlmProgressSessionId, signal: AbortSignal): Promise<ModelRequestProgress | null>',
+        description: 'Query the active adapter without starting a generation or opening a Session.',
+        parameters: [{ name: 'sessionId', description: 'Session resource checked by the Remote gateway.' }, { name: 'signal', description: 'caller lifetime of this passive read.' }],
+        returns: 'one current reading, or null when no provider is reporting.',
+      },
+      {
         signature: 'registerConfigurableProviders(entries: readonly LlmConfigurableProvider[]): DirectoryRegistrationHandle',
         description: 'Declare provider routes an adapter plugin can activate through configuration. Registration is all-or-nothing: an empty list, invalid entry, or a provider already declared by any registration throws `LlmError` without registering the rest. Disposed with the fiber.',
         parameters: [{ name: 'entries', description: 'every configurable provider this plugin owns.' }],
@@ -10345,7 +10351,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'LlmAdapter',
-    declaration: 'export abstract class LlmAdapter {\n    observeResident?(provider: string, signal?: AbortSignal): Promise<ResidentTarget | undefined>;\n    providerInfo(provider: string): LlmProviderInfo;\n    providerRetryPolicy(_provider: string): ResolvedRetryPolicy | undefined;\n    imageRequestPricing(_provider: string, _model: string): LlmImageRequestPricing | undefined;\n    imageRequestTarget(_provider: string, _model: string, image: ImageAttachmentRef): ImageRequestTarget;\n    listModels(_provider: string): Promise<readonly LlmModelInfo[]>;\n    modelPendingReason(_provider: string, _model: string): string | undefined;\n    modelManualChatOnly(_provider: string, _model: string): boolean;\n    modelForegroundTools(_provider: string, _model: string): boolean;\n    resolveModel(provider: string, model: string, _signal?: AbortSignal): Promise<LlmResolvedModelInfo>;\n    async prepareCall(provider: string, model: string, signal?: AbortSignal): Promise<PreparedAdapterCall>;\n    abstract stream(options: GenerateOptions): AsyncIterable<StreamChunk>;\n}',
+    declaration: 'export abstract class LlmAdapter {\n    requestProgress?(sessionId: LlmProgressSessionId, signal: AbortSignal): Promise<ModelRequestProgress | null> | undefined;\n    observeResident?(provider: string, signal?: AbortSignal): Promise<ResidentTarget | undefined>;\n    providerInfo(provider: string): LlmProviderInfo;\n    providerRetryPolicy(_provider: string): ResolvedRetryPolicy | undefined;\n    imageRequestPricing(_provider: string, _model: string): LlmImageRequestPricing | undefined;\n    imageRequestTarget(_provider: string, _model: string, image: ImageAttachmentRef): ImageRequestTarget;\n    listModels(_provider: string): Promise<readonly LlmModelInfo[]>;\n    modelPendingReason(_provider: string, _model: string): string | undefined;\n    modelManualChatOnly(_provider: string, _model: string): boolean;\n    modelForegroundTools(_provider: string, _model: string): boolean;\n    resolveModel(provider: string, model: string, _signal?: AbortSignal): Promise<LlmResolvedModelInfo>;\n    async prepareCall(provider: string, model: string, signal?: AbortSignal): Promise<PreparedAdapterCall>;\n    abstract stream(options: GenerateOptions): AsyncIterable<StreamChunk>;\n}',
   },
   {
     name: 'LlmAttemptId',
@@ -10401,7 +10407,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'LlmModelInfo',
-    declaration: 'export interface LlmModelInfo {\n    provider: string;\n    id: string;\n    name: string;\n    description?: string;\n    inputModalities?: readonly ModelModality[];\n    badge?: LlmModelBadge;\n}',
+    declaration: 'export interface LlmModelInfo {\n    provider: string;\n    id: string;\n    name: string;\n    description?: string;\n    inputModalities?: readonly ModelModality[];\n    badge?: LlmModelBadge;\n    performance?: ModelPerformance;\n    automaticPlacement?: boolean;\n}',
   },
   {
     name: 'LlmModelReasoningInfo',
@@ -10410,6 +10416,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'LlmNativeAuth',
     declaration: 'export interface LlmNativeAuth {\n    env: readonly string[];\n    oauth: boolean;\n}',
+  },
+  {
+    name: 'LlmProgressSessionId',
+    declaration: 'export type LlmProgressSessionId = Branded<\'SessionId\'>;',
   },
   {
     name: 'LlmProviderInfo',
@@ -10441,7 +10451,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'LlmRuntime',
-    declaration: 'export class LlmRuntime extends TypertRemoteService {\n    constructor(ctx: Context);\n    registerAdapter(providers: string[], adapter: LlmAdapter): AdapterRegistrationHandle;\n    @Remote\n    listProviders(): LlmProviderInfo[];\n    registerConfigurableProviders(entries: readonly LlmConfigurableProvider[]): DirectoryRegistrationHandle;\n    @Remote\n    listConfigurableProviders(): LlmConfigurableProvider[];\n    registerModelDiscovery(settingsNs: string, discover: (request: LlmModelDiscoveryRequest, signal?: AbortSignal) => Promise<readonly LlmDiscoveredModel[]>): () => void;\n    async discoverModels(settingsNs: string, request: LlmModelDiscoveryRequest, signal?: AbortSignal): Promise<LlmDiscoveredModel[]>;\n    @Remote(\'discoverModels\')\n    async remoteDiscoverModels(settingsNs: string, request: LlmModelDiscoveryRequest, signal: AbortSignal): Promise<LlmDiscoveredModel[]>;\n    providerRetryPolicy(provider: string): ResolvedRetryPolicy;\n    imageRequestPricing(provider: string, model: string): LlmImageRequestPricing | undefined;\n    imageRequestTarget(provider: string, model: string, image: ImageAttachmentRef): ImageRequestTarget;\n    fileRequestText(ref: FileAttachmentRef): string;\n    async listModels(provider: string): Promise<LlmModelInfo[]>;\n    async isModelInCatalog(provider: string, model: string): Promise<boolean>;\n    modelPendingReason(provider: string, model: string): string | undefined;\n    modelManualChatOnly(provider: string, model: string): boolean;\n    modelForegr /* …truncated — full shape in source */',
+    declaration: 'export class LlmRuntime extends TypertRemoteService {\n    constructor(ctx: Context);\n    registerAdapter(providers: string[], adapter: LlmAdapter): AdapterRegistrationHandle;\n    @Remote\n    listProviders(): LlmProviderInfo[];\n    @Remote\n    async requestProgress(sessionId: LlmProgressSessionId, signal: AbortSignal): Promise<ModelRequestProgress | null>;\n    registerConfigurableProviders(entries: readonly LlmConfigurableProvider[]): DirectoryRegistrationHandle;\n    @Remote\n    listConfigurableProviders(): LlmConfigurableProvider[];\n    registerModelDiscovery(settingsNs: string, discover: (request: LlmModelDiscoveryRequest, signal?: AbortSignal) => Promise<readonly LlmDiscoveredModel[]>): () => void;\n    async discoverModels(settingsNs: string, request: LlmModelDiscoveryRequest, signal?: AbortSignal): Promise<LlmDiscoveredModel[]>;\n    @Remote(\'discoverModels\')\n    async remoteDiscoverModels(settingsNs: string, request: LlmModelDiscoveryRequest, signal: AbortSignal): Promise<LlmDiscoveredModel[]>;\n    providerRetryPolicy(provider: string): ResolvedRetryPolicy;\n    imageRequestPricing(provider: string, model: string): LlmImageRequestPricing | undefined;\n    imageRequestTarget(provider: string, model: string, image: ImageAttachmentRef): ImageRequestTarget;\n    fileRequestText(ref: FileAttachmentRef): string;\n    async listModels(provider: string): Promise<LlmModelInfo[]>;\n    async isModelInCatalog(provider: string, model: string): Promise<boolean>;\n    modelPendingReason(provi /* …truncated — full shape in source */',
   },
   {
     name: 'LocalAtInput',
@@ -10793,11 +10803,15 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ModelCatalogModel',
-    declaration: 'export interface ModelCatalogModel {\n    readonly id: string;\n    readonly name: string;\n    readonly manualChatOnly?: boolean;\n    readonly foregroundTools?: boolean;\n    readonly pendingReason?: string;\n    readonly description?: string;\n    readonly reasoning?: ModelReasoning;\n    readonly badge?: LlmModelBadge;\n}',
+    declaration: 'export interface ModelCatalogModel {\n    readonly id: string;\n    readonly name: string;\n    readonly manualChatOnly?: boolean;\n    readonly foregroundTools?: boolean;\n    readonly pendingReason?: string;\n    readonly description?: string;\n    readonly reasoning?: ModelReasoning;\n    readonly badge?: LlmModelBadge;\n    readonly performance?: ModelPerformance;\n    readonly automaticPlacement?: boolean;\n}',
   },
   {
     name: 'ModelCatalogSelection',
     declaration: 'export interface ModelCatalogSelection {\n    readonly provider: string;\n    readonly model: string;\n    readonly reasoningEffort?: string;\n}',
+  },
+  {
+    name: 'ModelLatencySample',
+    declaration: 'export interface ModelLatencySample {\n    readonly firstMs: number;\n    readonly wallMs: number;\n    readonly queueMs: number;\n    readonly prefillTps?: number;\n    readonly decodeTps?: number;\n    readonly outputSpanTps?: number;\n}',
   },
   {
     name: 'ModelMessageSource',
@@ -10812,6 +10826,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface ModelModalityMap {\n    text: \'text\';\n    image: \'image\';\n}',
   },
   {
+    name: 'ModelPerformance',
+    declaration: 'export interface ModelPerformance {\n    readonly node: string;\n    readonly runtime: string;\n    readonly short?: ModelWorkload & {\n        readonly cold: ModelLatencySample;\n        readonly warm: ModelLatencySample;\n    };\n    readonly agent?: ModelWorkload & {\n        readonly queueMs: number;\n        readonly prefillTps: number;\n        readonly decodeTps: number;\n        readonly turnMs: number;\n    };\n}',
+  },
+  {
     name: 'ModelProviderGroup',
     declaration: 'export interface ModelProviderGroup {\n    readonly id: string;\n    readonly name: string;\n    readonly picker?: LlmProviderInfo[\'picker\'];\n    readonly models: readonly ModelCatalogModel[];\n}',
   },
@@ -10822,6 +10840,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'ModelReasoningEffort',
     declaration: 'export interface ModelReasoningEffort {\n    readonly id: string;\n    readonly name: string;\n    readonly description?: string;\n}',
+  },
+  {
+    name: 'ModelRequestProgress',
+    declaration: 'export type ModelRequestProgress = {\n    readonly phase: \'assigning\' | \'unavailable\';\n} | {\n    readonly phase: \'queued\' | \'waiting_for_tools\' | \'handover\' | \'loading\' | \'processing\' | \'generating\';\n    readonly node: string;\n    readonly model: string;\n    readonly requestsAhead?: number;\n    readonly active?: number;\n    readonly estimatedWaitMs?: number;\n    readonly performance?: ModelPerformance;\n};',
+  },
+  {
+    name: 'ModelWorkload',
+    declaration: 'export interface ModelWorkload {\n    readonly date: string;\n    readonly samples: number;\n    readonly inputTokens: number;\n    readonly outputTokens: number;\n}',
   },
   {
     name: 'ModEvents',

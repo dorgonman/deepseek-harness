@@ -1,0 +1,19 @@
+# Bilingual-pair consistency record for 2026-12-16-kinf-request-progress.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/feature/2026-12-16-kinf-request-progress.md
+/agent-note-request-scoped-kinf-progress:
+  en: b927925d226fc0a5
+  zh: f40c7465eeddb658
+/agent-note-request-scoped-kinf-progress/problem:
+  en: d4e1b4d747e13483
+  zh: cd6f64cba0ec84fc
+/agent-note-request-scoped-kinf-progress/decision:
+  en: 71818251ca118622
+  zh: 6acc2a21d5828835
+/agent-note-request-scoped-kinf-progress/alternatives-considered:
+  en: f805edbde3f1c15e
+  zh: 657f63d1ee56fbda
+/agent-note-request-scoped-kinf-progress/consequences:
+  en: ae57683473ec3a2d
+  zh: 7c60bea157a3576e

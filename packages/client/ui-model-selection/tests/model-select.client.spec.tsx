@@ -87,6 +87,38 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('ModelSelect label slot', () => {
+  it('previews only the highlighted deployment, without selecting or warming a route', () => {
+    const sample = { firstMs: 140000, wallMs: 170000, queueMs: 115000, decodeTps: 8.5, prefillTps: 22.5 }
+    const performance = {
+      node: 'test-node', runtime: 'b123',
+      short: { inputTokens: 49, outputTokens: 64, date: '2026-12-16', samples: 1,
+        cold: sample, warm: { ...sample, firstMs: 1300, wallMs: 8000, queueMs: 5 } },
+    }
+    const directory = createSnapshotStore(state({
+      current: { provider: 'local', model: 'auto' },
+      groups: [{ id: 'local', name: 'Local', models: [
+        { id: 'auto', name: 'Automatic', automaticPlacement: true },
+        { id: 'measured', name: 'Two GPUs', performance },
+        { id: 'held', name: 'Other node', pendingReason: 'Held', automaticPlacement: false },
+      ] }],
+    }))
+    const select = vi.fn()
+    render(<ModelSelect {...responsiveHooks()} locked={false} available directory={directory} load={vi.fn()}
+      resolveText={resolveText} select={select} t={t} renderSlot={renderLabel} />)
+    fireEvent.click(screen.getByRole('button', { name: /选择模型/ }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /^模型/ }))
+    expect(screen.getByText(zh['speed.auto'])).toBeTruthy()
+    fireEvent.focus(screen.getByRole('menuitemradio', { name: 'Two GPUs' }))
+    expect(screen.getByText('test-node')).toBeTruthy()
+    expect(screen.getByText('140s')).toBeTruthy()
+    expect(screen.getByText('1.3s')).toBeTruthy()
+    expect(screen.getAllByText('22.5')).toHaveLength(2)
+    fireEvent.focus(screen.getByRole('menuitemradio', { name: 'Other node' }))
+    expect(screen.queryByText('test-node')).toBeNull()
+    expect(screen.getByText(zh['speed.unknown'])).toBeTruthy()
+    expect(select).not.toHaveBeenCalled()
+  })
+
   it('renews manual permission when the owner selects the same restored route', async () => {
     const current = { provider: 'local', model: 'manual' }
     const directory = createSnapshotStore(state({

@@ -5,6 +5,17 @@ export const NS = 'chat'
 
 /** Simplified Chinese dictionary and key-set source of truth. */
 export const zh = {
+  'progress.assigning': '已发送，等待节点确认',
+  'progress.unavailable': '暂时无法确认排队状态',
+  'progress.queued': '已分配节点，排队中',
+  'progress.waiting_for_tools': '等待当前任务的工具结果',
+  'progress.handover': '等待当前任务完成并切换模型',
+  'progress.loading': '正在载入模型',
+  'progress.processing': '正在处理输入',
+  'progress.generating': '正在生成',
+  'progress.ahead': '前方约 {ahead} 笔请求 · {active} 笔执行中',
+  'progress.wait': '预计再等约 {duration}',
+  'progress.sample': '{input} tokens 短提示实测 · 首个输出 冷启动 {cold}s / 常驻 {warm}s',
   'message.stepProcess.thinking': '正在分析请求',
   'message.stepProcess.thinkingNext': '{title}，正在思考下一步',
   'message.stepProcess.read': '正在读取文件',
@@ -234,6 +245,17 @@ export type ChatKey = keyof typeof zh
 
 /** English dictionary, checked against the Chinese key set. */
 export const en = {
+  'progress.assigning': 'Sent · Awaiting node assignment',
+  'progress.unavailable': 'Queue status unavailable',
+  'progress.queued': 'Node assigned · Queued',
+  'progress.waiting_for_tools': 'Waiting for the active turn’s tools',
+  'progress.handover': 'Waiting for model handover',
+  'progress.loading': 'Loading model',
+  'progress.processing': 'Processing input',
+  'progress.generating': 'Generating',
+  'progress.ahead': '~{ahead} requests ahead · {active} running',
+  'progress.wait': 'Est. wait ~{duration}',
+  'progress.sample': '{input}-token test · First output {cold}s cold / {warm}s resident',
   'message.stepProcess.thinking': 'Analyzing the request',
   'message.stepProcess.thinkingNext': '{title}, thinking about the next step',
   'message.stepProcess.read': 'Reading files',
@@ -460,6 +482,17 @@ export const en = {
 
 /** Japanese copy, checked against the English keys. */
 export const ja = {
+  'progress.assigning': '送信済み · ノード割当待ち',
+  'progress.unavailable': '待機状況を確認できません',
+  'progress.queued': 'ノード割当済み · 待機中',
+  'progress.waiting_for_tools': '実行中のツール結果待ち',
+  'progress.handover': 'モデル切り替え待ち',
+  'progress.loading': 'モデル読み込み中',
+  'progress.processing': '入力処理中',
+  'progress.generating': '生成中',
+  'progress.ahead': '前に約 {ahead} 件 · 実行中 {active} 件',
+  'progress.wait': '予想待ち時間 約{duration}',
+  'progress.sample': '{input} トークン · 初回出力 コールド {cold}s / 常駐 {warm}s',
   'message.stepProcess.thinking': 'リクエストを分析中',
   'message.stepProcess.thinkingNext': '{title}、次のステップを検討中',
   'message.stepProcess.read': 'ファイルを読み取り中',
@@ -686,6 +719,17 @@ export const ja = {
 
 /** Spanish dictionary, checked against the English keys. */
 export const es = {
+  'progress.assigning': 'Enviado · Esperando nodo',
+  'progress.unavailable': 'Estado de cola no disponible',
+  'progress.queued': 'Nodo asignado · En cola',
+  'progress.waiting_for_tools': 'Esperando las herramientas del turno activo',
+  'progress.handover': 'Esperando cambio de modelo',
+  'progress.loading': 'Cargando modelo',
+  'progress.processing': 'Procesando entrada',
+  'progress.generating': 'Generando',
+  'progress.ahead': '≈{ahead} delante · {active} en curso',
+  'progress.wait': 'Espera aprox. {duration}',
+  'progress.sample': 'Prueba de {input} tokens · Primera salida en frío {cold}s / residente {warm}s',
   'message.stepProcess.thinking': 'Analizando la solicitud',
   'message.stepProcess.thinkingNext': '{title}, pensando en el siguiente paso',
   'message.stepProcess.read': 'Leyendo archivos',
@@ -912,6 +956,17 @@ export const es = {
 
 /** French dictionary, checked against the English keys. */
 export const fr = {
+  'progress.assigning': 'Envoyé · Attribution du nœud en attente',
+  'progress.unavailable': 'État de la file indisponible',
+  'progress.queued': 'Nœud attribué · En attente',
+  'progress.waiting_for_tools': 'Attente des outils du tour actif',
+  'progress.handover': 'Attente du changement de modèle',
+  'progress.loading': 'Chargement du modèle',
+  'progress.processing': 'Traitement de la saisie',
+  'progress.generating': 'Génération en cours',
+  'progress.ahead': '≈{ahead} devant · {active} en cours',
+  'progress.wait': 'Attente estimée ~{duration}',
+  'progress.sample': 'Test de {input} tokens · Première sortie à froid {cold}s / en mémoire {warm}s',
   'message.stepProcess.thinking': 'Analyser la demande',
   'message.stepProcess.thinkingNext': "{title}, réflexion sur l'étape suivante",
   'message.stepProcess.read': 'Lecture de fichiers',
@@ -1138,6 +1193,17 @@ export const fr = {
 
 /** German dictionary, checked against the English keys. */
 export const de = {
+  'progress.assigning': 'Gesendet · Knotenzuweisung ausstehend',
+  'progress.unavailable': 'Wartestatus nicht verfügbar',
+  'progress.queued': 'Knoten zugewiesen · Warteschlange',
+  'progress.waiting_for_tools': 'Warten auf laufende Werkzeugaufrufe',
+  'progress.handover': 'Warten auf Modellwechsel',
+  'progress.loading': 'Modell wird geladen',
+  'progress.processing': 'Eingabe wird verarbeitet',
+  'progress.generating': 'Antwort wird erstellt',
+  'progress.ahead': 'Ca. {ahead} Anfragen davor · {active} aktiv',
+  'progress.wait': 'Wartezeit ca. {duration}',
+  'progress.sample': 'Test mit {input} Tokens · Erste Ausgabe kalt {cold}s / geladen {warm}s',
   'message.stepProcess.thinking': 'Analyse der Anfrage',
   'message.stepProcess.thinkingNext': '{title}, Überlegung zum nächsten Schritt',
   'message.stepProcess.read': 'Dateien lesen',
@@ -1364,6 +1430,17 @@ export const de = {
 
 /** Russian dictionary, checked against the English keys. */
 export const ru = {
+  'progress.assigning': 'Отправлено · Ожидание узла',
+  'progress.unavailable': 'Состояние очереди недоступно',
+  'progress.queued': 'Узел назначен · В очереди',
+  'progress.waiting_for_tools': 'Ожидание результатов инструментов',
+  'progress.handover': 'Ожидание смены модели',
+  'progress.loading': 'Загрузка модели',
+  'progress.processing': 'Обработка ввода',
+  'progress.generating': 'Генерация',
+  'progress.ahead': 'Впереди ≈{ahead} · выполняется {active}',
+  'progress.wait': 'Ожидание ≈{duration}',
+  'progress.sample': 'Тест {input} токенов · Первый вывод {cold}s / в памяти {warm}s',
   'message.stepProcess.thinking': 'Анализ запроса',
   'message.stepProcess.thinkingNext': '{title}, обдумывание следующего шага',
   'message.stepProcess.read': 'Чтение файлов',
@@ -1590,6 +1667,17 @@ export const ru = {
 
 /** Portuguese dictionary, checked against the English keys. */
 export const pt = {
+  'progress.assigning': 'Enviado · Aguardando nó',
+  'progress.unavailable': 'Estado da fila indisponível',
+  'progress.queued': 'Nó atribuído · Na fila',
+  'progress.waiting_for_tools': 'Aguardando ferramentas do turno atual',
+  'progress.handover': 'Aguardando troca de modelo',
+  'progress.loading': 'Carregando modelo',
+  'progress.processing': 'Processando entrada',
+  'progress.generating': 'Gerando',
+  'progress.ahead': '≈{ahead} à frente · {active} em execução',
+  'progress.wait': 'Espera estimada ~{duration}',
+  'progress.sample': 'Teste de {input} tokens · Primeira saída a frio {cold}s / em memória {warm}s',
   'message.stepProcess.thinking': 'Analisando a solicitação',
   'message.stepProcess.thinkingNext': '{title}, pensando no próximo passo',
   'message.stepProcess.read': 'Lendo arquivos',
