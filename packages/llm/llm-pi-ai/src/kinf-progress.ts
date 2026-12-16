@@ -132,7 +132,12 @@ export function kinfProgress(
   const detail = fields(job.progress)
   if (!detail || job.generation_complete !== false || job.cancel_reason !== '') return unavailable
   const phase = detail.phase
-  const profile = kinfMeasurements(observation).get(model)
+  // Inventory can change while an admitted request retains its original target.
+  // The rank still belongs to this job, but the new recipe's times may not.
+  const revision = job.target_config_revision
+  const profile = typeof revision === 'string' && /^[0-9a-f]{64}$/.test(revision)
+    && observation.models.find(row => row?.logical_model === model)?.target_config_revision === revision
+    ? kinfMeasurements(observation).get(model) : undefined
   const identity = { node, model, ...profile && { performance: profile } }
   if (job.state === 'running' && (phase === 'processing' || phase === 'generating')) return { ...identity, phase }
   if (job.state !== 'queued' || !count(detail.requests_ahead, 80) || !count(detail.active, 80)

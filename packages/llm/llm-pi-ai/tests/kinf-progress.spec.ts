@@ -13,10 +13,12 @@ const measurement = {
 }
 const row = {
   instance: 'host', logical_model: model, serving_variant_id: model, configured: true, configuration_validated: true,
+  target_config_revision: 'a'.repeat(64),
   instance_profile_allowed: true, runtime_generation: 'fixture', performance: measurement,
 }
 const job = {
   id, request_id: id, model, generation_complete: false, cancel_reason: '', accepted_at_unix_ms: 124,
+  target_config_revision: row.target_config_revision,
   state: 'queued', progress: { phase: 'queued', requests_ahead: 0, active: 1, estimated_wait_ms: 1000 },
 }
 function snapshot() {
@@ -61,6 +63,18 @@ it('does not manufacture a queue rank from missing, mismatched, stale or termina
     expect(result).toMatchObject({ phase, node, model })
     expect(result).not.toHaveProperty('estimatedWaitMs')
     if (state === 'running') expect(result).not.toHaveProperty('requestsAhead')
+  }
+})
+
+it('keeps a live rank but hides a sample for a replaced or unverified deployment', () => {
+  const view = snapshot()
+  expect(kinfProgress(view, request)).toMatchObject({ performance: { node, runtime: 'fixture' } })
+  for (const target_config_revision of ['b'.repeat(64), '', undefined]) {
+    const result = kinfProgress({ ...view, jobs: [{ ...job, target_config_revision }] }, request)
+    expect(result).toMatchObject({ phase: 'queued', model, node, requestsAhead: 0, active: 1 })
+    expect(result).not.toHaveProperty('performance')
+    const changed = kinfProgress({ ...view, models: [{ ...row, target_config_revision }] }, request)
+    expect(changed).not.toHaveProperty('performance')
   }
 })
 

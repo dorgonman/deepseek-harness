@@ -49,7 +49,7 @@ it('separates node assignment, approximate queue depth, and execution and clears
   expect(screen.getByRole('status').textContent).toContain('Awaiting node')
   expect(view.container.textContent).not.toContain('ahead')
   await act(() => vi.advanceTimersByTimeAsync(2000))
-  expect(screen.getByRole('status').textContent).toContain('~3 requests ahead · 1 running')
+  expect(screen.getByRole('status').textContent).toContain('Requests ahead ≈ 3 · 1 running')
   expect(view.container.textContent).toContain('Est. wait')
   expect(view.container.textContent).toContain('test-node')
   await act(() => vi.advanceTimersByTimeAsync(2000))
@@ -60,6 +60,12 @@ it('separates node assignment, approximate queue depth, and execution and clears
   view.unmount()
   await act(() => vi.advanceTimersByTimeAsync(6000))
   expect(read).toHaveBeenCalledTimes(4)
+})
+
+it.each([0, 1])('keeps the running request separate with %i ahead', async (requestsAhead) => {
+  const read = async (): Promise<ModelRequestProgress> => ({ ...queued, requestsAhead })
+  render(<RequestProgress t={t} read={read} />)
+  expect((await screen.findByRole('status')).textContent).toContain(`Requests ahead ≈ ${requestsAhead} · 1 running`)
 })
 
 it('drops late responses from the previous session and never keeps a timer after unmount', async () => {
