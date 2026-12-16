@@ -251,15 +251,17 @@ describe('Session Controller access', () => {
     await Promise.all([guest.return?.(), owner.return?.()])
   })
 
-  it('admits only fresh owner text into an active foreground turn and keeps later turns separate', async () => {
+  async function foregroundHarness() {
     const { ctx, shared, hidden, as } = await harness()
     const selection = { provider: 'foreground', model: 'tools' }
     const started = Promise.withResolvers<undefined>()
     const resume = Promise.withResolvers<undefined>()
     const grants: boolean[] = []
     const adapter = new class extends MockAdapter {
-      override modelForegroundTools(): boolean { return true }
-      override async listModels() { return [{ provider: selection.provider, id: selection.model, name: 'Tools' }] }
+      override modelForegroundTools(_provider: string, model: string): boolean { return model === selection.model }
+      override async listModels() {
+        return [selection.model, 'ordinary'].map(id => ({ provider: selection.provider, id, name: id }))
+      }
       override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
         grants.push(ctx.bail('llm/manual-chat', options) === true)
         grants.push(ctx.bail('llm/manual-chat', options) === true)
@@ -273,6 +275,41 @@ describe('Session Controller access', () => {
       as(principal, 'prompt').sessionController.prompt({
         sessionId, mode, requestId: brandString<SessionRequestId>(id), content: [{ type: 'text', text: id }],
       }, new AbortController().signal)
+    return { shared, hidden, as, selection, send, started, resume, adapter, grants }
+  }
+
+  it('keeps steering queued if the owner selects a foreground model during an ordinary turn', async () => {
+    const { shared, as, selection, send, started, resume, adapter, grants } = await foregroundHarness()
+    const choose = (model: string) => as(OWNER, 'selectModel').sessionController.selectModel({
+      sessionId: SHARED, provider: selection.provider, model, persistDefault: false,
+    })
+    await choose('ordinary')
+    await send('original', 'queue')
+    await Promise.race([started.promise, shared.whenIdle()])
+    try {
+      expect(shared.status).toBe('running')
+      await choose(selection.model)
+      await send('new task', 'steer')
+      expect(shared.inbox.nextStep).toHaveLength(0)
+      const queued = shared.inbox.nextTurn[0]
+      if (queued === undefined) throw new Error('The new model needs a fresh turn')
+      await expect(as(OWNER, 'updateQueue').sessionController.updateQueue({
+        sessionId: SHARED, itemId: queued.id, action: { kind: 'steer' },
+      })).rejects.toMatchObject({ code: 'session/steer-unavailable' })
+      expect(shared.inbox.nextTurn).toEqual([queued])
+    } finally {
+      resume.resolve(undefined)
+      await shared.whenIdle()
+    }
+    expect(adapter.requests.map(r => r.model)).toEqual(['ordinary', selection.model])
+    expect(grants).toEqual([false, false, true, false])
+    expect(shared.inbox.nextTurn).toHaveLength(0)
+    expect(shared.session.deriveMessages().filter(m => m.role === 'user' && m.source.kind === 'user')
+      .map(m => m.content)).toEqual(['original', 'new task'].map(text => [{ type: 'text', text }]))
+  })
+
+  it('admits only fresh owner text into an active foreground turn and keeps later turns separate', async () => {
+    const { shared, hidden, as, selection, send, started, resume, adapter, grants } = await foregroundHarness()
     await as(OWNER, 'selectModel').sessionController.selectModel({ sessionId: SHARED, ...selection, persistDefault: false })
     hidden.model.select(selection)
     const denied = { code: 'session/foreground-selection-required' }
@@ -295,6 +332,11 @@ describe('Session Controller access', () => {
       await send('drop', 'queue')
       expect(shared.inbox.nextTurn).toHaveLength(0)
       await send('later', 'queue')
+      // Changing the route cannot redirect an already accepted owner message.
+      await expect(as(OWNER, 'selectModel').sessionController.selectModel({
+        sessionId: SHARED, provider: selection.provider, model: 'ordinary', persistDefault: false,
+      })).rejects.toMatchObject({ code: 'session/agent-busy' })
+      expect(shared.model.current()).toEqual(selection)
       // Choosing the active model again must not revoke the queued message or the live tool turn.
       await as(OWNER, 'selectModel').sessionController.selectModel({ sessionId: SHARED, ...selection, persistDefault: false })
       await Promise.all([send('now', 'steer'), send('now', 'steer')])

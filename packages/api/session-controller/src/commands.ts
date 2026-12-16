@@ -116,6 +116,16 @@ export class SessionCommandController {
   /** Register complete-history empty-prompt eligibility. @returns when command admission is ready. */
   async initialize(): Promise<void> {
     this.continuation = await this.ctx.sessionProjections.register(continuationProjectionDefinition)
+    this.ctx.on('session/event', (session, event) => {
+      if (event.type !== 'turn/end') return
+      const agent = this.ctx.agents.get(session.id)
+      if (agent?.session !== session) return
+      const permission = this.manual.get(agent)
+      if (permission?.turn !== event.data.turn) return
+      delete permission.turn
+      delete permission.signal
+      delete permission.dispatch
+    })
     this.ctx.on('agent/inbox/discarded', ({ agent, message }) => {
       this.manual.get(agent)?.pending.delete(message.id)
     })
@@ -153,6 +163,14 @@ export class SessionCommandController {
       delete permission.dispatch
       return true
     })
+  }
+
+  /** A newly selected foreground model cannot take input on a turn opened by a different selection. */
+  private canSteer(agent: Agent, message: UserMessage): boolean {
+    const permission = this.manual.get(agent)
+    if (permission === undefined) return true
+    return permission.foregroundTools && agent.status === 'running' && permission.signal?.aborted === false
+      && ownerInput(permission.pending, message)
   }
 
   private toolFreeChat(agent: Agent): boolean {
@@ -242,9 +260,14 @@ export class SessionCommandController {
         const existing = this.manual.get(agent)
         const current = existing?.foregroundTools ? agent.model.current() : undefined
         // Keep in-flight and queued grants only when the owner reselects the same live foreground route.
-        const sameForeground = foregroundTools && existing?.provider === selected.provider && existing.model === selected.model
+        const sameForeground = owner && !pending && foregroundTools
+          && existing?.provider === selected.provider && existing.model === selected.model
           && current?.provider === selected.provider && current.model === selected.model
           && current.reasoningEffort === selected.reasoningEffort
+        if (existing?.foregroundTools && existing.pending.size > 0 && !sameForeground) {
+          throw new RemoteError('session/agent-busy', 'Wait for pending messages or remove them before switching models.',
+            { reason: 'PENDING_FOREGROUND_INPUT' })
+        }
         agent.model.select(selected)
         if (!manual || !owner || pending) {
           this.manual.delete(agent)
@@ -479,7 +502,8 @@ export class SessionCommandController {
         using binding = this.ctx.fileUploads.bindPrompt(agent, admission.receiptIds, request.requestId)
         pending?.set(message.id, request.requestId)
         try {
-          if (request.mode === 'steer') agent.steer(message)
+          // If steering closed during admission, keep the same owner input for a new turn.
+          if (request.mode === 'steer' && this.canSteer(agent, message)) agent.steer(message)
           else agent.followup(message)
           binding.commit()
         } catch (error) {
@@ -646,7 +670,8 @@ export class SessionCommandController {
       throw new RemoteError('remote-access/denied', 'Only the owner can change this pending message.',
         { action: 'session/updateQueue', reason: 'no-allow' })
     }
-    if (request.action.kind === 'steer' && (target !== 'next-turn' || agent.status !== 'running')) {
+    if (request.action.kind === 'steer'
+      && (target !== 'next-turn' || agent.status !== 'running' || !this.canSteer(agent, message))) {
       throw new RemoteError('session/steer-unavailable', 'current turn no longer accepts steering', { itemId: request.itemId })
     }
     switch (request.action.kind) {
