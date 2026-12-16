@@ -30,6 +30,7 @@ it.skipIf(webSnapshotMode() === 'record')('admits manual Chat and a Standard too
   const file = 'foreground-note.txt'
   const marker = randomUUID()
   await writeFile(join(scaffold.workspaceCwd, file), marker, { flag: 'wx' })
+  const readReady = Promise.withResolvers<() => void>()
   let issued = false
   const server = createServer((request, response) => {
     let body = ''
@@ -46,7 +47,7 @@ it.skipIf(webSnapshotMode() === 'record')('admits manual Chat and a Standard too
           function: { name: 'read', arguments: JSON.stringify({ file_path: file }) },
         }
         const event = { choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [call] }, finish_reason: 'tool_calls' }] }
-        response.end(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`)
+        readReady.resolve(() => { response.end(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`) })
         return
       }
       response.end('data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"Hello"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
@@ -129,10 +130,50 @@ it.skipIf(webSnapshotMode() === 'record')('admits manual Chat and a Standard too
   expect(await prompt(sessionId)).toMatchObject({ ok: false, error: { code: 'session/foreground-selection-required' } })
   expect(await rpc('selectModel', { sessionId, ...foreground, persistDefault: true })).toMatchObject({ ok: true })
   expect(await prompt(sessionId)).toMatchObject({ ok: true })
+  // Hold the first model response until every follow-up is in the real Inbox.
+  const releaseRead = await Promise.race([readReady.promise, agent.whenIdle()])
+  if (releaseRead === undefined) throw new Error('The foreground request never reached the model')
+  const send = (text: string, mode: 'queue' | 'steer', requestId = randomUUID()) => rpc('prompt', {
+    sessionId, mode, content: [{ type: 'text', text }], requestId,
+  })
+  const queued = () => agent.inbox.nextTurn.at(-1)?.id
+  const update = (action: Record<string, unknown>) => rpc('updateQueue', { sessionId, itemId: queued(), action })
+  const first = randomUUID()
+  try {
+    const results = await Promise.all([
+      send('First steer', 'steer', first), send('First steer', 'steer', first),
+      send('Second steer', 'steer'), send('Next turn', 'queue'),
+    ])
+    for (const result of results) expect(result).toMatchObject({ ok: true })
+    expect(agent.inbox.nextStep).toHaveLength(2)
+    expect(agent.inbox.nextTurn).toHaveLength(1)
+    expect(await send('Discard this', 'queue')).toMatchObject({ ok: true })
+    expect(await update({ kind: 'remove' })).toMatchObject({ ok: true })
+    expect(await send('Before edit', 'queue')).toMatchObject({ ok: true })
+    expect(await update({ kind: 'edit', content: [{ type: 'text', text: 'Promoted steer' }] })).toMatchObject({ ok: true })
+    expect(await update({ kind: 'steer' })).toMatchObject({ ok: true })
+    expect(await send('Last turn', 'queue')).toMatchObject({ ok: true })
+    expect(agent.inbox.nextStep).toHaveLength(3)
+    expect(agent.inbox.nextTurn).toHaveLength(2)
+    expect(requests).toHaveLength(3)
+  } finally {
+    releaseRead()
+  }
   await agent.whenIdle()
   const end = agent.session.snapshotEvents().findLast(event => event.type === 'turn/end')
   expect(end?.data.reason).toEqual({ kind: 'completed' })
-  expect(requests).toHaveLength(4)
+  expect(requests).toHaveLength(6)
+  const usersAt = (index: number) => requests[index]?.messages.filter(m => m.role === 'user').map(m => m.content)
+  const steering = usersAt(3)?.slice(-3)
+  expect(steering).toEqual(expect.arrayContaining(['First steer', 'Second steer', 'Promoted steer']))
+  expect(usersAt(4)?.at(-1)).toBe('Next turn')
+  expect(usersAt(5)?.slice(-2)).toEqual(['Next turn', 'Last turn'])
+  expect(usersAt(5)).not.toContain('Discard this')
+  expect(usersAt(5)).not.toContain('Before edit')
+  expect(agent.inbox.nextTurn).toHaveLength(0)
+  expect(agent.inbox.nextStep).toHaveLength(0)
+  expect(await send('First steer', 'steer', first)).toMatchObject({ ok: true })
+  await agent.whenIdle()
   expect(requests[2]?.tools?.map(tool => tool.function.name)).toContain('read')
   expect(JSON.stringify(requests[2])).not.toContain(marker)
   for (const input of requests.slice(2, 4)) {
@@ -148,10 +189,10 @@ it.skipIf(webSnapshotMode() === 'record')('admits manual Chat and a Standard too
   expect(agent.session.deriveMessages().at(-1)).toMatchObject({ role: 'assistant' })
   agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Automatic' }], source: { kind: 'user' } }))
   await agent.whenIdle()
-  expect(requests).toHaveLength(4)
+  expect(requests).toHaveLength(6)
   expect(await prompt(sessionId)).toMatchObject({ ok: true })
   await agent.whenIdle()
-  expect(requests).toHaveLength(5)
+  expect(requests).toHaveLength(7)
   expect(agent.session.deriveMessages().slice(0, history.length)).toEqual(history)
   expect(ctx.agentDefaultModel.currentSelection()).toEqual(prior)
 })

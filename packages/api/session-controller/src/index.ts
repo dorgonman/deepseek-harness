@@ -322,7 +322,7 @@ export class SessionController extends TypertRemoteService {
    */
   @Remote('updateQueue')
   updateQueue(request: SessionUpdateQueueRequest): Promise<SessionUpdateQueueValue> {
-    return this.commands.updateQueue(request)
+    return this.commands.updateQueue(request, this.ctx.invocation?.peer.principal.kind === 'owner')
   }
 
   /**

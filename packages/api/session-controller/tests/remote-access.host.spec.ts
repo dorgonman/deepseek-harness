@@ -14,7 +14,8 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import TypertGatewayService from '@deepseek-ai/dsh-api-gateway'
 import type { RemoteAccessBinding, RemoteAccessRole } from '@deepseek-ai/dsh-api-remote-access'
-import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, type GenerateOptions, type StreamChunk, type UserMessage } from '@deepseek-ai/dsh-llm'
+import { MockAdapter, textResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { remoteMethods, type PeerId, type PeerScope, type Principal, type RemoteInvocation } from '@deepseek-ai/dsh-typert-protocol'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
@@ -248,6 +249,75 @@ describe('Session Controller access', () => {
     expect(await projected(guest)).toBe(SHARED)
     abort.abort()
     await Promise.all([guest.return?.(), owner.return?.()])
+  })
+
+  it('admits only fresh owner text into an active foreground turn and keeps later turns separate', async () => {
+    const { ctx, shared, hidden, as } = await harness()
+    const selection = { provider: 'foreground', model: 'tools' }
+    const started = Promise.withResolvers<undefined>()
+    const resume = Promise.withResolvers<undefined>()
+    const grants: boolean[] = []
+    const adapter = new class extends MockAdapter {
+      override modelForegroundTools(): boolean { return true }
+      override async listModels() { return [{ provider: selection.provider, id: selection.model, name: 'Tools' }] }
+      override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+        grants.push(ctx.bail('llm/manual-chat', options) === true)
+        grants.push(ctx.bail('llm/manual-chat', options) === true)
+        started.resolve(undefined)
+        await resume.promise
+        yield* super.stream(options)
+      }
+    }([textResponse('one'), textResponse('two'), textResponse('three')])
+    ctx.effect(() => ctx.llm.registerAdapter([selection.provider], adapter))
+    const send = (id: string, mode: 'steer' | 'queue', principal: Principal = OWNER, sessionId = SHARED) =>
+      as(principal, 'prompt').sessionController.prompt({
+        sessionId, mode, requestId: brandString<SessionRequestId>(id), content: [{ type: 'text', text: id }],
+      }, new AbortController().signal)
+    await as(OWNER, 'selectModel').sessionController.selectModel({ sessionId: SHARED, ...selection, persistDefault: false })
+    hidden.model.select(selection)
+    const denied = { code: 'session/foreground-selection-required' }
+    await expect(send('other', 'queue', OWNER, PRIVATE)).rejects.toMatchObject(denied)
+    await send('start', 'queue')
+    let removed: UserMessage | undefined
+    await Promise.race([started.promise, shared.whenIdle()])
+    try {
+      expect(shared.status).toBe('running')
+      await expect(send('guest', 'steer', GUEST)).rejects.toMatchObject(denied)
+      await expect(send('guest', 'queue', GUEST)).rejects.toMatchObject(denied)
+      await send('drop', 'queue')
+      removed = shared.inbox.nextTurn[0]
+      if (removed === undefined) throw new Error('Missing queued owner message')
+      const pending = { sessionId: SHARED, itemId: removed.id }
+      await expect(as(GUEST, 'updateQueue').sessionController.updateQueue({
+        ...pending, action: { kind: 'edit', content: [{ type: 'text', text: 'guest edit' }] },
+      })).rejects.toMatchObject({ code: 'remote-access/denied' })
+      await as(OWNER, 'updateQueue').sessionController.updateQueue({ ...pending, action: { kind: 'remove' } })
+      await send('drop', 'queue')
+      expect(shared.inbox.nextTurn).toHaveLength(0)
+      await send('later', 'queue')
+      // Choosing the active model again must not revoke the queued message or the live tool turn.
+      await as(OWNER, 'selectModel').sessionController.selectModel({ sessionId: SHARED, ...selection, persistDefault: false })
+      await Promise.all([send('now', 'steer'), send('now', 'steer')])
+      await send('also-now', 'steer')
+      expect(shared.inbox.nextStep).toHaveLength(2)
+      expect(shared.inbox.nextTurn).toHaveLength(1)
+      expect(grants).toEqual([true, false])
+    } finally {
+      resume.resolve(undefined)
+      await shared.whenIdle()
+    }
+    expect(grants).toEqual([true, false, true, false, true, false])
+    expect(adapter.requests).toHaveLength(3)
+    const messages = shared.session.deriveMessages().filter(m => m.role === 'user' && m.source.kind === 'user')
+    expect(messages.map(m => m.content)).toEqual(['start', 'now', 'also-now', 'later'].map(text => [{ type: 'text', text }]))
+    await send('now', 'queue')
+    await shared.whenIdle()
+    // A removed occurrence cannot be reused by automation, even with its original RPC identity.
+    shared.followup(removed)
+    await shared.whenIdle()
+    expect(shared.session.snapshotEvents().findLast(e => e.type === 'turn/end')?.data.reason.kind).toBe('blocked')
+    expect(grants).toHaveLength(6)
+    expect(adapter.requests).toHaveLength(3)
   })
 
   it('records a non-owner caller on the prompt source and leaves owner sources unchanged', async () => {
