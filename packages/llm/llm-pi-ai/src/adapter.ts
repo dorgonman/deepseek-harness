@@ -639,7 +639,8 @@ export class PiAiAdapter extends LlmAdapter {
   ): Promise<StreamChunk> {
     if (chunk.reason.kind === 'error') {
       const failure = chunk.reason.failure
-      if (!['SERVER', 'PI_AI_ERROR', 'TRANSPORT', 'INVALID_REQUEST'].includes(failure.code)) return chunk
+      if (!['SERVER', 'PI_AI_ERROR', 'TRANSPORT', 'INVALID_REQUEST'].includes(failure.code)
+        && !(partial && failure.code === 'TIMEOUT')) return chunk
       // LiteLLM can return the same HTTP status for a broken stream and a
       // model refusal. Only a fresh native receipt identifies the latter.
       const data = active && await this.observation(snapshot, signal)
@@ -716,6 +717,7 @@ export class PiAiAdapter extends LlmAdapter {
     const streamIdleTimeoutMs = manualTimeout ?? profile.streamIdleTimeoutMs
     using watchdog = idleWatchdog(upstream, streamIdleTimeoutMs, 'LLM_STREAM_IDLE_TIMEOUT')
     let active: ActiveKinfRequest | undefined
+    let partial = false
 
     try {
       const containsImage = options.messages.some(message => contentHasImage(message.content))
@@ -792,7 +794,6 @@ export class PiAiAdapter extends LlmAdapter {
       const chunks = toStreamChunks(events, model.contextWindow, options.signal, model.id, digest, () => lastResponse)
       const iterator = chunks[Symbol.asyncIterator]()
       let exhausted = false
-      let partial = false
       try {
         while (true) {
           const result = await watchdog.next(iterator)
@@ -819,7 +820,9 @@ export class PiAiAdapter extends LlmAdapter {
       }
     } catch (error: unknown) {
       if (timeoutOf(watchdog.signal, 'LLM_STREAM_IDLE_TIMEOUT') !== undefined) {
-        throw new LlmError(`pi-ai stream idle timeout after ${streamIdleTimeoutMs}ms`, 'TIMEOUT', { cause: error })
+        const message = `pi-ai stream idle timeout after ${streamIdleTimeoutMs}ms`
+        if (partial) throw LlmError.fromFailure({ message, code: 'KINF_RESPONSE_INTERRUPTED' }, { cause: error })
+        throw new LlmError(message, 'TIMEOUT', { cause: error })
       }
       if (options.signal?.aborted) {
         throw new LlmError('pi-ai request aborted by caller', 'ABORTED', { cause: error })

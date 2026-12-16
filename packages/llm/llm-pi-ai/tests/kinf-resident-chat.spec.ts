@@ -321,6 +321,50 @@ it.each([
   expect(await ctx.llm.requestProgress(sessionId, new AbortController().signal)).toBeNull()
 })
 
+it.each([
+  [false, 'TIMEOUT'],
+  [true, 'KINF_RESPONSE_INTERRUPTED'],
+] as const)('keeps the original idle deadline without replaying partial KINF output (%s)', async (partial, code) => {
+  const ingress = await mockServer([{ holdOpen: true, events: partial ? textEvents.slice(0, 2) : [] }])
+  vi.stubEnv('KINF_CHAT_FIXTURE_KEY', 'synthetic-ingress')
+  const ctx = new Context()
+  const controller = new AbortController()
+  onTestFinished(async () => {
+    vi.useRealTimers()
+    controller.abort()
+    await ctx.fiber.dispose()
+  })
+  await ctx.plugin(LlmRuntime)
+  await ctx.plugin(PiAi, { providers: {
+    'kinf-litellm': {
+      api: 'openai-completions', baseURL: ingress.url + '/v1', apiKeyEnv: 'KINF_CHAT_FIXTURE_KEY', streamIdleTimeoutMs: 500,
+      models: [{ id: MODEL, contextWindow: CONTEXT_WINDOW, maxTokens: OUTPUT_CAP, input: ['text'] }],
+    },
+  } })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const output = Promise.withResolvers<undefined>()
+  const pending = (async () => {
+    const chunks: StreamChunk[] = []
+    for await (const chunk of ctx.llm.stream({
+      provider: 'kinf-litellm', model: MODEL, sessionId: SessionId('idle-watch'), signal: controller.signal,
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'test' }] }],
+    })) {
+      chunks.push(chunk)
+      if (chunk.type === 'text-delta' && chunk.text === 'hello') output.resolve(undefined)
+    }
+    return chunks
+  })()
+  await ingress.requestReceived
+  if (partial) await output.promise
+  await vi.advanceTimersByTimeAsync(500)
+  vi.useRealTimers()
+  const chunks = await pending
+  expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'error', failure: { code } } })
+  await ingress.responseClosed
+  expect(ingress.paths).toEqual(['/v1/chat/completions'])
+  expect(ingress.closedResponses).toBe(1)
+})
+
 it('correlates a queued chat before the first byte and retires only the caller’s observation', async () => {
   const ingress = await mockServer([{ holdOpen: true }])
   const observer = await kinfServer(() => {
