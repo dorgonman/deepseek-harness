@@ -192,6 +192,8 @@ Initial prompt text and active tools use pi-ai's `Context.systemPrompt` and `Con
 
 KINF progress is on by default when the deployment pairs the `kinf-litellm` Chat Completions route with the `kinf-resident-summary` loopback observer. For ordinary Session requests to a KINF Auto selector or chat recipe, the adapter sends a random 128-bit identifier in `extra_headers.X-Request-ID` to the configured LiteLLM endpoint for forwarding to KINF. It generates a fresh ID for each submission independently of the Session ID. An existing request ID or `extra_headers` takes precedence.
 
+These submissions also carry `extra_headers.X-Kinf-Prompt-Scope`. Deploy a Gateway that accepts the header before upgrading the adapter. The proxy can correlate calls to the same endpoint and model in one Session during the adapter’s lifetime. The adapter computes the value with an ephemeral HMAC key and keeps no Session map for it. A static header with this name fails before submission. Resident compaction omits it.
+
 The Host reads `/v1/observations` from the configured loopback gateway with the observer’s own credential. The catalog can reuse a measurement lookup for 30 seconds. While a visible Chat waits, its owner can read the matched phase and aggregate counts. The in-flight mapping ends with the request. A verified delivery can retain the serving identity and phase timings with the assistant reply in local Session history. Deleting that history also removes those saved fields. Live ranks stay out of the transcript.
 
 On a failed KINF Chat request, the adapter can make one final observation. A fresh, delivered failure for the same request, host, and model identifies rejected tool arguments (`KINF_TOOL_ARGUMENTS_REJECTED`). If the stream breaks after nonempty text, reasoning, or tool argument deltas, the Session reports `KINF_RESPONSE_INTERRUPTED` unless the receipt confirms a rejection. The default policy stops on either code. Check the original attempt before resubmitting. [Migration guide](../../../docs/upgrade-guide/v0.3.0-rc.1/kinf-terminal-failures/guide.md)
@@ -298,7 +300,7 @@ Generated content affects later inputs only after the loop records it. pi-ai fol
 
 #### KV Cache effect
 
-Recorded response content appends to the next request and does not invalidate its earlier reusable prefix. Unrecorded transport metadata and usage accounting do not affect cache identity.
+Recorded response content appends to the next request. KINF can reuse an exact prefix on the same worker across tool results, steering and subsequent turns. The prompt scope lets KINF compare callers without binding future model placement. Replacing the adapter rotates the scope. Usage accounting does not affect the prefix.
 
 ## Known Limitations and Deferred Work
 
