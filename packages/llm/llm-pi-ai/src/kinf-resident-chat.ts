@@ -405,17 +405,18 @@ export interface KinfSnapshot {
 }
 
 /**
- * Read the completed job behind a LiteLLM response without consulting current residency.
+ * Read a delivered outcome behind a LiteLLM response without consulting current residency.
  * @param snapshot - locally authenticated host observation.
  * @param id - response ID carried through the gateway stream.
  * @param started - local timestamp immediately before the SDK call.
+ * @param state - the required generation outcome, independent of HTTP delivery.
  * @returns the exact delivered job when serving identity matches.
  */
-export function deliveredKinfJob(snapshot: KinfSnapshot, id: string, started: number): JsonObject | undefined {
+export function deliveredKinfJob(snapshot: KinfSnapshot, id: string, started: number, state: 'completed' | 'failed' = 'completed'): JsonObject | undefined {
   const { host } = snapshot
   const matches = snapshot.jobs.filter(job => job?.request_id === id)
   const job = matches[0]
-  if (matches.length !== 1 || job?.id !== id || job.state !== 'completed' || job.generation_complete !== true
+  if (matches.length !== 1 || job?.id !== id || job.state !== state || job.generation_complete !== true
     || job.delivery_state !== 'delivered' || !whole(job.accepted_at_unix_ms) || job.accepted_at_unix_ms < started || job.accepted_at_unix_ms > Date.now()) return undefined
   const served = object(job.served_identity)
   if (served?.mode !== 'mservice' || served.instance !== host.instance || served.host_generation !== host.host_generation

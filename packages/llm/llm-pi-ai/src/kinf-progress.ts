@@ -1,7 +1,7 @@
 /** Project the managed host's read-only observations into bounded, display-only measurements. */
 import { randomBytes } from 'node:crypto'
 import type { ModelLatencySample, ModelPerformance, ModelRequestProgress, ModelWorkload } from '@deepseek-ai/dsh-llm'
-import type { KinfSnapshot } from './kinf-resident-chat.ts'
+import { deliveredKinfJob, type KinfSnapshot } from './kinf-resident-chat.ts'
 
 type Fields = Record<string, unknown>
 const nodeName = /^[a-z][a-z0-9-]{0,62}$/
@@ -106,6 +106,25 @@ export function kinfMeasurements(snapshot: KinfSnapshot): Map<string, ModelPerfo
 export function kinfRequestId(): string {
   const bytes = randomBytes(16)
   return 'kinf-' + bytes.readBigUInt64BE(0).toString() + '-' + bytes.readBigUInt64BE(8).toString()
+}
+
+/**
+ * Confirm a generated tool refusal without interpreting proxy message text.
+ * @param observation - authenticated host snapshot.
+ * @param request - the submitting Session's in-flight Chat request.
+ * @returns whether the exact model delivered a tool argument refusal.
+ */
+export function kinfRejectedTool(
+  observation: KinfSnapshot,
+  request: { readonly id: string; readonly model: string; readonly started: number },
+): boolean {
+  const node = freshNode(observation)
+  if (!node) return false
+  const job = deliveredKinfJob(observation, request.id, request.started, 'failed')
+  return job?.failure_code === 'invalid_tool_arguments'
+    && typeof observation.observedAt === 'number' && typeof job.accepted_at_unix_ms === 'number'
+    && observation.observedAt >= job.accepted_at_unix_ms
+    && (request.model === job.model || request.model === 'auto@auto' || request.model === 'auto@' + node)
 }
 
 /** Display only a fresh, unique, request-bound reading. A missing job does not imply queue admission.
