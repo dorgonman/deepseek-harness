@@ -75,6 +75,7 @@ import { deliveredKinfJob, type KinfResidentTiming, observeKinfResident, prepare
 import { kinfMeasurements, kinfProgress, kinfRejectedTool, kinfRequestId, kinfTimings } from './kinf-progress.ts'
 import { conversationUpdates, createModels, getSupportedThinkingLevels } from './models.ts'
 import { toStreamChunks } from './stream.ts'
+import { omitOpenAICompletionsReasoningFields } from './reasoning-replay.ts'
 import { bindThinkingToPrefix } from './prefix-binding.ts'
 import type { PrefixDigests } from './prefix-binding.ts'
 import type { PiAiRequestHeaderContext } from './types.ts'
@@ -736,7 +737,7 @@ export class PiAiAdapter extends LlmAdapter {
         this.config.onReplayDegrade?.({ provider: options.provider, model: options.model, reason })
       }
       const prefixDigests: PrefixDigests = new Map()
-      const converted = attachments === undefined
+      const convertedHistory = attachments === undefined
         ? toPiContext(request, undefined, onReplayDegrade, updates.systemPromptUpdate === 'in-history', prefixDigests)
         : await toPiContext({ ...request, signal: watchdog.signal }, {
           attachments,
@@ -746,6 +747,13 @@ export class PiAiAdapter extends LlmAdapter {
           imageOffloadCountQuantum: profile.imageOffloadCountQuantum,
           requestImagePolicy: resolveImageRequestBudget(model, profile),
         }, onReplayDegrade, updates.systemPromptUpdate === 'in-history', prefixDigests)
+      // Some non-reasoning Chat Completions endpoints stream reasoning_content
+      // but reject it on input. A route that transports thinking as text
+      // already keeps it out of that field and keeps pi-ai's conversion.
+      const converted = model.api === 'openai-completions' && !model.reasoning
+        && (model as Model<'openai-completions'>).compat?.requiresThinkingAsText !== true
+        ? omitOpenAICompletionsReasoningFields(convertedHistory)
+        : convertedHistory
       const manualThinking = model.reasoning && reasoning !== undefined && reasoning !== 'off'
         && (model as Model<'anthropic-messages'>).compat?.forceAdaptiveThinking !== true
       const { context, digest } = bindThinkingToPrefix(converted, model.api, prefixDigests, manualThinking, (count) => {
