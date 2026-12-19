@@ -45,7 +45,9 @@ import { randomUUID } from 'node:crypto'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import BasicCompactionEngine from '@deepseek-ai/dsh-compaction-basic'
 import { BlockAssembler, LlmAttemptId, LlmError } from '@deepseek-ai/dsh-llm'
-import type { ContentBlock, GenerateOptions, Message, RequestMessage, ResidentCallBinding, TokenUsage } from '@deepseek-ai/dsh-llm'
+import type {
+  ContentBlock, GenerateOptions, LlmRequestAdmission, Message, RequestMessage, ResidentCallBinding, TokenUsage,
+} from '@deepseek-ai/dsh-llm'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 import type {} from '@deepseek-ai/dsh-token-meter'
 import { resolveTargetPolicy } from './config.ts'
@@ -111,6 +113,8 @@ class SplitBudget {
  * child, and a transport retry that ultimately fails are all counted.
  */
 class DispatchAccounting {
+  /** One invocation, including planned chunks that fail before admission. */
+  readonly summaryId = randomUUID()
   /** Provider dispatches actually started; a transport retry is a second dispatch. */
   dispatches = 0
   /** Leaves that returned complete, nonempty summary text. */
@@ -119,6 +123,86 @@ class DispatchAccounting {
   splits = 0
   /** Subset of splits triggered by incomplete output, not input refusal. */
   truncationSplits = 0
+}
+
+type DispatchDecision = 'leaf' | 'split' | 'retry' | 'stop' | 'split_limit' | 'truncation_limit'
+  | 'unsplittable' | 'resident_one_shot' | 'retry_failed' | 'cancelled'
+
+type AdmissionObservers = Map<LlmAttemptId, (receipt: LlmRequestAdmission) => void>
+
+// Observations can be emitted by other plugins. Never log arbitrary correlation strings.
+function isDispatchId(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value)
+}
+
+function tokenCount(value: number | undefined): number | undefined {
+  return value !== undefined && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+}
+
+/** One stream call, including a refusal with no generation or a failure before pricing. */
+class DispatchTrace {
+  private admissions = 0
+  private admission?: {
+    requestId: string
+    verdict: LlmRequestAdmission['verdict']
+    admissionMs: number
+    pricedInputTokens: number | undefined
+  }
+  private elapsedMs = 0
+  private finish?: string
+  private usage: TokenUsage | undefined
+
+  constructor(private readonly ctx: Context, private readonly ids: {
+    summaryId: string
+    dispatch: number
+    attemptId: LlmAttemptId
+    parentAttemptId: LlmAttemptId | undefined
+    retry: boolean
+  }) {}
+
+  async collect(options: GenerateOptions, observers: AdmissionObservers): Promise<BlockAssembler> {
+    const assembler = new BlockAssembler()
+    const { sessionId } = options
+    const started = performance.now()
+    observers.set(this.ids.attemptId, (receipt) => {
+      if (receipt.sessionId !== sessionId) return
+      this.admissions++
+      const { requestId, verdict } = receipt
+      if (!isDispatchId(requestId) || !['accepted', 'refused', 'unverified'].includes(verdict)) return
+      this.admission = {
+        requestId, verdict, admissionMs: Math.round(performance.now() - started),
+        pricedInputTokens: tokenCount(receipt.price?.inputTokens),
+      }
+    })
+    try {
+      for await (const chunk of this.ctx.llm.stream(options, this.ids.attemptId)) {
+        assembler.push(chunk)
+        if (chunk.type === 'finish') {
+          const { kind } = chunk.reason
+          this.finish = ['stop', 'tool-calls', 'max-tokens', 'aborted', 'error'].includes(kind) ? kind : 'other'
+        }
+      }
+      return assembler
+    } finally {
+      this.elapsedMs = Math.round(performance.now() - started)
+      this.usage = assembler.usage
+      observers.delete(this.ids.attemptId)
+    }
+  }
+
+  report(outcome: ChunkFailureKind | 'success' | 'empty', decision: DispatchDecision): void {
+    // The runtime can signal abort even when the normalized failure lost its AbortError name.
+    const terminal = outcome === 'unknown' && this.finish === 'aborted' ? 'cancelled' : outcome
+    try {
+      this.ctx.logger.debug('compaction: hybrid dispatch result ' + JSON.stringify({
+        ...this.ids, admissions: this.admissions, ...this.admissions === 1 ? this.admission : {},
+        elapsedMs: this.elapsedMs, finish: this.finish, outcome: terminal, decision,
+        outputTokens: tokenCount(this.usage?.outputTokens), cacheReadTokens: tokenCount(this.usage?.cacheReadTokens),
+      }))
+    } catch (_logError) {
+      // Diagnostics cannot turn a delivered summary into a failed dispatch or trigger a retry.
+    }
+  }
 }
 
 /** One dispatched summary chunk, kept for the logger and the checkpoint receipt. */
@@ -318,9 +402,15 @@ function withoutPriorIndex(input: SummarizationInput): SummarizationInput {
 /** Summarizes turn-aligned chunks and commits a checkpoint after every required call succeeds. */
 export default class HybridCompactionEngine extends BasicCompactionEngine {
   private readonly recall?: Promise<ProjectionHandle<RecallState>>
+  private readonly observers: AdmissionObservers = new Map()
 
   constructor(ctx: Context, config: BasicCompactionConfig = {}) {
     super(ctx, config)
+    // One listener for the engine. Retries reuse the attempt ID but never overlap.
+    ctx.on('llm/request-admission', (receipt) => {
+      if (receipt.purpose !== 'compaction' || receipt.attemptId === undefined) return
+      this.observers.get(receipt.attemptId)?.(receipt)
+    })
     if (this.config.toolRecall) {
       this.recall = this.ctx.sessionProjections.register(recallProjection)
       const tool = recallTool(this.recall)
@@ -510,6 +600,7 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
    * @param splitBudget - the one split allowance shared by this compaction invocation.
    * @param accounting - exact dispatch counters shared by the whole invocation.
    * @param signal - current turn cancellation.
+   * @param parentAttemptId - chunk that split to produce this child, absent on planned chunks.
    * @returns the emitted text blocks, summed usage, and the split descendants.
    */
   private async dispatchChunks(
@@ -520,6 +611,7 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
     splitBudget: SplitBudget,
     accounting: DispatchAccounting,
     signal: AbortSignal | undefined,
+    parentAttemptId?: LlmAttemptId,
   ): Promise<{ blocks: ContentBlock[]; usage: TokenUsage | undefined; chunks: HybridSummaryChunk[] }> {
     // Check cancellation before initial dispatch
     if (signal?.aborted) {
@@ -527,14 +619,17 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
     }
 
     const attemptId = LlmAttemptId(randomUUID())
-    const attempt = async (part: RequestMessage[]): Promise<{ blocks: ContentBlock[]; usage: TokenUsage | undefined }> => {
+    const start = (retry: boolean) => new DispatchTrace(this.ctx, {
+      summaryId: accounting.summaryId, dispatch: ++accounting.dispatches, attemptId, parentAttemptId, retry,
+    })
+    const attempt = async (trace: DispatchTrace): Promise<{ blocks: ContentBlock[]; usage: TokenUsage | undefined }> => {
       // The identical construction is used by the first dispatch and the
       // transport retry, so the retry request is byte-for-byte the same
       // provider, model, rendered messages, cap, session, and purpose.
       const options: GenerateOptions = {
         provider: target.provider,
         model: target.model,
-        messages: [...part, INSTRUCTION_MESSAGE],
+        messages: [...messages, INSTRUCTION_MESSAGE],
         // Tools and tool history stay off the auxiliary request: a resident
         // native route accepts message roles only, and the summary is text.
         maxTokens,
@@ -543,11 +638,7 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
         ...target.binding === undefined ? {} : { residentBinding: target.binding },
         ...signal === undefined ? {} : { signal },
       }
-      // Count the dispatch before awaiting the stream: a refusal, transport
-      // drop, or synchronous adapter throw is still a real attempt.
-      accounting.dispatches += 1
-      const assembler = new BlockAssembler()
-      for await (const chunk of this.ctx.llm.stream(options, attemptId)) assembler.push(chunk)
+      const assembler = await trace.collect(options, this.observers)
       const error = finishError(assembler)
       if (error !== undefined) throw error
       return { blocks: assembler.blocks(), usage: assembler.usage }
@@ -555,32 +646,35 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
 
     let result: { blocks: ContentBlock[]; usage: TokenUsage | undefined }
     let attempts = 1
+    let trace = start(false)
     try {
-      result = await attempt(messages)
+      result = await attempt(trace)
     } catch (error: unknown) {
       const kind = classifyChunkFailure(error)
       switch (kind) {
         case 'cancelled':
         case 'auth_error':
         case 'unknown':
-          // Not a content problem; propagate without retry or split.
+          trace.report(kind, 'stop')
           throw error
 
         case 'transport_error': {
-          if (target.binding) throw error // Delivery may already have consumed the one-shot quote.
-          // Connection dropped after generation started.  The content fits the
-          // window; retry the same chunk once without splitting.
-          // Check cancellation before retry
+          if (target.binding) {
+            // Delivery may already have consumed the one-shot quote.
+            trace.report(kind, 'resident_one_shot')
+            throw error
+          }
           if (signal?.aborted) {
+            trace.report(kind, 'cancelled')
             throw new Error('AbortError', { cause: signal.reason })
           }
+          trace.report(kind, 'retry')
           attempts = 2
+          trace = start(true)
           try {
-            result = await attempt(messages)
+            result = await attempt(trace)
           } catch (retryError: unknown) {
-            // Second attempt failed; throw the latest error (which may be a
-            // terminal AUTH or cancellation) rather than the first transport
-            // error, so callers see the actual terminal state.
+            trace.report(classifyChunkFailure(retryError), 'retry_failed')
             throw retryError
           }
           break
@@ -589,28 +683,36 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
         case 'context_refusal':
         case 'output_truncated': {
           if (splitBudget.remaining <= 0) {
+            trace.report(kind, 'split_limit')
             throw new ChunkIrresolvableError(kind, messages.length, accounting.dispatches, splitBudget.limit)
           }
           // A short input can still exhaust the output cap. Preserve MAX_TOKENS
           // and the dispatch count rather than bisecting down to tiny excerpts.
-          if (kind === 'output_truncated' && accounting.truncationSplits >= this.config.maxTruncationSplits) throw error
+          if (kind === 'output_truncated' && accounting.truncationSplits >= this.config.maxTruncationSplits) {
+            trace.report(kind, 'truncation_limit')
+            throw error
+          }
           const parts = splitChunk(messages)
-          if (parts === undefined) throw error
+          if (parts === undefined) {
+            trace.report(kind, 'unsplittable')
+            throw error
+          }
           splitBudget.consume()
           accounting.splits += 1
           if (kind === 'output_truncated') accounting.truncationSplits += 1
+          trace.report(kind, 'split')
           // Check cancellation before each split child dispatch
           if (signal?.aborted) {
             throw new Error('AbortError', { cause: signal.reason })
           }
           const left = await this.dispatchChunks(
-            agent, target, parts[0], maxTokens, splitBudget, accounting, signal,
+            agent, target, parts[0], maxTokens, splitBudget, accounting, signal, attemptId,
           )
           if (signal?.aborted) {
             throw new Error('AbortError', { cause: signal.reason })
           }
           const right = await this.dispatchChunks(
-            agent, target, parts[1], maxTokens, splitBudget, accounting, signal,
+            agent, target, parts[1], maxTokens, splitBudget, accounting, signal, attemptId,
           )
           return {
             blocks: [...left.blocks, ...right.blocks],
@@ -635,8 +737,10 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
     // One empty leaf must not be hidden by another successful leaf.
     const textBlocks = result.blocks.filter((block): block is Extract<ContentBlock, { type: 'text' }> => block.type === 'text')
     if (!textBlocks.some(block => block.text.trim().length > 0)) {
+      trace.report('empty', 'stop')
       throw new Error('hybrid compaction: leaf chunk produced no summary text')
     }
+    trace.report('success', 'leaf')
     accounting.successfulLeaves += 1
     return {
       ...result,

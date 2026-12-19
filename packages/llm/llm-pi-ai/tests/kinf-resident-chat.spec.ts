@@ -12,7 +12,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as PiAi from '../src/index.ts'
-import { prepareKinfResidentChat } from '../src/kinf-resident-chat.ts'
+import { type KinfResidentTiming, prepareKinfResidentChat } from '../src/kinf-resident-chat.ts'
 import { assemble } from './assemble.ts'
 import { closeMockServers, mockServer, textEvents } from './mock-server.ts'
 
@@ -119,12 +119,12 @@ function countReply(receipt = countReceipt()): Reply {
   return id => json({ request_contract: CONTRACT, accepted: false, started: false, count: receipt }, id)
 }
 
-function generationReply(inputTokens = EXACT_INPUT, identity = servingIdentity): Reply {
+function generationReply(inputTokens = EXACT_INPUT, identity = servingIdentity, timings?: unknown, finish = 'stop'): Reply {
   return id => json({
-    request_contract: CONTRACT, accepted: true, started: true, served_identity: identity,
+    request_contract: CONTRACT, accepted: true, started: true, served_identity: identity, timings,
     id, object: 'chat.completion', model: MODEL, generation: bound.host_generation,
     engine_generation: bound.resident_generation,
-    choices: [{ index: 0, message: { role: 'assistant', content: 'fixture summary' }, finish_reason: 'stop' }],
+    choices: [{ index: 0, message: { role: 'assistant', content: 'fixture summary' }, finish_reason: finish }],
     usage: {
       prompt_tokens: inputTokens, completion_tokens: 4, total_tokens: inputTokens + 4,
       prompt_tokens_details: { cached_tokens: 11 },
@@ -523,6 +523,64 @@ it('admits the exact resident window and sends the counted projection under its 
   expect(JSON.stringify(admissions)).not.toContain('Runtime context')
 })
 
+function expectTiming(timing: KinfResidentTiming, requestId: string, queueMs?: number) {
+  const { observationMs, countMs, pricedMs, ...fields } = timing
+  for (const elapsed of [observationMs, countMs, pricedMs]) {
+    expect(Number.isSafeInteger(elapsed)).toBe(true)
+    expect(elapsed).toBeGreaterThanOrEqual(0)
+  }
+  expect(fields).toStrictEqual({ requestId, ...queueMs === undefined ? {} : { queueMs } })
+}
+
+it('logs only verified resident timings against the priced request, including a truncated completion', async () => {
+  const timings = { queue_ms: 7, ttft_ms: null, decode_ms: null, extra: API_KEY }
+  const server = await kinfServer(observationReply(), countReply(), generationReply(EXACT_INPUT, servingIdentity, timings, 'length'))
+  const ctx = await harness(server.url)
+  const prefix = 'llm-pi-ai: resident compaction timing '
+  const defaults: string[] = []
+  const lines: string[] = []
+  ctx.logger.exporter({ export: ({ args }) => { defaults.push(String(args[0])) } })
+  ctx.logger.exporter({
+    levels: { default: 3 },
+    export: ({ type, args }) => {
+      if (type === 'debug' && String(args[0]).startsWith(prefix)) lines.push(String(args[0]))
+    },
+  })
+  const result = await assemble(ctx, request())
+  expect(result.finish).toEqual({ kind: 'max-tokens' })
+  expect(server.paths).toEqual([OBSERVE, COUNT, PRICED])
+  expect(defaults.some(line => line.startsWith(prefix))).toBe(false)
+  expect(lines).toHaveLength(1)
+  const timing = JSON.parse(lines[0]!.slice(prefix.length)) as KinfResidentTiming
+  expectTiming(timing, String(server.headers[2]?.['x-request-id']), 7)
+})
+
+it.each([undefined, null, '42', -1, 0.5, 2001, 0])('retains only a bounded native queue duration (%s)', async (queue_ms) => {
+  const timing = vi.fn<(result: KinfResidentTiming) => void>()
+  const server = await kinfServer(observationReply(), countReply(), generationReply(EXACT_INPUT, servingIdentity, { queue_ms }))
+  const priced = await prepareKinfResidentChat(request(), route(server.url), timing)
+  expect((await collect(priced.stream(GENERATION_REQUEST_ID))).at(-1)).toEqual({ type: 'finish', reason: { kind: 'stop' } })
+  expect(timing).toHaveBeenCalledTimes(1)
+  expectTiming(timing.mock.calls[0]![0], GENERATION_REQUEST_ID, queue_ms === 0 ? 0 : undefined)
+})
+
+it('omits timing diagnostics for opaque caller-supplied request labels', async () => {
+  const timing = vi.fn()
+  const server = await kinfServer(observationReply(), countReply(), generationReply())
+  const priced = await prepareKinfResidentChat(request(), route(server.url), timing)
+  const chunks = await collect(priced.stream(ProviderRequestId('synthetic-label')))
+  expect(chunks.at(-1)).toEqual({ type: 'finish', reason: { kind: 'stop' } })
+  expect(timing).not.toHaveBeenCalled()
+})
+
+it('delivers a priced result once even when timing diagnostics fail', async () => {
+  const server = await kinfServer(observationReply(), countReply(), generationReply())
+  const priced = await prepareKinfResidentChat(request(), route(server.url), () => { throw new Error('log failed') })
+  const chunks = await collect(priced.stream(GENERATION_REQUEST_ID))
+  expect(chunks.at(-1)).toEqual({ type: 'finish', reason: { kind: 'stop' } })
+  expect(server.paths).toEqual([OBSERVE, COUNT, PRICED])
+})
+
 it('reopens a JSONL session with priced accept and refusal receipts linked to their attempts', async () => {
   const server = await kinfServer(
     observationReply(), countReply(), generationReply(), observationReply(), countReply(countReceipt(EXACT_INPUT + 1)),
@@ -774,9 +832,11 @@ it('discards successful HTTP text from a different served resident generation', 
   const server = await kinfServer(observationReply(), countReply(), generationReply(EXACT_INPUT, {
     ...servingIdentity, resident_generation: 'late-other-resident',
   }))
-  const priced = await prepareKinfResidentChat(request(), route(server.url))
+  const timing = vi.fn()
+  const priced = await prepareKinfResidentChat(request(), route(server.url), timing)
   const iterator = priced.stream(GENERATION_REQUEST_ID)[Symbol.asyncIterator]()
   await expect(iterator.next()).rejects.toThrow()
+  expect(timing).not.toHaveBeenCalled()
   expect(server.paths).toEqual([OBSERVE, COUNT, PRICED])
 })
 

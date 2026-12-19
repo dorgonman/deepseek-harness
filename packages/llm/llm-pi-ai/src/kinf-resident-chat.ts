@@ -498,13 +498,25 @@ function readCompletion(
   }
 }
 
+/** Client round trips for a verified completion. Only queueMs comes from KINF. */
+export interface KinfResidentTiming {
+  readonly requestId: ProviderRequestId
+  readonly observationMs: number
+  readonly countMs: number
+  readonly pricedMs: number
+  readonly queueMs?: number
+}
+
 /**
  * Measure a frozen native request, then bind its sole generation to that receipt.
  * @param options - resolved text compaction request with an explicit completion cap.
  * @param route - exact configured listener, model context, and scoped credential.
+ * @param onTiming - optional synchronous observer for the verified generation, including truncation.
  * @returns exact token evidence and the only dispatch permitted for this quote.
  */
-export async function prepareKinfResidentChat(options: GenerateOptions<string>, route: KinfResidentRoute): Promise<PricedAdapterRequest> {
+export async function prepareKinfResidentChat(
+  options: GenerateOptions<string>, route: KinfResidentRoute, onTiming?: (timing: KinfResidentTiming) => void,
+): Promise<PricedAdapterRequest> {
   const { maxTokens, model, signal } = options
   const { instance, timeoutMs, contextWindow } = route
   const messages = projectText(options, route.supportsMidConvoSystemMessages === true)
@@ -514,7 +526,9 @@ export async function prepareKinfResidentChat(options: GenerateOptions<string>, 
   const origin = kinfResidentOrigin(route.baseURL)
   const headers = requestHeaders(route, model)
   const countTimeoutMs = Math.min(timeoutMs, COUNT_DEADLINE_MS)
+  const observationStart = performance.now()
   const observation = await exchange(origin, '/v1/observations', headers, countTimeoutMs, signal)
+  const observationMs = Math.round(performance.now() - observationStart)
   if (observation.status !== 200) throw refused(observation, 'observation')
   const observed = readObservation(observation.payload, instance, model)
   const pinned = options.residentBinding
@@ -529,7 +543,9 @@ export async function prepareKinfResidentChat(options: GenerateOptions<string>, 
     throw new LlmError('KINF resident Chat output allowance exceeds the observed deployment cap', 'INVALID_REQUEST')
   }
   const body = { model, messages, max_tokens: maxTokens, stream: false, kinf_resident_only: observed.resident }
+  const countStart = performance.now()
   const quote = readCount(await count(origin, headers, countTimeoutMs, signal, model, serializeBody(body)), observed)
+  const countMs = Math.round(performance.now() - countStart)
   const pricedBody = serializeBody({ ...body, kinf_input_count: quote.receipt })
   let dispatched = false
   return {
@@ -545,11 +561,24 @@ export async function prepareKinfResidentChat(options: GenerateOptions<string>, 
     async * stream(requestId: ProviderRequestId): AsyncIterable<StreamChunk> {
       if (dispatched) throw new LlmError('KINF priced generation can only be dispatched once', 'INVALID_PREPARED_CALL')
       dispatched = true
+      const pricedStart = performance.now()
       const reply = await exchange(origin, `${CHAT_PATH}/priced`, headers, timeoutMs, signal, {
         model, body: pricedBody, timeoutMs, requestId,
       })
+      const pricedMs = Math.round(performance.now() - pricedStart)
       const expected = pinned ? { ...observed.identity, node_id: pinned.nodeId } : observed.identity
       const result = readCompletion(reply, expected, model, quote.inputTokens, maxTokens)
+      if (onTiming && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(requestId)) {
+        const queueMs = object(reply.payload.timings)?.queue_ms
+        try {
+          onTiming({
+            requestId, observationMs, countMs, pricedMs,
+            ...whole(queueMs) && queueMs <= timeoutMs ? { queueMs } : {},
+          })
+        } catch (_observerError) {
+          // The completion has already consumed its quote. Diagnostics must not prevent delivery.
+        }
+      }
       if (result.text.length > 0) {
         yield { type: 'block-start', index: 0, blockType: 'text' }
         yield { type: 'text-delta', index: 0, text: result.text }

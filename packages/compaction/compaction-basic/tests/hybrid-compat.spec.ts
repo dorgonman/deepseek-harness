@@ -42,6 +42,7 @@ import {
   LlmError,
 } from '@deepseek-ai/dsh-llm'
 import type {
+  FinishReason,
   GenerateOptions,
   LlmResolvedModelInfo,
   PreparedAdapterCall,
@@ -193,9 +194,25 @@ interface HarnessServices {
   summarizer: RecordingSummarizer
   chat: ChatAdapter
   events: string[]
-  /** Every `ctx.logger.info` line emitted while this harness is mounted. */
+  /** Lines visible to an exporter at the default log level. */
   infos: string[]
+  diagnostics: string[]
   dispose: () => Promise<void>
+}
+
+const DISPATCH_PREFIX = 'compaction: hybrid dispatch result '
+
+function captureLogs(ctx: Context) {
+  const infos: string[] = []
+  const diagnostics: string[] = []
+  ctx.logger.exporter({ export: ({ args }) => { infos.push(String(args[0])) } })
+  ctx.logger.exporter({
+    levels: { default: 3 },
+    export: ({ type, args }) => {
+      if (type === 'debug' && String(args[0]).startsWith(DISPATCH_PREFIX)) diagnostics.push(String(args[0]))
+    },
+  })
+  return { infos, diagnostics }
 }
 
 interface Harness extends HarnessServices {
@@ -233,15 +250,13 @@ async function mountServices(
   ctx.on('session/event', (_session, event) => {
     if (event.type === 'compaction/summary' || event.type === 'compaction/end') events.push(event.type)
   })
-  const infos: string[] = []
-  ctx.logger.info = ((message: string) => void infos.push(message)) as typeof ctx.logger.info
   return {
     ctx,
     engine,
     summarizer,
     chat,
     events,
-    infos,
+    ...captureLogs(ctx),
     dispose: async () => { await ctx.fiber.dispose() },
   }
 }
@@ -283,9 +298,7 @@ async function mountDetached(
     summarizationModel: SUMMARY,
     ...config,
   })
-  const infos: string[] = []
-  ctx.logger.info = ((message: string) => void infos.push(message)) as typeof ctx.logger.info
-  return { ctx, engine, summarizer, infos, dispose: async () => { await ctx.fiber.dispose() } }
+  return { ctx, engine, summarizer, ...captureLogs(ctx), dispose: async () => { await ctx.fiber.dispose() } }
 }
 
 /**
@@ -458,12 +471,18 @@ describe('completed tool outcomes in Hybrid requests', () => {
     onTestFinished(() => ctx.fiber.dispose())
     await mountAgentLoopTestDependencies(ctx)
     await ctx.plugin(TokenMeter)
+    const listeners = () => ctx.events.dispatch('emit', ['llm/request-admission']).length
+    const before = listeners()
     const disabled = await ctx.plugin(HybridCompactionEngine, { auto: false })
     expect(ctx.tools.get('recall_tool_result')).toBeUndefined()
+    expect(listeners()).toBe(before + 1)
     await disabled.dispose()
+    expect(listeners()).toBe(before)
     const enabled = await ctx.plugin(HybridCompactionEngine, { auto: false, toolRecall: true })
     expect(ctx.tools.get('recall_tool_result')?.name).toBe('recall_tool_result')
+    expect(listeners()).toBe(before + 1)
     await enabled.dispose()
+    expect(listeners()).toBe(before)
     expect(ctx.tools.get('recall_tool_result')).toBeUndefined()
   })
 
@@ -861,6 +880,10 @@ describe('classifyChunkFailure', () => {
 // Lane B: retry contract integration tests
 // ---------------------------------------------------------------------------
 
+function dispatches(harness: Pick<HarnessServices, 'diagnostics'>): Record<string, unknown>[] {
+  return harness.diagnostics.map(line => JSON.parse(line.slice(DISPATCH_PREFIX.length)) as Record<string, unknown>)
+}
+
 describe('hybrid chunk retry contract', () => {
   it('records distinct priced requests and links retries of the same chunk', async () => {
     const capacity = 20_000
@@ -903,9 +926,112 @@ describe('hybrid chunk retry contract', () => {
       for (const attempt of attempts) expect(attempt).toMatch(/^[0-9a-f-]{36}$/)
       expect(attempts[1]).toBe(attempts[2])
       expect(new Set(attempts).size).toBe(3)
+
+      const rows = dispatches(harness)
+      expect(rows.map(row => row.requestId)).toEqual(receipts.map(receipt => receipt.requestId))
+      expect(rows.map(row => row.attemptId)).toEqual(attempts)
+      expect(rows.map(row => row.parentAttemptId)).toEqual([undefined, attempts[0], attempts[0], attempts[0]])
+      expect(new Set(rows.map(row => row.summaryId)).size).toBe(1)
+      expect(rows).toMatchObject([
+        { dispatch: 1, retry: false, verdict: 'refused', pricedInputTokens: capacity, outcome: 'context_refusal', decision: 'split' },
+        { dispatch: 2, retry: false, verdict: 'accepted', outcome: 'transport_error', decision: 'retry' },
+        { dispatch: 3, retry: true, verdict: 'accepted', outcome: 'success', decision: 'leaf' },
+        { dispatch: 4, retry: false, verdict: 'accepted', outcome: 'success', decision: 'leaf' },
+      ])
+      for (const row of rows) {
+        expect(row.summaryId).toMatch(/^[0-9a-f-]{36}$/)
+        expect(row.admissions).toBe(1)
+        expect(row.admissionMs).toBeGreaterThanOrEqual(0)
+        expect(row.elapsedMs).toBeGreaterThanOrEqual(Number(row.admissionMs))
+      }
+      expect(harness.infos.some(line => line.startsWith(DISPATCH_PREFIX))).toBe(false)
+      expect(JSON.stringify(rows)).not.toContain(harness.agent.session.id)
+      expect(JSON.stringify(rows)).not.toContain(CJK)
+      expect(JSON.stringify(rows)).not.toMatch(/Connection dropped|Primary Request|test-tokenizer|test-generation|sha256/)
     } finally {
       await harness.dispose()
     }
+  })
+
+  it('isolates overlapping summaries and ignores receipts for a different session or purpose', async () => {
+    const h = await mount(new ScriptedAdapter(200_000, () => ({ kind: 'reply' })))
+    onTestFinished(h.dispose)
+    const other = await h.ctx.agentLoop.create(SessionId('another-fixture'), { provider: CHAT, model: CHAT })
+    await Promise.all([seed(h, 3), seedAgent(other, 3)])
+    const requests = new Map<string, string>()
+    h.ctx.on('llm/request-admission', (receipt) => {
+      if (!receipt.attemptId || receipt.purpose !== 'compaction' || receipt.sessionId === 'unrelated') return
+      requests.set(receipt.attemptId, receipt.requestId)
+      h.ctx.emit('llm/request-admission', { ...receipt, sessionId: SessionId('unrelated') })
+      h.ctx.emit('llm/request-admission', { ...receipt, purpose: 'chat' })
+    })
+    await Promise.all([h.agent, other].map(agent => h.engine.compactNow(agent, new AbortController().signal)))
+    const rows = dispatches(h)
+    expect(rows).toHaveLength(2)
+    expect(requests.size).toBe(2)
+    expect(new Set(rows.map(row => row.summaryId)).size).toBe(2)
+    for (const row of rows) {
+      expect(row).toMatchObject({ dispatch: 1, admissions: 1, verdict: 'unverified', decision: 'leaf' })
+      expect(row.requestId).toBe(requests.get(String(row.attemptId)))
+    }
+  })
+
+  it('leaves ambiguous admissions unattributed and counts the stream only once', async () => {
+    const h = await mount(new ScriptedAdapter(200_000, () => ({ kind: 'reply' })))
+    onTestFinished(h.dispose)
+    await seed(h, 3)
+    let repeated = false
+    h.ctx.on('llm/request-admission', (receipt) => {
+      if (repeated || receipt.purpose !== 'compaction') return
+      repeated = true
+      h.ctx.emit('llm/request-admission', receipt)
+    })
+    await h.engine.compactNow(h.agent, new AbortController().signal)
+    const rows = dispatches(h)
+    expect(rows).toMatchObject([{ dispatch: 1, admissions: 2, outcome: 'success', decision: 'leaf' }])
+    expect(rows[0]).not.toHaveProperty('requestId')
+    expect(rows[0]).not.toHaveProperty('verdict')
+    expect(rows[0]).not.toHaveProperty('admissionMs')
+    expect(h.summarizer.calls).toHaveLength(1)
+  })
+
+  it('omits opaque request labels and redacts provider-specific finish kinds', async () => {
+    // Simulate a plugin that extends FinishReasonMap without widening the whole test program.
+    const extension = { kind: 'private-finish' }
+    const h = await mount(new ScriptedAdapter(200_000, () => ({ kind: 'reply', finish: extension as FinishReason })))
+    onTestFinished(h.dispose)
+    await seed(h, 3)
+    vi.spyOn(h.ctx.llm, 'stream').mockImplementationOnce((options, attemptId) => {
+      if (attemptId !== undefined) {
+        h.ctx.emit('llm/request-admission', {
+          provider: SUMMARY, model: SUMMARY, sessionId: h.agent.session.id, purpose: 'compaction',
+          attemptId, requestId: 'private-request', verdict: 'unverified', reason: 'pricing-unavailable',
+        })
+      }
+      return h.summarizer.stream(options)
+    })
+    await h.engine.compactNow(h.agent, new AbortController().signal)
+    const rows = dispatches(h)
+    expect(rows).toMatchObject([{ admissions: 1, finish: 'other', outcome: 'success', decision: 'leaf' }])
+    expect(rows[0]).not.toHaveProperty('requestId')
+    expect(rows[0]).not.toHaveProperty('verdict')
+    expect(JSON.stringify(rows)).not.toContain('private-')
+    expect(h.events).toEqual(['compaction/summary', 'compaction/end'])
+  })
+
+  it('does not repeat a successful dispatch when its diagnostic sink throws', async () => {
+    const h = await mount(new ScriptedAdapter(200_000, () => ({ kind: 'reply' })))
+    onTestFinished(h.dispose)
+    await seed(h, 3)
+    const fail = vi.fn(() => { throw new Error('Connection error.') })
+    h.ctx.logger.exporter({
+      levels: { default: 3 },
+      export: ({ args }) => { if (String(args[0]).startsWith(DISPATCH_PREFIX)) fail() },
+    })
+    await h.engine.compactNow(h.agent, new AbortController().signal)
+    expect(fail).toHaveBeenCalledTimes(1)
+    expect(h.summarizer.calls).toHaveLength(1)
+    expect(h.events).toEqual(['compaction/summary', 'compaction/end'])
   })
 
   /**
@@ -1002,6 +1128,24 @@ describe('hybrid chunk retry contract', () => {
     }
   }, 120_000)
 
+  it('reports cancellation instead of retrying a transport failure after abort', async () => {
+    const controller = new AbortController()
+    const h = await mount(new ScriptedAdapter(200_000, () => {
+      controller.abort()
+      return { kind: 'throw', error: new LlmError('Connection dropped', 'TRANSPORT') }
+    }))
+    onTestFinished(h.dispose)
+    await seed(h, 3)
+    const before = surfaceOf(h.agent)
+    await expect(h.engine.compactNow(h.agent, controller.signal)).rejects.toThrow()
+    expect(dispatches(h)).toMatchObject([{
+      dispatch: 1, retry: false, finish: 'aborted', outcome: 'transport_error', decision: 'cancelled',
+    }])
+    expect(h.summarizer.calls).toHaveLength(1)
+    expect(h.events).not.toContain('compaction/summary')
+    expect(surfaceOf(h.agent)).toBe(before)
+  })
+
   /**
    * cancelled signal during chunk dispatch.
    * Expected: propagated immediately; no split, no subsequent dispatch, surface unchanged.
@@ -1026,6 +1170,7 @@ describe('hybrid chunk retry contract', () => {
       ).rejects.toThrow()
       // Only one call — no retry or split after cancellation.
       expect(callCount).toBe(1)
+      expect(dispatches(harness)).toMatchObject([{ finish: 'aborted', outcome: 'cancelled', decision: 'stop' }])
       expect(harness.events).not.toContain('compaction/summary')
       expect(surfaceOf(harness.agent)).toBe(before)
     } finally {
@@ -1151,6 +1296,7 @@ describe('hybrid chunk retry contract', () => {
           type: 'block-end' as const, index: 0,
           block: { type: 'text' as const, text: '## Primary Request\n- first chunk ok' },
         }
+        yield { type: 'usage', usage: { inputTokens: 80, outputTokens: 9, cacheReadTokens: 20 } }
       } else {
         // Second chunk returns empty or whitespace-only text
         yield {
@@ -1168,6 +1314,13 @@ describe('hybrid chunk retry contract', () => {
       await expect(
         harness.engine.compactNow(harness.agent, new AbortController().signal),
       ).rejects.toThrow(/no summary text|could not produce/)
+      const rows = dispatches(harness)
+      expect(rows).toMatchObject([
+        { verdict: 'unverified', outcome: 'success', outputTokens: 9, cacheReadTokens: 20 },
+        { verdict: 'unverified', outcome: 'empty', decision: 'stop' },
+      ])
+      expect(rows[1]).not.toHaveProperty('outputTokens')
+      expect(rows[1]).not.toHaveProperty('cacheReadTokens')
       // Surface must be unchanged.
       expect(surfaceOf(harness.agent)).toBe(before)
       expect(harness.events).not.toContain('compaction/summary')
@@ -1340,6 +1493,8 @@ describe('hybrid shared dispatch budget (Lane D)', () => {
       // 24 successful chunks x (1 refused parent + 2 successful children), then
       // the twenty-fifth parent's refused first dispatch consumes the last attempt.
       expect(summarizer.calls).toHaveLength(73)
+      expect(dispatches(harness)).toHaveLength(73)
+      expect(dispatches(harness).at(-1)).toMatchObject({ outcome: 'context_refusal', decision: 'split_limit' })
       expect(harness.infos).toContainEqual(expect.stringContaining(
         '73 total attempt(s), 48 successful leaf/leaves, 24 split(s)',
       ))
@@ -1489,6 +1644,10 @@ describe('hybrid transport retry identity (Lane D)', () => {
       const failure = causeOf(error)
       expect(failure.message).toContain('2 dispatch attempt(s)')
       expect((failure as Error & { dispatchAttempts?: number }).dispatchAttempts).toBe(2)
+      expect(dispatches(harness)).toMatchObject([
+        { retry: false, outcome: 'transport_error', decision: 'retry' },
+        { retry: true, outcome: 'transport_error', decision: 'retry_failed' },
+      ])
       expect(harness.infos).toContainEqual(expect.stringContaining(
         '2 total attempt(s), 0 successful leaf/leaves, 0 split(s)',
       ))
@@ -1686,6 +1845,13 @@ describe('hybrid oversized split and MAX_TOKENS (Lane D)', () => {
     const failure = await rejectionOf(h.engine.compactNow(h.agent, new AbortController().signal))
     expect(causeOf(failure)).toMatchObject({ code: 'MAX_TOKENS', dispatchAttempts: 3 })
     expect(summarizer.calls).toHaveLength(3)
+    const rows = dispatches(h)
+    expect(rows).toMatchObject([
+      { finish: 'max-tokens', outcome: 'output_truncated', decision: 'split' },
+      { finish: 'stop', outcome: 'success', decision: 'leaf', parentAttemptId: rows[0]?.attemptId },
+      { finish: 'max-tokens', outcome: 'output_truncated', decision: 'truncation_limit', parentAttemptId: rows[0]?.attemptId },
+    ])
+    expect(JSON.stringify(rows)).not.toMatch(/partial|complete left child|adopted/)
     expect(h.events).toEqual(['compaction/end'])
     expect(surfaceOf(h.agent)).toBe(before)
   })
@@ -1855,6 +2021,27 @@ describe('resident-only hybrid compaction', () => {
     expect(h.chat.calls).toHaveLength(count)
   })
 
+  it('does not reuse a resident quote after a transport failure', async () => {
+    const selected = new Resident('node-east')
+    const stream = vi.spyOn(selected, 'stream').mockImplementation(() => { throw new LlmError('Connection dropped', 'TRANSPORT') })
+    const h = await mount(selected, { ...policy, residentRoutes: routes.slice(1) })
+    onTestFinished(h.dispose)
+    await seed(h, 3)
+    const original = h.agent.session.snapshotEvents()
+    const nodes = [...h.agent.session.surface.nodes]
+    await expect(h.engine.compactNow(h.agent, new AbortController().signal)).rejects.toThrow()
+    expect(selected.quotes).toBe(1)
+    expect(stream).toHaveBeenCalledTimes(1)
+    expect(dispatches(h)).toMatchObject([{
+      verdict: 'accepted', retry: false, outcome: 'transport_error', decision: 'resident_one_shot',
+    }])
+    const events = h.agent.session.snapshotEvents()
+    expect(events.slice(0, original.length)).toEqual(original)
+    expect(events.slice(original.length).map(event => event.type))
+      .toEqual(['compaction/start', 'request/admission', 'compaction/end'])
+    expect(h.agent.session.surface.nodes).toEqual(nodes)
+  })
+
   it('pins one generation across chunks and refuses a later price without committing a partial summary', async () => {
     const selected = new Resident('node-east')
     const h = await mount(selected, { ...policy, residentRoutes: routes.slice(1) })
@@ -1868,6 +2055,13 @@ describe('resident-only hybrid compaction', () => {
     expect(selected.calls).toHaveLength(1)
     expect(h.events).not.toContain('compaction/summary')
     expect(h.infos.some(row => row.startsWith('compaction: resident summary served '))).toBe(false)
+    const rows = dispatches(h)
+    expect(rows).toMatchObject([
+      { dispatch: 1, admissions: 1, decision: 'leaf' },
+      { dispatch: 2, admissions: 0, decision: 'stop', outcome: 'unknown' },
+    ])
+    expect(rows[1]).not.toHaveProperty('requestId')
+    expect(rows[1]).not.toHaveProperty('admissionMs')
     const events = h.agent.session.snapshotEvents()
     expect(events.slice(0, original.length)).toEqual(original)
     expect(events.slice(original.length).map(event => event.type))

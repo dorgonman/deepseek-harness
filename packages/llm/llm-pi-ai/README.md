@@ -110,6 +110,10 @@ pi exposes no separate soft-byte target: the shared encoder's `imageTargetBytes`
 
 For priced text compaction on a KINF managed resident, set `kinfResidentInstance`, `api: openai-completions`, a direct `http://127.0.0.1:<port>/v1` base URL, and an `apiKeyEnv` reference to a bearer with the host's `resident_input_count` scope. The adapter prices the final request against the loaded generation and sends it through KINF's priced endpoint when admission accepts it. An unavailable count or ambiguous generation fails the request.
 
+Set a Host log exporter's level for this plugin to `debug` (3) to see `llm-pi-ai: resident compaction timing` for each verified KINF resident compaction response with a runtime request UUID, including a response that reached the output cap. The default `info` level (2) omits these records. Restoring it does not change pricing, dispatch or Session history.
+
+The record contains only the generation's `requestId` and durations in milliseconds. Match the ID to `request/admission`, not the count request. `observationMs`, `countMs` (including any busy retry) and `pricedMs` measure local elapsed time. KINF's optional `queueMs` measures the wait before dispatch and is already included in `pricedMs`. Missing or invalid queue data stays absent. These fields do not measure prefill, decoding or cache reuse.
+
 The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-llm-pi-ai) is the exhaustive source for every accepted field and its JSDoc.
 
 <a id="add-a-route-from-another-composition-layer"></a>

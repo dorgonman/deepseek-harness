@@ -71,7 +71,7 @@ import { idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'
 import type { ResolvedPiAiProviderProfile } from './config.ts'
 import { requestImageTarget, toPiContext } from './context.ts'
 import { resolveImageRequestBudget } from './image-policy.ts'
-import { deliveredKinfJob, observeKinfResident, prepareKinfResidentChat, readKinfSnapshot } from './kinf-resident-chat.ts'
+import { deliveredKinfJob, type KinfResidentTiming, observeKinfResident, prepareKinfResidentChat, readKinfSnapshot } from './kinf-resident-chat.ts'
 import { kinfMeasurements, kinfProgress, kinfRejectedTool, kinfRequestId, kinfTimings } from './kinf-progress.ts'
 import { conversationUpdates, createModels, getSupportedThinkingLevels } from './models.ts'
 import { toStreamChunks } from './stream.ts'
@@ -165,6 +165,8 @@ export interface PiAiAdapterOptions {
    * conversation report them again.
    */
   onThinkingOmitted?: (detail: { provider: string; model: string; count: number }) => void
+  /** Observe only verified, priced resident compaction calls. */
+  onResidentTiming?: (timing: KinfResidentTiming) => void
 }
 
 /** The two auth injectables a pi-ai collection is built with. */
@@ -573,7 +575,7 @@ export class PiAiAdapter extends LlmAdapter {
             supportsMidConvoSystemMessages,
             timeoutMs: profile.timeoutMs ?? Math.ceil(profile.streamIdleTimeoutMs),
             headers: requestHeaders(profile.headers, options, descriptor.baseUrl, this.config.prepareHeaders),
-          })
+          }, this.config.onResidentTiming)
         },
       })
     }

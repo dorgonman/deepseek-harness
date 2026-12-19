@@ -110,6 +110,10 @@ pi 不暴露单独的软字节目标，共享编码器的 `imageTargetBytes` 等
 
 若要在 KINF 托管的常驻模型上执行计价文本压缩，请设置 `kinfResidentInstance`、`api: openai-completions` 和直连的 `http://127.0.0.1:<port>/v1` 基础地址，并通过 `apiKeyEnv` 引用具备主机 `resident_input_count` 权限的凭据。适配器以已加载的模型世代为最终请求计价，准入通过后再经 KINF 计价端点发送。计数不可用或生成结果不确定时，请求失败。
 
+将宿主日志导出器对本插件的日志级别设为 `debug`（3）后，即可查看每个带有运行时请求 UUID 且通过验证的 KINF 常驻模型压缩响应的 `llm-pi-ai: resident compaction timing` 记录，包括达到输出上限的响应。默认级别 `info`（2）不输出这些记录。恢复默认级别不影响计价、请求派发或会话历史。
+
+记录只包含生成请求的 `requestId` 和以毫秒为单位的耗时。请用该标识符匹配 `request/admission`，不要使用计数请求的标识符。`observationMs`、`countMs`（含服务繁忙时的重试）和 `pricedMs` 在本地计时。KINF 可选的 `queueMs` 表示派发前的排队时间，已计入 `pricedMs`。队列数据缺失或无效时，记录中不含该字段。这些字段不衡量预填充、解码或缓存复用情况。
+
 生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-llm-pi-ai)是每个受支持字段及其 JSDoc 的穷尽式真源。
 
 <a id="add-a-route-from-another-composition-layer"></a>

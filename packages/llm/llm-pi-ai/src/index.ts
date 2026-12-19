@@ -310,6 +310,9 @@ export function apply(ctx: Context, config: Config): void {
       hostPath => ctx.get('fs')?.processPathFromHostPath(hostPath),
       ref,
     ),
+    onResidentTiming: (timing) => {
+      ctx.logger.debug('llm-pi-ai: resident compaction timing ' + JSON.stringify(timing))
+    },
     onReplayDegrade: ({ provider, model, reason }) => {
       ctx.logger.warn(
         `llm-pi-ai: unusable replay state on assistant history for route "${provider}/${model}";`
