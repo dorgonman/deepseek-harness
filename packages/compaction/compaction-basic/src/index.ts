@@ -139,6 +139,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     maxOverflowRetries: maxOverflowRetriesSchema,
     summarizationMode: z.union(['resident-only', 'fixed']),
     residentRoutes: z.array(z.object({ provider: z.string().required(), node: z.string().required(), nodeId: z.string().required() })),
+    residentFallback: z.union(['error', 'conversation']),
     modelPolicies: z.array(modelPolicy),
     auto: z.boolean(),
     pressureBackoffSteps: z.number().step(1).min(0),

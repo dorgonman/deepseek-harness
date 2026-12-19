@@ -3157,3 +3157,35 @@ describe('retired preset field migration', () => {
     expect(resolved.modelPolicies[0]).toMatchObject({ headroomTokens: 32, maxTokens: 32 })
   })
 })
+
+describe('resident conversation fallback policy', () => {
+  const routes = [{ provider: 'resident-provider', node: 'west', nodeId: 'node-west' }]
+
+  it('accepts the conversation fallback only with resident routes', () => {
+    const enabled = resolveConfig({
+      summarizationMode: 'resident-only',
+      residentRoutes: routes,
+      residentFallback: 'conversation',
+    } as never)
+    expect(enabled).toMatchObject({ residentRoutes: routes, residentFallback: 'conversation' })
+
+    const disabled = resolveConfig({
+      summarizationMode: 'resident-only',
+      residentRoutes: routes,
+      residentFallback: 'error',
+    } as never)
+    expect(disabled).not.toHaveProperty('residentFallback')
+  })
+
+  it('rejects the conversation fallback without resident-only mode and rejects unknown values', () => {
+    expect(() => resolveConfig({ residentFallback: 'conversation' } as never))
+      .toThrow(/residentFallback "conversation" requires summarizationMode "resident-only"/)
+    expect(() => resolveConfig({ summarizationMode: 'fixed', residentFallback: 'conversation' } as never))
+      .toThrow(/residentFallback "conversation" requires summarizationMode "resident-only"/)
+    expect(() => resolveConfig({
+      summarizationMode: 'resident-only',
+      residentRoutes: routes,
+      residentFallback: 'latest-route',
+    } as never)).toThrow(/residentFallback must be "error" or "conversation"/)
+  })
+})

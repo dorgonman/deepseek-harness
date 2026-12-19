@@ -44,6 +44,7 @@ const BASIC_COMPACT_CONFIG_KEYS: ReadonlySet<string> = new Set([
   'modelPolicies',
   'summarizationMode',
   'residentRoutes',
+  'residentFallback',
   'auto',
   'pressureBackoffSteps',
   'maxTruncationSplits',
@@ -445,6 +446,13 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
   } else if (routes !== undefined && (!Array.isArray(routes) || routes.length !== 0)) {
     throw new Error('residentRoutes requires summarizationMode resident-only')
   }
+  const residentFallback: unknown = migratedConfig.residentFallback
+  if (residentFallback !== undefined && residentFallback !== 'error' && residentFallback !== 'conversation') {
+    throw new Error('BasicCompactionConfig.residentFallback must be "error" or "conversation"')
+  }
+  if (residentFallback === 'conversation' && migratedConfig.summarizationMode !== 'resident-only') {
+    throw new Error('BasicCompactionConfig.residentFallback "conversation" requires summarizationMode "resident-only"')
+  }
   assertFixedRoute(scope.fallback, routeOf(migratedConfig), 'BasicCompactionConfig')
 
   const headroomTokens = migratedConfig.headroomTokens ?? 65_536
@@ -493,6 +501,7 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
     maxTruncationSplits: migratedConfig.maxTruncationSplits ?? 1,
     ...migratedConfig.toolRecall ? { toolRecall: true as const } : {},
     ...routes?.length ? { residentRoutes: routes.map(route => ({ ...route })) } : {},
+    ...residentFallback === 'conversation' ? { residentFallback: 'conversation' as const } : {},
   })
 }
 

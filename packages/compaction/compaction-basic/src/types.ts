@@ -70,6 +70,11 @@ export interface BasicCompactionConfig extends CompactionPolicyConfig {
   summarizationMode?: 'resident-only' | 'fixed'
   /** Highest preference first. Explicit node pins narrow this list. */
   residentRoutes?: ResidentRoute[]
+  /**
+   * When no resident route is eligible, let the conversation model summarize. Requires
+   * `summarizationMode: 'resident-only'`; defaults to `'error'`. Top-level only.
+   */
+  residentFallback?: 'error' | 'conversation'
   /** Exact provider/model overrides; duplicate targets fail plugin load. */
   modelPolicies?: ModelCompactPolicyConfig[]
   /** Enable automatic step-boundary pressure and overflow-recovery listeners. Defaults to `true`. */
@@ -108,6 +113,7 @@ export type ResolvedConfig = ResolvedPolicyFields & ResolvedRetention & {
   readonly maxTruncationSplits: number
   readonly toolRecall?: true
   readonly residentRoutes?: readonly Readonly<ResidentRoute>[]
+  readonly residentFallback?: 'conversation'
 }
 
 /** Fully merged policy for one routed conversation target, before capacity scaling. */

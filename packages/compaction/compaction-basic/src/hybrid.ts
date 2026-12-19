@@ -462,6 +462,13 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
         },
       }
     }
+    if (config.residentFallback === 'conversation') {
+      const fallback = await this.resolveConversationTarget(agent)
+      if (fallback !== undefined) {
+        this.ctx.logger.info(`compaction: no eligible resident; falling back to conversation model ${fallback.provider}/${fallback.model}`)
+        return { provider: fallback.provider, model: fallback.model }
+      }
+    }
     throw new LlmError('no eligible text resident in the allowed node scope', 'MODEL_PENDING')
   }
 

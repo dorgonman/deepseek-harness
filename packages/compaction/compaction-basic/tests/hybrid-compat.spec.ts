@@ -2068,4 +2068,56 @@ describe('resident-only hybrid compaction', () => {
       .toEqual(['compaction/start', 'request/admission', 'compaction/end'])
     expect(h.agent.session.surface.nodes).toEqual(nodes)
   })
+
+  it.each([0, 1025])('falls back to the conversation model when no resident is eligible (window %i)', async (window) => {
+    const selected = new Resident('node-east', window)
+    const chat = new ChatAdapter()
+    const h = await mount(selected, { ...policy, residentRoutes: routes.slice(1), residentFallback: 'conversation' }, chat)
+    onTestFinished(h.dispose)
+    await seed(h, 3)
+    const conversationCalls = chat.calls.length
+    await h.engine.compactNow(h.agent, new AbortController().signal)
+    expect(h.events).toContain('compaction/summary')
+    const fallbackCalls = chat.calls.slice(conversationCalls).filter(call => call.purpose === 'compaction')
+    expect(fallbackCalls.length).toBeGreaterThan(0)
+    expect(fallbackCalls.every(call => call.provider === CHAT && call.model === CHAT)).toBe(true)
+    expect(fallbackCalls.every(call => call.residentBinding === undefined)).toBe(true)
+    expect(selected.calls).toHaveLength(0)
+    expect(selected.observations).toBe(1)
+    expect(h.infos).toContain('compaction: no eligible resident; falling back to conversation model chat/chat')
+  })
+
+  it('keeps the typed resident-only refusal without the fallback opt-in', async () => {
+    const selected = new Resident('node-east', 0)
+    const chat = new ChatAdapter()
+    const h = await mount(selected, { ...policy, residentRoutes: routes.slice(1) }, chat)
+    onTestFinished(h.dispose)
+    await seed(h, 3)
+    const original = surfaceOf(h.agent)
+    const conversationCalls = chat.calls.length
+    const error = await rejectionOf(h.engine.compactNow(h.agent, new AbortController().signal))
+    expect(error.message).toBe('manual compaction could not produce a smaller summary')
+    expect(causeOf(error)).toMatchObject({
+      message: 'no eligible text resident in the allowed node scope',
+      code: 'MODEL_PENDING',
+    })
+    expect(chat.calls).toHaveLength(conversationCalls)
+    expect(surfaceOf(h.agent)).toBe(original)
+    expect(h.events).not.toContain('compaction/summary')
+    expect(selected.calls).toHaveLength(0)
+  })
+
+  it('prefers an eligible resident over the conversation fallback', async () => {
+    const selected = new Resident('node-east')
+    const chat = new ChatAdapter()
+    const h = await mount(selected, { ...policy, residentRoutes: routes.slice(1), residentFallback: 'conversation' }, chat)
+    onTestFinished(h.dispose)
+    await seed(h, 3)
+    const conversationCalls = chat.calls.length
+    await h.engine.compactNow(h.agent, new AbortController().signal)
+    expect(selected.calls.length).toBeGreaterThan(0)
+    expect(selected.observations).toBe(1)
+    expect(h.chat.calls).toHaveLength(conversationCalls)
+    expect(chat.calls.filter(call => call.purpose === 'compaction')).toHaveLength(0)
+  })
 })
