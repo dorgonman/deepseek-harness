@@ -67,7 +67,7 @@ function toolCallEvents(): string[] {
 }
 
 async function drive(
-  model: Record<string, unknown>,
+  model: LlmPiAi.PiAiModelProfile,
   compat?: Record<string, unknown>,
 ): Promise<{ assistant: Record<string, unknown>; first: Awaited<ReturnType<typeof assemble>>; requests: unknown[] }> {
   vi.stubEnv('REASONING_REPLAY_KEY', 'test-key')
@@ -87,13 +87,13 @@ async function drive(
     },
   })
   const prompt = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Look up one value.' }] })
-  const first = await assemble(ctx, { provider: 'gateway', model: String(model['id']), messages: [prompt], tools: [tool] })
+  const first = await assemble(ctx, { provider: 'gateway', model: model.id, messages: [prompt], tools: [tool] })
   expect(first.finish).toEqual({ kind: 'tool-calls' })
   const call = first.message.content.find(block => block.type === 'tool-call')
   if (call?.type !== 'tool-call') throw new Error('expected a tool call')
   const second = await assemble(ctx, {
     provider: 'gateway',
-    model: String(model['id']),
+    model: model.id,
     messages: [
       prompt,
       first.message,
