@@ -74,6 +74,10 @@ export interface BasicCompactionConfig extends CompactionPolicyConfig {
   modelPolicies?: ModelCompactPolicyConfig[]
   /** Enable automatic step-boundary pressure and overflow-recovery listeners. Defaults to `true`. */
   auto?: boolean
+  /** Skip this many pressure summaries after a failed automatic attempt in the same session. Defaults to `4`; `0` disables backoff. */
+  pressureBackoffSteps?: number
+  /** Maximum splits caused by output truncation across one Hybrid summary. Defaults to `1`; `0` fails on the first truncation. */
+  maxTruncationSplits?: number
   /** Opt in to bounded, session-local tool result lookup in Hybrid checkpoints. */
   toolRecall?: boolean
 }
@@ -100,6 +104,8 @@ interface ResolvedPolicyFields {
 export type ResolvedConfig = ResolvedPolicyFields & ResolvedRetention & {
   readonly modelPolicies: readonly Readonly<ModelCompactPolicyConfig>[]
   readonly auto: boolean
+  readonly pressureBackoffSteps: number
+  readonly maxTruncationSplits: number
   readonly toolRecall?: true
   readonly residentRoutes?: readonly Readonly<ResidentRoute>[]
 }

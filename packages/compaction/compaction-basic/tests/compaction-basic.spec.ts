@@ -16,7 +16,7 @@ import {
   resolveTargetPolicy,
 } from '@deepseek-ai/dsh-compaction-basic/src/config.ts'
 import type { CompactionResult } from '@deepseek-ai/dsh-compaction'
-import LlmRuntime, { createUserMessage, type ToolCallId, CONTEXT_WINDOW_EXCEEDED_CODE, createSystemMessage, createToolResultMessage, LlmAdapter , createMessage } from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { createUserMessage, type ToolCallId, CONTEXT_WINDOW_EXCEEDED_CODE, createSystemMessage, createToolResultMessage, LlmAdapter, LlmError, createMessage } from '@deepseek-ai/dsh-llm'
 import type { ContextFormed, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type {
   ContentBlock,
@@ -342,6 +342,8 @@ describe('compact configuration and defaults', () => {
       summarizerContextSafetyTokens: 0,
       compactionRetries: 1,
       maxOverflowRetries: 1,
+      pressureBackoffSteps: 4,
+      maxTruncationSplits: 1,
       modelPolicies: [],
       auto: true,
     })
@@ -550,6 +552,9 @@ describe('compact configuration and defaults', () => {
       [{ modelPolicies: [{ provider: MODEL, model: MODEL, headroomTokens: -1 }] }, /headroomTokens.*non-negative integer/],
       [{ compactionRetries: -1 }, /compactionRetries/],
       [{ maxOverflowRetries: -1 }, /maxOverflowRetries/],
+      [{ pressureBackoffSteps: -1 }, /pressureBackoffSteps/],
+      [{ pressureBackoffSteps: Number.MAX_SAFE_INTEGER + 1 }, /pressureBackoffSteps/],
+      [{ maxTruncationSplits: 1.5 }, /maxTruncationSplits/],
       [{ auto: 'yes' }, /auto must be a boolean/],
       [{ summarizationProvider: 1 }, /summarizationProvider must be a string/],
       [{ summarizationModel: 1 }, /summarizationModel must be a string/],
@@ -2237,6 +2242,60 @@ describe('automatic listener and loader composition', () => {
     expect(session.snapshotEvents().some(event => event.type === 'compaction/summary')).toBe(false)
   })
 
+  it('isolates pressure backoff by session and still recovers a confirmed overflow', async () => {
+    const ctx = fixtureCtx
+    const compact = new TestCompactionEngine(ctx, {
+      headroomTokens: 0, maxTokens: 128, thresholdRatio: 0.5, retainTokens: 100,
+    })
+    const owner = agent(await conversation(ctx, 4), MODEL)
+    const other = agent(await conversation(ctx, 5), MODEL)
+    compact.error = new Error('resident count rejected before admission')
+    await preStep(ctx, owner)
+    compact.error = undefined
+    await preStep(ctx, owner)
+    expect(compact.calls).toHaveLength(1)
+    await preStep(ctx, other)
+    expect(compact.calls).toHaveLength(2)
+    await expect(recover(ctx, owner, overflow())).resolves.toBe(true)
+    expect(compact.calls).toHaveLength(3)
+  })
+
+  it('checks a model switch even while ordinary pressure is deferred', async () => {
+    const compact = new TestCompactionEngine(fixtureCtx, {
+      headroomTokens: 0, maxTokens: 128, thresholdRatio: 0.5, retainTokens: 100,
+    })
+    const owner = agent(await conversation(fixtureCtx, 4), MODEL)
+    compact.error = new Error('no complete summary')
+    await preStep(fixtureCtx, owner)
+    await preStep(fixtureCtx, owner)
+    expect(compact.calls).toHaveLength(1)
+    await expect(agentEvents(fixtureCtx, owner).waterfall('agent/pre-step', {
+      modelSelection: { provider: 'actual', model: 'actual' }, messages: [], turn: 5, step: 1, signal: SIGNAL,
+    }, () => Promise.resolve({ kind: 'enter' as const, messages: [] }))).rejects.toMatchObject({
+      code: 'MODEL_SWITCH_COMPACTION_FAILED',
+    })
+    expect(compact.calls).toHaveLength(2)
+  })
+
+  it.each(['cancelled', 'AbortError', 'ABORTED', 'disabled'])('does not defer pressure when %s', async (scenario) => {
+    const ctx = fixtureCtx
+    const compact = new TestCompactionEngine(ctx, {
+      headroomTokens: 0, maxTokens: 128, thresholdRatio: 0.5, retainTokens: 100,
+      ...scenario === 'disabled' ? { pressureBackoffSteps: 0 } : {},
+    })
+    const owner = agent(await conversation(ctx, 4), MODEL)
+    const controller = new AbortController()
+    if (scenario === 'cancelled') compact.mutateDuringSummary = () => { controller.abort() }
+    compact.error = scenario === 'ABORTED'
+      ? new LlmError('provider cancelled', 'ABORTED')
+      : Object.assign(new Error('generation failed'), { name: scenario })
+    await preStep(ctx, owner, controller.signal)
+    compact.error = undefined
+    compact.mutateDuringSummary = undefined
+    await preStep(ctx, owner)
+    expect(compact.calls).toHaveLength(2)
+  })
+
   it('warns once per routed target when proactive pressure has no context metadata', async () => {
     const ctx = createContext()
     const warnings: string[] = []
@@ -3012,6 +3071,8 @@ describe('retired preset field migration', () => {
       summarizerContextSafetyTokens: 0,
       compactionRetries: 1,
       maxOverflowRetries: 1,
+      pressureBackoffSteps: 4,
+      maxTruncationSplits: 1,
       modelPolicies: [],
       auto: true,
     })

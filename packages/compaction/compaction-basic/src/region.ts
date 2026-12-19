@@ -389,6 +389,13 @@ function prepareCompaction(
   }
 }
 
+/** A complete summary may fit as soon as one more tool pair joins the span. */
+export class NonShrinkingSummaryError extends Error {
+  constructor(framed: number, shadowed: number) {
+    super(`summary is not smaller than the shadowed content (${framed} estimated framed tokens >= ${shadowed})`)
+  }
+}
+
 /** Run the summarizer and frame its replacement checkpoint. */
 async function summarizeCompaction(
   dependencies: RegionDependencies,
@@ -433,9 +440,7 @@ async function summarizeCompaction(
   // question — does the replacement lower the next request's pressure.
   const framedSummaryTokenCount = dependencies.meter.estimateMessage(checkpointMessage)
   if (framedSummaryTokenCount >= prepared.shadowedRouteTokenCount) {
-    throw new Error(
-      `summary is not smaller than the shadowed content (${framedSummaryTokenCount} estimated framed tokens >= ${prepared.shadowedRouteTokenCount})`,
-    )
+    throw new NonShrinkingSummaryError(framedSummaryTokenCount, prepared.shadowedRouteTokenCount)
   }
   return {
     ...prepared,

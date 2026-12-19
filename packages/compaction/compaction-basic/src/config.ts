@@ -45,6 +45,8 @@ const BASIC_COMPACT_CONFIG_KEYS: ReadonlySet<string> = new Set([
   'summarizationMode',
   'residentRoutes',
   'auto',
+  'pressureBackoffSteps',
+  'maxTruncationSplits',
   'toolRecall',
 ])
 
@@ -422,6 +424,12 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
   if (migratedConfig.toolRecall !== undefined && typeof migratedConfig.toolRecall !== 'boolean') {
     throw new Error('BasicCompactionConfig: toolRecall must be a boolean')
   }
+  for (const key of ['pressureBackoffSteps', 'maxTruncationSplits'] as const) {
+    const value = migratedConfig[key]
+    if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) {
+      throw new Error(`BasicCompactionConfig.${key} must be a non-negative safe integer`)
+    }
+  }
   const routes = migratedConfig.residentRoutes
   if (migratedConfig.summarizationMode === 'resident-only') {
     const valid = (field: unknown) => typeof field === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(field)
@@ -481,6 +489,8 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
     maxOverflowRetries: migratedConfig.maxOverflowRetries ?? 1,
     modelPolicies: modelPolicies.map(entry => entry.policy),
     auto: migratedConfig.auto ?? true,
+    pressureBackoffSteps: migratedConfig.pressureBackoffSteps ?? 4,
+    maxTruncationSplits: migratedConfig.maxTruncationSplits ?? 1,
     ...migratedConfig.toolRecall ? { toolRecall: true as const } : {},
     ...routes?.length ? { residentRoutes: routes.map(route => ({ ...route })) } : {},
   })

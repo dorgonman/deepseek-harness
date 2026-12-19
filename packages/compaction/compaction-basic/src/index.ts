@@ -28,6 +28,7 @@ import {
 import {
   assertNoActiveCompaction,
   compactSurfaceRegion,
+  NonShrinkingSummaryError,
   selectCompactableRange,
 } from './region.ts'
 import { summarizeWithLlm } from './summarizer.ts'
@@ -140,6 +141,8 @@ export class BasicCompactionEngine extends CompactionEngine {
     residentRoutes: z.array(z.object({ provider: z.string().required(), node: z.string().required(), nodeId: z.string().required() })),
     modelPolicies: z.array(modelPolicy),
     auto: z.boolean(),
+    pressureBackoffSteps: z.number().step(1).min(0),
+    maxTruncationSplits: z.number().step(1).min(0),
     toolRecall: z.boolean(),
   })
 
@@ -147,6 +150,8 @@ export class BasicCompactionEngine extends CompactionEngine {
   readonly config: ResolvedConfig
 
   private readonly warnedPressureConfigTargets = new Set<string>()
+  /** Remaining above-threshold steps; ordinary tool replies do not fix a failed summary. */
+  private readonly pressureBackoff = new WeakMap<Session, number>()
   private readonly overflowRetries = new WeakMap<Agent, number>()
   private readonly overflowAgents = new WeakMap<Session, Agent>()
   /** Registered at construction; `summarize()` awaits it, so no read precedes readiness. */
@@ -209,12 +214,19 @@ export class BasicCompactionEngine extends CompactionEngine {
         const result = await this.compactIfNeeded(agent, 'pressure', signal)
         if (result !== null) logResult(result, 'step pressure')
       } catch (error: unknown) {
+        // oxlint-disable-next-line typescript/no-unnecessary-condition -- cancellation can arrive during the awaited summary.
+        if (signal.aborted || (error instanceof Error && error.name === 'AbortError')
+          || (error instanceof LlmError && error.code === 'ABORTED')) return next()
+        let delay = ''
         if (error instanceof TargetPressureConfigError) {
           if (this.warnedPressureConfigTargets.has(error.targetKey)) return next()
           this.warnedPressureConfigTargets.add(error.targetKey)
+        } else if (!(error instanceof NonShrinkingSummaryError) && this.config.pressureBackoffSteps > 0) {
+          this.pressureBackoff.set(agent.session, this.config.pressureBackoffSteps)
+          delay = `; deferring pressure summaries for ${this.config.pressureBackoffSteps} step(s)`
         }
         const message = error instanceof Error ? error.message : String(error)
-        ctx.logger.warn(`step compaction failed: ${message}; continuing the turn`)
+        ctx.logger.warn(`step compaction failed: ${message}${delay}; continuing the turn`)
       }
       return next()
     })
@@ -224,6 +236,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     // A successful response starts a fresh overflow-recovery sequence even
     // when tool calls continue the same turn into another request.
     ctx.on('session/event', (session, event) => {
+      if (event.type === 'compaction/end' && event.data.error === undefined) this.pressureBackoff.delete(session)
       if (event.type !== 'assistant/message') return
       const agent = this.overflowAgents.get(session)
       if (agent !== undefined) this.overflowRetries.delete(agent)
@@ -382,6 +395,15 @@ export class BasicCompactionEngine extends CompactionEngine {
       measurement = meter.measure(agent.session, header)
     }
     if (measurement.totalTokens < spec.thresholdTokens) return null
+
+    // Always measure and prune. Only ordinary pressure summaries may wait;
+    // a model switch must still prove the destination fits before admission.
+    const remaining = this.pressureBackoff.get(agent.session)
+    if (!requireBelowThreshold && remaining !== undefined) {
+      if (remaining === 1) this.pressureBackoff.delete(agent.session)
+      else this.pressureBackoff.set(agent.session, remaining - 1)
+      return null
+    }
 
     let result: CompactionResult | null = null
     for (let attempt = 0; attempt <= spec.compactionRetries; attempt += 1) {

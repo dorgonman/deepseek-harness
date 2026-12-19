@@ -74,6 +74,8 @@ kind: "package-reference"
 | `maxTokens` | `headroomTokens`（`65536`） | 正数摘要输出上限，包含提供方计入的推理 token。显式模型上限覆盖显式全局上限；否则跟随解析后的余量。 |
 | `compactionRetries` | `1` | 压力仍高于阈值时，在首次压缩后进行的额外尝试次数。 |
 | `maxOverflowRetries` | `1` | 已确认上下文窗口溢出后的最大重试次数；`0` 只禁用恢复。 |
+| `pressureBackoffSteps` | `4` | 自动摘要失败后，在同一会话中跳过多少个达到压力阈值的步骤才重试。`0` 禁用延迟。只能在顶层配置。 |
+| `maxTruncationSplits` | `1` | 一次 Hybrid 摘要的所有分块因输出截断而允许拆分的总次数。`0` 表示首次截断即失败。只能在顶层配置。 |
 | `modelPolicies` | `[]` | 针对个别模型路由的精确 `{ provider, model, ...partialPolicy }` 覆盖。 |
 | `auto` | `true` | 启用自动压缩与溢出恢复；设为 `false` 则仅手动执行。 |
 
@@ -131,6 +133,8 @@ kind: "package-reference"
 直接 `ctx.llm.stream()` 调用使用已配置的提供方／模型对与上限，回退到产生最新助手消息的模型，再回退到最新已记录请求目标，最后回退到 `AgentOptions` 对，而不运行仅用于 agent loop 的 `agent/request` 扩展点。该调用将 surface 节点 0 处派生的 `system/message` 作为 `messages` 的首项回放，后接已遮蔽区域消息（包括位于其 surface 位置的被遮蔽历史内 `system/message`），并提供最新请求 header 的有效工具供路由特定投影使用；摘要发给与该 header 不同的模型时也是如此。所选适配器必须解析回放消息中的图片引用或明确拒绝它们。调用将压缩指令作为最后一条 user 消息追加，在投影允许时保留提供方的热前缀 cache。空内容系统头节点不贡献消息，但仍处于压缩范围之外。最终指令是冻结的 `RequestUserInput`，不含持久身份或来源；回放历史和持久化检查点仍然使用持久消息。调用将 `GenerateOptions.purpose` 设为 `compaction`；只有返回文本进入检查点，推理与工具调用都会被排除。图片输出会以 `UNSUPPORTED_CONTENT` 失败，而不是消失。替换 user 消息用 `<compacted-summary>` 标签框定摘要；原始摘要保留在 `compaction/summary` 事件上。 调用还携带 `Session.toolHistory()`，供运行时投影延迟和保留定义；若前缀缺少更新消息，则使用有效声明且不发送 developer 更新。
 
 ### 区域事务
+
+自动压力压缩失败后，会话仍会测量上下文并剪枝工具结果。仅当剪枝后仍达到压力阈值时，才跳过接下来 `pressureBackoffSteps` 个步骤的自动摘要。成功写入检查点后，延迟立即解除。取消、上下文预算缺失或无效、完整摘要过大而无法缩短所选范围，都不会触发延迟。手动 `/compact`、模型切换检查与已确认的溢出恢复无需等待。计数器只保存在内存中，不写入会话日志。
 
 摘要请求失败后，后端先检查取消和选区稳定性，再触发同步的 `compaction/summary-error`。恢复监听器必须先记录持久的输入变更，才能请求重试。后端重新派生所选消息，更新 token 价格及判断摘要是否缩短输入的基准。图片省略插件负责选图；后续摘要失败或取消后，已经记录的省略仍然有效。
 
@@ -237,7 +241,7 @@ Be concise, structured, and focused on helping the next LLM seamlessly continue 
 
 - **计量准确度取决于固定启发式规则**——可复用提供方用量缺失时，会回退到字符数加结构开销，而非精确的 token 化；只有在适配器声明了请求图片定价的路由上，图片出现处才携带该路由给出的视觉 token 估值。
 - **不会跳过已不可用的回答模型**——即使产生最新助手消息的模型已无法处理请求（例如凭据被撤销或额度用尽），摘要仍发给它。在新选中的模型给出第一次回答之前，`/compact` 和压力压缩会在该模型上失败；请发送一条消息让新模型给出回答，或配置 `summarizationModel`。
-- **摘要请求不会拆分**——当摘要模型装不下所选范围加压缩指令时（例如它自己的历史已经溢出），摘要请求失败，不写入检查点；请配置窗口更大的 `summarizationModel`。
+- **Basic 只发送一次摘要请求**——如果所选范围加压缩指令超出窗口，请配置窗口更大的 `summarizationModel`。Hybrid 在输入被拒绝或输出被截断时可以拆分请求。两种情况共用 24 次拆分预算，只有截断会额外消耗 `maxTruncationSplits`。只要有一个分块最终失败，Hybrid 就会丢弃整个候选检查点。
 - **溢出分类由适配器维护**——提供方措辞可能改变；两个 DeepSeek 适配器将可识别的上下文限制失败规范化为 `CONTEXT_WINDOW_EXCEEDED`。
 - **部分不可分单元与仅 envelope 溢出仍不在表层压缩范围内**——恢复无法缩减系统／工具／前缀、拆分不可分的非工具节点，或修复不可剪枝剩余部分仍超出窗口的工具单元。可选 pruner 可以缩减原本不可分工具对内的文本型工具结果主体。
 - **`compactRegion` 要求存在未结束的轮次**——在完全关闭的会话上手动调用会抛出异常（「no open turn」），而不是执行压缩。

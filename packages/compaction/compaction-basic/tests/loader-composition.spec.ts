@@ -74,6 +74,8 @@ describe('real Loader composition', () => {
       '  config:',
       '    thresholdRatio: 0.5',
       '    headroomTokens: 4000',
+      '    pressureBackoffSteps: 2',
+      '    maxTruncationSplits: 0',
       '    modelPolicies:',
       '      - provider: mock',
       '        model: small',
@@ -92,6 +94,8 @@ describe('real Loader composition', () => {
     expect((loaded.compaction as BasicCompactionEngine).config).toMatchObject({
       thresholdRatio: 0.5,
       headroomTokens: 4000,
+      pressureBackoffSteps: 2,
+      maxTruncationSplits: 0,
       modelPolicies: [{ provider: 'mock', model: 'small', headroomTokens: 0, maxTokens: 32 }],
       retainRatio: 0.125,
       auto: false,

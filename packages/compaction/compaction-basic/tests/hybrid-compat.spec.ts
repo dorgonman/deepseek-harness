@@ -1648,6 +1648,65 @@ describe('hybrid oversized split and MAX_TOKENS (Lane D)', () => {
     }
   }, 120_000)
 
+  it('bounds repeated truncation and resumes pressure after four steps without accepting a partial checkpoint', async () => {
+    let truncate = true
+    const summarizer = new ScriptedAdapter(200_000, () => truncate
+      ? { kind: 'reply', text: 'partial checkpoint', finish: { kind: 'max-tokens' } }
+      : { kind: 'reply', text: 'complete checkpoint' })
+    const h = await mount(summarizer, { auto: true, thresholdRatio: 0.005, maxTokens: 2_048 })
+    onTestFinished(h.dispose)
+    const original = 'preserve this history '.repeat(1_000)
+    h.agent.followup(createUserMessage({ content: [{ type: 'text', text: original }], source: { kind: 'user' } }))
+    await h.agent.whenIdle()
+    await seed(h, 1)
+    expect(summarizer.calls.map(call => call.maxTokens)).toEqual([2_048, 2_048])
+    expect(h.events).toEqual(['compaction/end'])
+    expect(h.agent.session.snapshotEvents().find(event => event.type === 'compaction/end')?.data.error)
+      .toMatch(/truncated at the token cap.*2 dispatch attempt/)
+
+    truncate = false
+    for (let i = 0; i < 4; i++) await seed(h, 1)
+    expect(h.chat.calls).toHaveLength(6)
+    expect(summarizer.calls).toHaveLength(2)
+    expect(messageTexts(h.agent.session.deriveMessages())).toContain(original)
+    await seed(h, 1)
+    expect(summarizer.calls).toHaveLength(3)
+    expect(h.events).toEqual(['compaction/end', 'compaction/summary', 'compaction/end'])
+    expect(messageTexts(h.agent.session.deriveMessages()).join('\n')).toContain('complete checkpoint')
+  })
+
+  it('does not replenish the truncation budget after a successful left child', async () => {
+    const summarizer = new ScriptedAdapter(200_000, call => call === 2
+      ? { kind: 'reply', text: 'complete left child' }
+      : { kind: 'reply', text: 'partial', finish: { kind: 'max-tokens' } })
+    const h = await mount(summarizer)
+    onTestFinished(h.dispose)
+    await seed(h, 8)
+    const before = surfaceOf(h.agent)
+    const failure = await rejectionOf(h.engine.compactNow(h.agent, new AbortController().signal))
+    expect(causeOf(failure)).toMatchObject({ code: 'MAX_TOKENS', dispatchAttempts: 3 })
+    expect(summarizer.calls).toHaveLength(3)
+    expect(h.events).toEqual(['compaction/end'])
+    expect(surfaceOf(h.agent)).toBe(before)
+  })
+
+  it('allows manual recovery during pressure backoff and clears it on success', async () => {
+    const summarizer = new ScriptedAdapter(200_000, call => call === 1
+      ? { kind: 'reply', finish: { kind: 'max-tokens' } }
+      : { kind: 'reply', text: 'recovered' })
+    const h = await mount(summarizer, { auto: true, thresholdRatio: 0.005, maxTruncationSplits: 0 })
+    onTestFinished(h.dispose)
+    await seed(h, 1)
+    await seed(h, 1)
+    expect(summarizer.calls).toHaveLength(1)
+    expect(h.events).toEqual(['compaction/end'])
+    await expect(h.engine.compactNow(h.agent, new AbortController().signal)).resolves.not.toBeNull()
+    await seed(h, 1)
+    await seed(h, 1)
+    expect(summarizer.calls).toHaveLength(3)
+    expect(h.events.filter(e => e === 'compaction/summary')).toHaveLength(2)
+  })
+
   it('splits and retries when the dispatch finishes at MAX_TOKENS instead of committing truncated output', async () => {
     const summarizer = new ScriptedAdapter(200_000, (call) => {
       if (call === 1) {

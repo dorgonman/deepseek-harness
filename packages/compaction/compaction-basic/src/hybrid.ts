@@ -27,11 +27,10 @@
  *   transport retry.
  * - `cancelled`        — AbortSignal fired; propagate without split or retry.
  *
- * One split budget (default 4) is shared by the whole compaction invocation:
- * every planned chunk and every split descendant draws from the same counter,
- * so a wide tree of top-level chunks cannot fan out without bound. An
- * irresolvable chunk is rethrown as a typed {@link ChunkIrresolvableError}
- * once the budget is exhausted.
+ * One split budget covers every planned chunk and descendant. Output truncation
+ * also has a smaller allowance (`maxTruncationSplits`): reducing input does not
+ * raise the output cap. Exhausting this allowance propagates the truncation;
+ * exhausting the overall budget raises {@link ChunkIrresolvableError}.
  *
  * Every actual provider dispatch is counted at the dispatch site, including
  * refused parents and transport retries, so the totals remain exact even when
@@ -118,6 +117,8 @@ class DispatchAccounting {
   successfulLeaves = 0
   /** Content splits actually performed, equal to budget units consumed. */
   splits = 0
+  /** Subset of splits triggered by incomplete output, not input refusal. */
+  truncationSplits = 0
 }
 
 /** One dispatched summary chunk, kept for the logger and the checkpoint receipt. */
@@ -488,9 +489,9 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
    *
    * Failure routing:
    * - `context_refusal` or `output_truncated`: split the chunk and retry each
-   *   half, consuming one unit of the invocation-wide `splitBudget`.  When the
-   *   budget no longer has a unit, the chunk is rethrown as a typed
-   *   {@link ChunkIrresolvableError}.
+   *   half within the invocation-wide `splitBudget`. Only output truncation
+   *   also consumes `maxTruncationSplits`. Once that allowance is spent, the
+   *   next truncation fails the whole summary without dispatching children.
    * - `transport_error`: re-dispatch the **same** chunk without splitting.
    *   Transport failures are not content problems; splitting on them would
    *   silently lose the second half when only the first half succeeds before
@@ -587,15 +588,17 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
 
         case 'context_refusal':
         case 'output_truncated': {
-          // The chunk is too large for the route.  Split and retry each half,
-          // consuming one unit of the ONE budget shared by the whole invocation.
           if (splitBudget.remaining <= 0) {
             throw new ChunkIrresolvableError(kind, messages.length, accounting.dispatches, splitBudget.limit)
           }
+          // A short input can still exhaust the output cap. Preserve MAX_TOKENS
+          // and the dispatch count rather than bisecting down to tiny excerpts.
+          if (kind === 'output_truncated' && accounting.truncationSplits >= this.config.maxTruncationSplits) throw error
           const parts = splitChunk(messages)
           if (parts === undefined) throw error
           splitBudget.consume()
           accounting.splits += 1
+          if (kind === 'output_truncated') accounting.truncationSplits += 1
           // Check cancellation before each split child dispatch
           if (signal?.aborted) {
             throw new Error('AbortError', { cause: signal.reason })
