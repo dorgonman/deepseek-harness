@@ -5,44 +5,38 @@
  * @module @deepseek-ai/dsh-experimental-acp-agent/records
  */
 
+import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
 import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
-import type { Session } from '@deepseek-ai/dsh-session'
+import { z } from 'zod'
 import { BINDING_RECORD, EXTERNAL_SESSION_RECORD } from './types.ts'
 
-/**
- * Read the agent bound to a Session. The latest binding record in the log
- * wins, so a Session that returned to the native model loop binds to no agent.
- * @param session - the Session whose log is read.
- * @returns the bound agent identity, or undefined when the Session runs the native model loop.
- */
-export function readBoundAgentId(session: Session): string | undefined {
-  let bound: string | undefined
-  for (const event of session.snapshotEvents()) {
-    const record = pluginRecordOf(event)
-    if (record?.type !== BINDING_RECORD) continue
-    const agentId = readAgentId(record.data)
-    if (agentId === undefined) continue
-    // A record that names no agent returns the Session to the native model loop.
-    bound = agentId ?? undefined
-  }
-  return bound
-}
+const stateSchema = z.object({
+  agentId: z.string().min(1).nullable(),
+  externalSessionId: z.string().min(1).nullable(),
+}).strict()
 
-/**
- * Read the opaque external session reference a Session recorded.
- * @param session - the Session whose log is read.
- * @returns the external session identity, or undefined when the Session never reached an external agent.
- */
-export function readExternalSessionId(session: Session): string | undefined {
-  let external: string | undefined
-  for (const event of session.snapshotEvents()) {
+/** The last valid binding and external reference, kept private to the host. */
+export type AcpRecords = Readonly<z.infer<typeof stateSchema>>
+
+/** Returning to the native loop clears only the binding, preserving the recorded external reference. */
+export const acpRecords: ProjectionDefinition<'acpAgentRecords', AcpRecords> = {
+  key: 'acpAgentRecords',
+  stateVersion: 1,
+  stateSchema,
+  init: () => ({ agentId: null, externalSessionId: null }),
+  apply(state, event) {
     const record = pluginRecordOf(event)
-    if (record?.type !== EXTERNAL_SESSION_RECORD) continue
-    const sessionId = readSessionId(record.data)
-    if (sessionId === undefined) continue
-    external = sessionId
-  }
-  return external
+    if (record?.type === BINDING_RECORD) {
+      const agentId = readAgentId(record.data)
+      return agentId === undefined || agentId === state.agentId ? state : { ...state, agentId }
+    }
+    if (record?.type === EXTERNAL_SESSION_RECORD) {
+      const externalSessionId = readSessionId(record.data)
+      return externalSessionId === undefined || externalSessionId === state.externalSessionId
+        ? state : { ...state, externalSessionId }
+    }
+    return state
+  },
 }
 
 /**

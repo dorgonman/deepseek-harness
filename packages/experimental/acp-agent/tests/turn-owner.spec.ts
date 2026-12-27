@@ -97,6 +97,7 @@ async function makeTurnHarness(server: MockAcpServer): Promise<TurnHarness> {
     headers: {},
     permission: 'reject',
     session: agent.session,
+    externalSessionId: undefined,
     cwd: '/workspace',
     onClosed: () => { turnOwner?.transportClosed() },
   })

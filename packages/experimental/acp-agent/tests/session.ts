@@ -7,8 +7,10 @@
 import { Context } from '@deepseek-ai/cordis'
 import { createUnpublishedSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type { Session, SessionId } from '@deepseek-ai/dsh-session'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import type { Session, SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import { onTestFinished } from 'vitest'
+import { acpRecords } from '../src/records.ts'
 
 /**
  * Build one detached session whose log the test commits records into.
@@ -20,4 +22,20 @@ export async function makeSession(id: string): Promise<Session> {
   onTestFinished(() => ctx.fiber.dispose())
   await ctx.plugin(MemorySessionDataService)
   return createUnpublishedSession(ctx, { id: brandString<SessionId>(id) })
+}
+
+/**
+ * Mount the same host-only projection for appended and replayed ACP records.
+ * @param id - fixture identity.
+ * @param seed - original log for a cold replay.
+ * @returns the detached Session and a reader bound to that exact instance.
+ */
+export async function recordedSession(id: string, seed: readonly SessionEvent[] = []) {
+  const ctx = new Context()
+  onTestFinished(() => ctx.fiber.dispose())
+  await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
+  const handle = await ctx.sessionProjections.register(acpRecords)
+  const session = await createUnpublishedSession(ctx, { id: brandString<SessionId>(id), seed })
+  return { session, read: handle.readerFor(session) }
 }

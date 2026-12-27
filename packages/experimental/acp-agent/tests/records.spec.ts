@@ -8,99 +8,115 @@
 
 import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import { describe, expect, it } from 'vitest'
-import { readBoundAgentId, readExternalSessionId } from '../src/records.ts'
 import { BINDING_RECORD, EXTERNAL_SESSION_RECORD } from '../src/types.ts'
-import { makeSession } from './session.ts'
+import { recordedSession } from './session.ts'
 
-describe('readBoundAgentId', () => {
+describe('projected agent binding', () => {
   it('reads no agent from a session log without records', async () => {
-    expect(readBoundAgentId(await makeSession('empty'))).toBeUndefined()
+    expect((await recordedSession('empty')).read().agentId).toBeNull()
   })
 
   it('reads the agent a binding record names', async () => {
-    const session = await makeSession('bound')
+    const { session, read } = await recordedSession('bound')
     appendPluginRecord(session, BINDING_RECORD, { agentId: 'vela' })
 
-    expect(readBoundAgentId(session)).toBe('vela')
+    expect(read().agentId).toBe('vela')
   })
 
   it('reads no agent from a binding record that names the native agent', async () => {
-    const session = await makeSession('native')
+    const { session, read } = await recordedSession('native')
     appendPluginRecord(session, BINDING_RECORD, { agentId: null })
 
-    expect(readBoundAgentId(session)).toBeUndefined()
+    expect(read().agentId).toBeNull()
   })
 
   it('lets the latest binding record win', async () => {
-    const session = await makeSession('latest')
+    const { session, read } = await recordedSession('latest')
     appendPluginRecord(session, BINDING_RECORD, { agentId: 'vela' })
     appendPluginRecord(session, BINDING_RECORD, { agentId: 'other' })
 
-    expect(readBoundAgentId(session)).toBe('other')
+    expect(read().agentId).toBe('other')
   })
 
   it('lets a binding record that returns the session to the native agent win', async () => {
-    const session = await makeSession('back-to-native')
+    const { session, read } = await recordedSession('back-to-native')
     appendPluginRecord(session, BINDING_RECORD, { agentId: 'vela' })
     appendPluginRecord(session, BINDING_RECORD, { agentId: null })
 
-    expect(readBoundAgentId(session)).toBeUndefined()
+    expect(read().agentId).toBeNull()
   })
 
   it('ignores a binding record whose payload is malformed', async () => {
-    const session = await makeSession('malformed')
+    const { session, read } = await recordedSession('malformed')
     appendPluginRecord(session, BINDING_RECORD, { agentId: 42 } as never)
-    appendPluginRecord(session, BINDING_RECORD, { agentId: '' } as never)
+    appendPluginRecord(session, BINDING_RECORD, { agentId: '' })
     appendPluginRecord(session, BINDING_RECORD, 'vela' as never)
     appendPluginRecord(session, BINDING_RECORD, null as never)
 
-    expect(readBoundAgentId(session)).toBeUndefined()
+    expect(read().agentId).toBeNull()
   })
 
   it('ignores the records of another plugin and the ordinary session events', async () => {
-    const session = await makeSession('other-records')
+    const { session, read } = await recordedSession('other-records')
     appendPluginRecord(session, EXTERNAL_SESSION_RECORD, { sessionId: 'external-1' })
     session.append('turn/start', { turn: 1 })
 
-    expect(readBoundAgentId(session)).toBeUndefined()
+    expect(read().agentId).toBeNull()
   })
 })
 
-describe('readExternalSessionId', () => {
+describe('projected external reference', () => {
   it('reads no session from a session log without records', async () => {
-    expect(readExternalSessionId(await makeSession('empty'))).toBeUndefined()
+    expect((await recordedSession('empty')).read().externalSessionId).toBeNull()
   })
 
   it('reads the external session an external-session record names', async () => {
-    const session = await makeSession('external')
+    const { session, read } = await recordedSession('external')
     appendPluginRecord(session, EXTERNAL_SESSION_RECORD, { sessionId: 'external-1' })
 
-    expect(readExternalSessionId(session)).toBe('external-1')
+    expect(read().externalSessionId).toBe('external-1')
   })
 
   it('lets the latest external-session record win', async () => {
-    const session = await makeSession('latest-external')
+    const { session, read } = await recordedSession('latest-external')
     appendPluginRecord(session, EXTERNAL_SESSION_RECORD, { sessionId: 'external-1' })
     appendPluginRecord(session, EXTERNAL_SESSION_RECORD, { sessionId: 'external-2' })
 
-    expect(readExternalSessionId(session)).toBe('external-2')
+    expect(read().externalSessionId).toBe('external-2')
   })
 
   it('ignores an external-session record whose payload is malformed', async () => {
-    const session = await makeSession('malformed-external')
+    const { session, read } = await recordedSession('malformed-external')
     appendPluginRecord(session, EXTERNAL_SESSION_RECORD, { sessionId: 42 } as never)
-    appendPluginRecord(session, EXTERNAL_SESSION_RECORD, { sessionId: '' } as never)
+    appendPluginRecord(session, EXTERNAL_SESSION_RECORD, { sessionId: '' })
     appendPluginRecord(session, EXTERNAL_SESSION_RECORD, 'external-1' as never)
     appendPluginRecord(session, EXTERNAL_SESSION_RECORD, null as never)
 
-    expect(readExternalSessionId(session)).toBeUndefined()
+    expect(read().externalSessionId).toBeNull()
   })
 
   it('ignores the records of another plugin and the ordinary session events', async () => {
-    const session = await makeSession('other-external-records')
+    const { session, read } = await recordedSession('other-external-records')
     appendPluginRecord(session, BINDING_RECORD, { agentId: 'vela' })
     session.append('turn/start', { turn: 1 })
 
-    expect(readExternalSessionId(session)).toBeUndefined()
+    expect(read().externalSessionId).toBeNull()
   })
+})
+
+it('preserves independent latest valid values across replay and native unbinding', async () => {
+  const live = await recordedSession('live')
+  appendPluginRecord(live.session, BINDING_RECORD, { agentId: 'vela' })
+  appendPluginRecord(live.session, EXTERNAL_SESSION_RECORD, { sessionId: 'original' })
+  appendPluginRecord(live.session, BINDING_RECORD, { agentId: '' })
+  appendPluginRecord(live.session, EXTERNAL_SESSION_RECORD, { sessionId: 42 } as never)
+  expect(live.read()).toEqual({ agentId: 'vela', externalSessionId: 'original' })
+  const replay = await recordedSession('replay', await live.session.readEvents())
+  expect(replay.read()).toEqual(live.read())
+  for (const { session } of [live, replay]) {
+    appendPluginRecord(session, BINDING_RECORD, { agentId: null })
+    appendPluginRecord(session, EXTERNAL_SESSION_RECORD, { sessionId: 'later' })
+  }
+  expect(replay.read()).toEqual({ agentId: null, externalSessionId: 'later' })
+  expect(replay.read()).toEqual(live.read())
 })

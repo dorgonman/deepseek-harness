@@ -9,9 +9,10 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
-import { readBoundAgentId } from './records.ts'
+import { acpRecords, type AcpRecords } from './records.ts'
 import { AcpSessionOwner } from './session-owner.ts'
 import { AcpTurnOwner } from './turn-owner.ts'
 import { BINDING_RECORD, type AcpAgentBinding, type AcpAgentDescriptor, type AcpAgentRoster } from './types.ts'
@@ -52,7 +53,7 @@ export interface Config {
  * Sessions' turns.
  */
 export class AcpAgentService extends TypertRemoteService {
-  static inject = ['agents']
+  static inject = ['agents', 'sessionProjections']
   static Config: z<Config> = z.object({
     endpoint: z.string(),
     headers: z.dict(z.string()),
@@ -63,6 +64,7 @@ export class AcpAgentService extends TypertRemoteService {
     permission: z.union([z.const('reject'), z.const('allow')]).default('reject'),
   })
 
+  private records!: ProjectionHandle<AcpRecords>
   private readonly owners = new Map<SessionId, { readonly turnOwner: AcpTurnOwner; readonly dispose: () => void }>()
 
   /**
@@ -75,6 +77,7 @@ export class AcpAgentService extends TypertRemoteService {
 
   protected async [Service.init](): Promise<void> {
     const ctx = this.ctx
+    this.records = await ctx.sessionProjections.register(acpRecords)
     ctx.on('agent/created', ({ agent }) => { this.attach(agent) })
     ctx.on('agent/disposed', ({ agent }) => { this.detach(agent.id) })
   }
@@ -84,7 +87,7 @@ export class AcpAgentService extends TypertRemoteService {
    * @returns the native agent and the configured external agent.
    */
   @Remote('list')
-  async remoteExportList(): Promise<AcpAgentRoster> {
+  remoteExportList(): Promise<AcpAgentRoster> {
     const externalId = this.config.id ?? 'vela'
     const agents: AcpAgentDescriptor[] = [
       { id: NATIVE_AGENT_ID, name: 'Native agent', kind: 'native' },
@@ -96,7 +99,7 @@ export class AcpAgentService extends TypertRemoteService {
         ...this.config.model === undefined ? {} : { model: this.config.model },
       },
     ]
-    return { agents }
+    return Promise.resolve({ agents })
   }
 
   /**
@@ -105,8 +108,9 @@ export class AcpAgentService extends TypertRemoteService {
    * @returns the bound agent identity.
    */
   @Remote('binding')
+  // oxlint-disable-next-line typescript/require-await -- Projection read failures must reject the Remote call.
   async remoteExportBinding(agent: Agent): Promise<AcpAgentBinding> {
-    return { sessionId: agent.id, agent: readBoundAgentId(agent.session) ?? NATIVE_AGENT_ID }
+    return { sessionId: agent.id, agent: this.records.stateOf(agent.session).agentId ?? NATIVE_AGENT_ID }
   }
 
   /**
@@ -122,6 +126,7 @@ export class AcpAgentService extends TypertRemoteService {
    *   or `acp-agent/not-found` for an unknown agent identity.
    */
   @Remote('select')
+  // oxlint-disable-next-line typescript/require-await -- Keep validation and append synchronous while returning denials as rejections.
   async remoteExportSelect(agent: Agent, targetAgent: string): Promise<AcpAgentBinding> {
     const externalId = this.config.id ?? 'vela'
     if (targetAgent !== externalId && targetAgent !== NATIVE_AGENT_ID) {
@@ -149,8 +154,8 @@ export class AcpAgentService extends TypertRemoteService {
    */
   private attach(agent: Agent): void {
     const externalId = this.config.id ?? 'vela'
-    const bound = readBoundAgentId(agent.session)
-    if (bound !== externalId) {
+    const { agentId, externalSessionId } = this.records.stateOf(agent.session)
+    if (agentId !== externalId) {
       this.detach(agent.id)
       return
     }
@@ -160,8 +165,9 @@ export class AcpAgentService extends TypertRemoteService {
       headers: this.config.headers ?? {},
       permission: this.config.permission ?? 'reject',
       session: agent.session,
+      externalSessionId: externalSessionId ?? undefined,
       cwd: agent.session.header.cwd ?? process.cwd(),
-      onClosed: () => { turnOwner?.transportClosed() },
+      onClosed: () => { turnOwner.transportClosed() },
     })
     const turnOwner = new AcpTurnOwner({
       ctx: this.ctx,

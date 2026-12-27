@@ -3,7 +3,7 @@
 import { isCompactCheckpointSource } from '@deepseek-ai/dsh-compaction'
 import { createSystemMessage } from '@deepseek-ai/dsh-llm'
 import type { RequestMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
-import type { SessionEvent, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import { SessionLogOffset, type SessionEvent, type SessionId, type SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
 
 const instruction = [
@@ -85,18 +85,34 @@ function isRaw(event: SessionEvent): event is RawEvent {
   }
 }
 
-function partitionTurns(events: readonly SessionEvent[]) {
+type HistoryCut = Pick<SessionObservation, 'cursor' | 'header'> & {
+  readonly data: Pick<SessionObservation['data'], 'readEvents'>
+}
+
+/** Read only the caller's cut, even if the live data grows while a page is pending. */
+async function partitionTurns({ cursor, data }: HistoryCut, options: PlannerOptions) {
   const turns: RawEvent[][] = []
   let current: RawEvent[] | undefined
-  for (const event of events) {
-    if (event.type === 'turn/start') current = []
-    else if (event.type === 'turn/end') {
-      if (current === undefined) throw new Error('turn end has no original turn start')
-      if (current.length > 0) turns.push(current)
-      current = undefined
-    } else if (isRaw(event)) {
-      if (current === undefined) throw new Error('raw conversation event lies outside a turn')
-      current.push(event)
+  const end = cursor + 1
+  const pageSize = 256
+  for (let from = 0; from < end; from += pageSize) {
+    options.signal.throwIfAborted()
+    options.assertUnchanged()
+    const to = Math.min(from + pageSize, end)
+    const events = await data.readEvents(SessionLogOffset(from), SessionLogOffset(to))
+    options.signal.throwIfAborted()
+    options.assertUnchanged()
+    if (events.length !== to - from) throw new Error('incomplete session observation')
+    for (const event of events) {
+      if (event.type === 'turn/start') current = []
+      else if (event.type === 'turn/end') {
+        if (current === undefined) throw new Error('turn end has no original turn start')
+        if (current.length > 0) turns.push(current)
+        current = undefined
+      } else if (isRaw(event)) {
+        if (current === undefined) throw new Error('raw conversation event lies outside a turn')
+        current.push(event)
+      }
     }
   }
   return { turns, retainedTail: current ?? [] }
@@ -232,7 +248,7 @@ function parseClaims(text: string, chunk: Chunk, options: PlannerOptions): Claim
  * @returns bounded compact view, preserving contradictory claims and source references.
  */
 export async function summarizeClosedRawTurns(
-  observation: Pick<SessionObservation, 'events' | 'header'>, options: PlannerOptions,
+  observation: HistoryCut, options: PlannerOptions,
 ): Promise<string> {
   const summaryLimit = inputLimit(options.summarizer)
   const destinationLimit = inputLimit(options.destination)
@@ -240,7 +256,7 @@ export async function summarizeClosedRawTurns(
     || options.summarizer.maxTokens > options.summarizer.outputLimit) throw new Error('incompatible summarizer route')
   if (!Number.isSafeInteger(options.maxChunks) || options.maxChunks < 1
     || !Number.isSafeInteger(options.maxClaims) || options.maxClaims < 1) throw new Error('invalid planner bounds')
-  const { turns, retainedTail } = partitionTurns(observation.events)
+  const { turns, retainedTail } = await partitionTurns(observation, options)
   const chunks = plan(turns, observation.header.id, options, summaryLimit)
   if (chunks.length === 0) throw new Error('no closed raw turns to summarize')
   const groups = new Map<string, Map<string, Claim>>()

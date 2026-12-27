@@ -9,7 +9,6 @@ import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type { ContentBlock as AcpContentBlock, SessionUpdate, StopReason } from '@agentclientprotocol/sdk'
 import { AcpAgentClient } from './acp-client.ts'
-import { readExternalSessionId } from './records.ts'
 import { EXTERNAL_SESSION_RECORD, type AcpPermissionPolicy } from './types.ts'
 
 /** The settings one external session owner runs with. */
@@ -22,6 +21,8 @@ export interface AcpSessionOwnerOptions {
   readonly permission: AcpPermissionPolicy
   /** The Session that records the external session reference. */
   readonly session: Session
+  /** The external reference at the same projection cut as the selected binding. */
+  readonly externalSessionId: string | undefined
   /** The workspace directory the external session runs in. */
   readonly cwd: string
   /** Reports that the transport ended before the external agent answered. */
@@ -48,7 +49,7 @@ export class AcpSessionOwner {
    */
   constructor(options: AcpSessionOwnerOptions) {
     this.options = options
-    this.externalSessionId = readExternalSessionId(options.session)
+    this.externalSessionId = options.externalSessionId
   }
 
   /** The external session identity this owner recovered, if any. */

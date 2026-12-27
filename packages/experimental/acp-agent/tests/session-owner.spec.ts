@@ -9,15 +9,16 @@ import { describe, expect, it, vi } from 'vitest'
 import { AcpSessionOwner } from '../src/session-owner.ts'
 import { EXTERNAL_SESSION_RECORD } from '../src/types.ts'
 import { startMockAcpServer, type MockAcpServer } from './mock-acp-http-server.ts'
-import { makeSession } from './session.ts'
+import { makeSession, recordedSession } from './session.ts'
 
 /**
  * Build one owner over the mock endpoint.
  * @param server - the mock endpoint.
  * @param session - the session the owner records its reference in.
+ * @param externalSessionId - identity recovered by the host projection.
  * @returns the owner and the transport-close reports it made.
  */
-function makeOwner(server: MockAcpServer, session: Session): {
+function makeOwner(server: MockAcpServer, session: Session, externalSessionId?: string): {
   owner: AcpSessionOwner
   closed: string[]
 } {
@@ -27,6 +28,7 @@ function makeOwner(server: MockAcpServer, session: Session): {
     headers: {},
     permission: 'reject',
     session,
+    externalSessionId,
     cwd: '/workspace',
     onClosed: (detail) => { closed.push(detail ?? 'closed') },
   })
@@ -59,9 +61,9 @@ describe('AcpSessionOwner', () => {
 
   it('recovers the external session it recorded instead of creating a new one', async () => {
     const server = await startMockAcpServer()
-    const session = await makeSession('recovered')
+    const { session, read } = await recordedSession('recovered')
     appendPluginRecord(session, EXTERNAL_SESSION_RECORD, { sessionId: 'recorded-session' })
-    const { owner } = makeOwner(server, session)
+    const { owner } = makeOwner(server, session, read().externalSessionId ?? undefined)
     try {
       await expect(owner.ensureSession()).resolves.toBe('recorded-session')
 
@@ -75,12 +77,12 @@ describe('AcpSessionOwner', () => {
 
   it('records the external session reference once and reuses it on the next turn', async () => {
     const server = await startMockAcpServer()
-    const session = await makeSession('reused')
+    const { session, read } = await recordedSession('reused')
     const first = makeOwner(server, session)
     try {
       await first.owner.ensureSession()
 
-      const second = makeOwner(server, session)
+      const second = makeOwner(server, session, read().externalSessionId ?? undefined)
       try {
         await expect(second.owner.ensureSession()).resolves.toBe('mock-external-session')
       } finally {
@@ -204,6 +206,7 @@ describe('AcpSessionOwner', () => {
       headers: {},
       permission: 'reject',
       session,
+      externalSessionId: undefined,
       cwd: '/workspace',
       onClosed: () => {},
     })
