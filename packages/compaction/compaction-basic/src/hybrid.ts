@@ -9,7 +9,7 @@
  * completion cap to one token and the "summary" is a single truncated token.
  *
  * This backend keeps the Basic engine's selection, retention and commit path and
- * overrides the sole `summarize()` hook: it splits the replayed surface into
+ * projects tool outcomes without pruning the Session. It splits the replayed surface into
  * turn-aligned chunks that fit the route price, summarizes each chunk with the
  * configured target, and returns the combined checkpoint text.
  *
@@ -44,7 +44,7 @@ import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import { randomUUID } from 'node:crypto'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import BasicCompactionEngine from '@deepseek-ai/dsh-compaction-basic'
-import { BlockAssembler, LlmAttemptId, LlmError } from '@deepseek-ai/dsh-llm'
+import { BlockAssembler, HarnessError, LlmAttemptId, LlmError } from '@deepseek-ai/dsh-llm'
 import type {
   ContentBlock, GenerateOptions, LlmRequestAdmission, Message, RequestMessage, ResidentCallBinding, TokenUsage,
 } from '@deepseek-ai/dsh-llm'
@@ -119,8 +119,6 @@ class DispatchAccounting {
   dispatches = 0
   /** Leaves that returned complete, nonempty summary text. */
   successfulLeaves = 0
-  /** Content splits actually performed, equal to budget units consumed. */
-  splits = 0
   /** Subset of splits triggered by incomplete output, not input refusal. */
   truncationSplits = 0
 }
@@ -260,6 +258,18 @@ export class ChunkIrresolvableError extends Error {
 }
 
 /**
+ * Typed terminal failure for projected compaction content that cannot be
+ * planned into chunks within the summarizer input budget, even after the
+ * allowed splits. It is distinct from having no eligible resident route.
+ */
+export class CompactionPlanError extends HarnessError {
+  /** @param message - actionable description of the unsatisfiable input budget. */
+  constructor(message = 'hybrid compaction: projected input cannot be split to fit the summarizer input budget') {
+    super(message, 'COMPACTION_INPUT_UNFIT')
+  }
+}
+
+/**
  * Surface the exact dispatch totals on a failure without replacing the error's
  * identity, so callers can still match cancellation or terminal provider
  * failures by their original object and code.
@@ -386,6 +396,7 @@ interface SummaryTarget {
   binding?: ResidentCallBinding
   selection?: { node: string; reason: 'pinned-node' | 'first-eligible' }
   window?: number
+  plan?: { chunks: RequestMessage[][]; splitBudget: SplitBudget }
 }
 
 // Rebuild reference blocks from trusted session links. Never ask the model to transcribe old indexes.
@@ -422,6 +433,78 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
     await Promise.all([super[Service.init](), this.recall])
   }
 
+  /** Hybrid projects outcomes for the summary only, including on failed selection. */
+  protected override get pressurePruner(): undefined {
+    return undefined
+  }
+
+  /**
+   * Pack projected turn groups into dispatches that fit the summarizer budget,
+   * line-splitting an otherwise oversized rendered transcript with the same
+   * split rules as dispatch. Returns `undefined` when the content cannot be
+   * planned to fit within the shared split budget.
+   * @param messages - projected conversation messages in surface order.
+   * @param budget - estimated input tokens available per dispatch, including the instruction.
+   * @param instructionTokens - the instruction's estimated tokens.
+   * @param splitBudget - invocation-wide split allowance to consume.
+   * @returns planned chunks, or `undefined` when no content can fit.
+   */
+  private planChunks(
+    messages: readonly Message[],
+    budget: number,
+    instructionTokens: number,
+    splitBudget: SplitBudget,
+  ): RequestMessage[][] | undefined {
+    if (budget <= instructionTokens) return undefined
+    const meter = this.ctx.tokenMeter
+    const maxChunkBody = budget - instructionTokens
+    const chunks: RequestMessage[][] = []
+    let current: RequestMessage[] = []
+    let currentTokens = 0
+
+    const splitToFit = (message: RequestMessage, tokens: number): RequestMessage[] | undefined => {
+      if (tokens <= maxChunkBody) return [message]
+      const parts = splitChunk([message])
+      if (parts === undefined) return undefined
+      if (!splitBudget.consume()) return undefined
+      const pieces: RequestMessage[] = []
+      for (const side of parts) {
+        const only = side[0]
+        if (only === undefined) return undefined
+        const fitted = splitToFit(only, meter.estimateMessage(only))
+        if (fitted === undefined) return undefined
+        pieces.push(...fitted)
+      }
+      return pieces
+    }
+
+    for (const group of turnGroups(messages)) {
+      const rendered = renderTranscript(group)
+      const tokens = meter.estimateMessage(rendered)
+      if (instructionTokens + currentTokens + tokens <= budget) {
+        current.push(rendered)
+        currentTokens += tokens
+        continue
+      }
+      if (tokens <= maxChunkBody) {
+        if (current.length > 0) chunks.push(current)
+        current = [rendered]
+        currentTokens = tokens
+        continue
+      }
+      if (current.length > 0) {
+        chunks.push(current)
+        current = []
+        currentTokens = 0
+      }
+      const pieces = splitToFit(rendered, tokens)
+      if (pieces === undefined) return undefined
+      for (const piece of pieces) chunks.push([piece])
+    }
+    if (current.length > 0) chunks.push(current)
+    return chunks.length === 0 ? undefined : chunks
+  }
+
   private async selectTarget(input: SummarizationInput, agent: Agent, signal?: AbortSignal): Promise<SummaryTarget | undefined> {
     const config = this.config
     if (!config.residentRoutes) {
@@ -437,8 +520,7 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
     const pin = selector?.[1]
     const meter = this.ctx.tokenMeter
     const instruction = meter.estimateMessage(INSTRUCTION_MESSAGE)
-    const largest = input.messages.reduce((size, message) =>
-      Math.max(size, meter.estimateMessage(renderTranscript([message]))), 0)
+    let contentBlocked = false
     for (const route of config.residentRoutes) {
       if (pin && pin !== 'auto' && pin !== route.node) continue
       signal?.throwIfAborted()
@@ -450,17 +532,26 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
       }
       const { model, binding, contextWindow: window } = candidate
       const policy = resolveTargetPolicy(config, { provider, model })
-      if (candidate.maxOutput < policy.maxTokens
-        || summarizerInputBudget(window, policy.maxTokens, policy) < instruction + largest) continue
+      const budget = summarizerInputBudget(window, policy.maxTokens, policy)
+      if (candidate.maxOutput < policy.maxTokens || budget <= instruction) continue
+      const splitBudget = new SplitBudget()
+      const chunks = this.planChunks(input.messages, budget, instruction, splitBudget)
+      if (chunks === undefined) {
+        contentBlocked = true
+        continue
+      }
       this.ctx.logger.info(`compaction: selected eligible resident ${provider}/${model} on ${route.node} `
         + `at ${binding.hostGeneration}/${binding.residentGeneration} in configured order`)
       return {
-        provider, model, binding, window,
+        provider, model, binding, window, plan: { chunks, splitBudget },
         selection: {
           node: route.node,
           reason: pin && pin !== 'auto' ? 'pinned-node' : 'first-eligible',
         },
       }
+    }
+    if (contentBlocked) {
+      throw new CompactionPlanError('resident summarizer exists but projected content cannot be planned within its input budget')
     }
     if (config.residentFallback === 'conversation') {
       const fallback = await this.resolveConversationTarget(agent)
@@ -496,34 +587,23 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
     const maxTokens = policy.maxTokens
     const budget = summarizerInputBudget(window, maxTokens, policy)
     if (budget <= 0) {
-      throw new Error(
+      throw new CompactionPlanError(
         `hybrid compaction: ${window}-token summarizer window leaves no input budget for a ${maxTokens}-token summary`,
       )
     }
     const meter = this.ctx.tokenMeter
     const instructionTokens = meter.estimateMessage(INSTRUCTION_MESSAGE)
-    const chunks: RequestMessage[][] = []
-    let current: RequestMessage[] = []
-    let currentTokens = 0
-    for (const group of turnGroups(projected.messages)) {
-      const rendered = renderTranscript(group)
-      const tokens = meter.estimateMessage(rendered)
-      if (current.length > 0 && instructionTokens + currentTokens + tokens > budget) {
-        chunks.push(current)
-        current = []
-        currentTokens = 0
-      }
-      current.push(rendered)
-      currentTokens += tokens
+    const splitBudget = target.plan?.splitBudget ?? new SplitBudget()
+    const chunks = target.plan?.chunks ?? this.planChunks(projected.messages, budget, instructionTokens, splitBudget)
+    if (chunks === undefined) {
+      if (projected.messages.length === 0) throw new Error('hybrid compaction: no messages to summarize')
+      throw new CompactionPlanError()
     }
-    if (current.length > 0) chunks.push(current)
-    if (chunks.length === 0) throw new Error('hybrid compaction: no messages to summarize')
 
     // ONE budget and ONE accounting record for this whole summarize() call.
     // The budget is shared across every planned chunk and split descendant;
     // the counters are incremented at each real dispatch site so they stay
     // exact even when a later failure prevents leaf records from returning.
-    const splitBudget = new SplitBudget()
     const accounting = new DispatchAccounting()
     const requested: HybridSummaryChunk[] = []
     const rawOutput: ContentBlock[] = []
@@ -535,7 +615,7 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
         )
         requested.push({ index, messages: messages.length, estimatedInputTokens: estimate, maxTokens, planned: true })
         const dispatched = await this.dispatchChunks(
-          agent, target, messages, maxTokens, splitBudget, accounting, signal,
+          agent, target, messages, maxTokens, budget, splitBudget, accounting, signal,
         )
         requested.push(...dispatched.chunks)
         rawOutput.push(...dispatched.blocks)
@@ -576,7 +656,7 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
       // consumed, including refused parents and retries that never produced a
       // chunk record.
       this.ctx.logger.info(`compaction: hybrid dispatch stopped after ${accounting.dispatches} total attempt(s), `
-        + `${accounting.successfulLeaves} successful leaf/leaves, ${accounting.splits} split(s)`)
+        + `${accounting.successfulLeaves} successful leaf/leaves, ${splitBudget.limit - splitBudget.remaining} split(s)`)
       throw annotateDispatchFailure(error, accounting)
     }
   }
@@ -604,6 +684,7 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
    * @param target - configured summarizer route.
    * @param messages - one priced chunk of rendered turns.
    * @param maxTokens - completion cap reserved in the route window.
+   * @param budget - input allowance including the instruction, also enforced on retry descendants.
    * @param splitBudget - the one split allowance shared by this compaction invocation.
    * @param accounting - exact dispatch counters shared by the whole invocation.
    * @param signal - current turn cancellation.
@@ -615,6 +696,7 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
     target: SummaryTarget,
     messages: RequestMessage[],
     maxTokens: number,
+    budget: number,
     splitBudget: SplitBudget,
     accounting: DispatchAccounting,
     signal: AbortSignal | undefined,
@@ -625,6 +707,9 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
       throw new Error('AbortError', { cause: signal.reason })
     }
 
+    const meter = this.ctx.tokenMeter
+    const cost = messages.reduce((sum, message) => sum + meter.estimateMessage(message), meter.estimateMessage(INSTRUCTION_MESSAGE))
+    if (cost > budget) throw new CompactionPlanError()
     const attemptId = LlmAttemptId(randomUUID())
     const start = (retry: boolean) => new DispatchTrace(this.ctx, {
       summaryId: accounting.summaryId, dispatch: ++accounting.dispatches, attemptId, parentAttemptId, retry,
@@ -705,7 +790,6 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
             throw error
           }
           splitBudget.consume()
-          accounting.splits += 1
           if (kind === 'output_truncated') accounting.truncationSplits += 1
           trace.report(kind, 'split')
           // Check cancellation before each split child dispatch
@@ -713,13 +797,13 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
             throw new Error('AbortError', { cause: signal.reason })
           }
           const left = await this.dispatchChunks(
-            agent, target, parts[0], maxTokens, splitBudget, accounting, signal, attemptId,
+            agent, target, parts[0], maxTokens, budget, splitBudget, accounting, signal, attemptId,
           )
           if (signal?.aborted) {
             throw new Error('AbortError', { cause: signal.reason })
           }
           const right = await this.dispatchChunks(
-            agent, target, parts[1], maxTokens, splitBudget, accounting, signal, attemptId,
+            agent, target, parts[1], maxTokens, budget, splitBudget, accounting, signal, attemptId,
           )
           return {
             blocks: [...left.blocks, ...right.blocks],
@@ -773,7 +857,9 @@ function splitChunk(messages: RequestMessage[]): [RequestMessage[], RequestMessa
   const text = only.content[0].text
   if (text.length < 2_000) return undefined
   const cut = text.lastIndexOf('\n', Math.floor(text.length / 2))
-  const at = cut > text.length / 4 ? cut : Math.floor(text.length / 2)
+  let at = cut > text.length / 4 ? cut : Math.floor(text.length / 2)
+  // Keep a supplementary character intact when no newline is near the midpoint.
+  if (text.charCodeAt(at) >= 0xdc00 && text.charCodeAt(at) <= 0xdfff) at -= 1
   return [
     [{ role: 'user', content: [{ type: 'text', text: text.slice(0, at) }] }],
     [{ role: 'user', content: [{ type: 'text', text: text.slice(at) }] }],
@@ -793,11 +879,14 @@ export function renderTranscript(messages: readonly Message[]): RequestMessage {
     const parts: string[] = []
     for (const block of message.content) {
       if (block.type === 'text') parts.push(block.text)
-      else if (block.type === 'tool-call') parts.push(`[tool call ${block.name}] ${block.arguments}`)
+      else if (block.type === 'tool-call') parts.push(`[tool call ${block.name} id ${block.id}] ${block.arguments}`)
       else if (block.type === 'reasoning') parts.push('[reasoning omitted]')
       else parts.push(`[${block.type}]`)
     }
-    if (parts.length > 0) lines.push('', '### ' + message.role, parts.join('\n'))
+    const role = message.role === 'tool'
+      ? `tool ${message.toolCallId}${message.isError ? ' error' : ''}`
+      : message.role
+    if (parts.length > 0) lines.push('', '### ' + role, parts.join('\n'))
   }
   return { role: 'user', content: [{ type: 'text', text: lines.join('\n') }] }
 }

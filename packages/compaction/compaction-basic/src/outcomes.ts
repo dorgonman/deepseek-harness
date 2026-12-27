@@ -2,8 +2,10 @@ import type { ContentBlock, Message, ToolCallBlock, ToolResultMessage } from '@d
 import type { SummarizationInput } from './summarizer.ts'
 
 /**
- * Shorten completed text-only work for the Hybrid transcript. An answer must
- * follow in the same turn. A reused call id in another step cannot qualify it.
+ * Shorten completed text-only work for the Hybrid transcript. A successful
+ * result is the durable outcome; it qualifies without a later terminal answer.
+ * Errors, unfinished calls, rich/multi-block results and calls without a
+ * recorded result keep their arguments and content.
  * @param input - replayed region and its session-local event positions.
  * @param tailChars - configured pruner tail in Unicode code points.
  * @returns the original input or a summary-only view with source references.
@@ -12,7 +14,6 @@ export function projectToolOutcomes(input: SummarizationInput, tailChars?: numbe
   const { origins, messages } = input
   if (origins === undefined || tailChars === undefined || tailChars === 0) return input
 
-  const answers = new Map<number, number>()
   const results = new Map<string, ToolResultMessage>()
   const replacements = new Map<Message, Message>()
   const key = (turn: number, step: number, id: string) => `${turn}:${step}:${id}`
@@ -23,16 +24,11 @@ export function projectToolOutcomes(input: SummarizationInput, tailChars?: numbe
     if (origin === undefined) continue
     const { turn, step } = origin
     if (message.role === 'tool') {
-      if (message.isError === false && (answers.get(turn) ?? 0) > step) {
-        results.set(key(turn, step, message.toolCallId), message)
-      }
+      if (message.isError === false) results.set(key(turn, step, message.toolCallId), message)
       continue
     }
     if (message.role !== 'assistant') continue
-    if (!message.content.some(block => block.type === 'tool-call')) {
-      if (message.content.some(block => block.type === 'text' && block.text.trim().length > 0)) answers.set(turn, step)
-      continue
-    }
+    if (!message.content.some(block => block.type === 'tool-call')) continue
 
     const shorten = (call: ToolCallBlock): ContentBlock => {
       const result = results.get(key(turn, step, call.id))
@@ -44,7 +40,6 @@ export function projectToolOutcomes(input: SummarizationInput, tailChars?: numbe
       const tail = Array.from(block.text.slice(-2 * tailChars)).slice(-tailChars).join('')
       const excerpt = tail === block.text ? tail : '[result tail]\n' + tail
       const label = `[tool ${call.name} succeeded, session event ${source.seq}]`
-      if (excerpt.length + label.length >= block.text.length + call.arguments.length) return call
       replacements.set(result, { ...result, content: [{ type: 'text', text: excerpt }] })
       return { type: 'text', text: label }
     }

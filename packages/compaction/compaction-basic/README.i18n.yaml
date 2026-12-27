@@ -36,8 +36,11 @@
   en: 4c5067e4c57ca708
   zh: 1c0e70319b9b2112
 /deepseek-ai-dsh-compaction-basic/use-this-package/trimming-oversized-tool-outputs:
-  en: 1d6a74c0dc874dc8
-  zh: bcfa95549308c030
+  en: 6a3e1ba634a1b93c
+  zh: 2817b7573575a18e
+/deepseek-ai-dsh-compaction-basic/use-this-package/hybrid-chunk-planning-and-tool-outcomes:
+  en: e179fc31cf8698f1
+  zh: cd13147a35f18c08
 /deepseek-ai-dsh-compaction-basic/understand-the-implementation:
   en: deb655b3b1860576
   zh: 79f56e41a9dfe01f
@@ -45,14 +48,14 @@
   en: ed2d43610d4eaa83
   zh: b46a1eaad396cdd7
 /deepseek-ai-dsh-compaction-basic/understand-the-implementation/automatic-triggers-and-overflow-recovery:
-  en: 7691e9fb29065878
-  zh: ccfa41e63d1d2100
+  en: ccb86fafe94d3e7a
+  zh: bf944b06fbece838
 /deepseek-ai-dsh-compaction-basic/understand-the-implementation/summarization-mechanics:
   en: 086f5364fe39a818
   zh: df255940e63a096c
 /deepseek-ai-dsh-compaction-basic/understand-the-implementation/the-region-transaction:
-  en: a91c67efa4acade7
-  zh: ebd28e73ed8b24f7
+  en: e7cf61a7f639cfc6
+  zh: cfc98ce104516907
 /deepseek-ai-dsh-compaction-basic/understand-the-implementation/config-resolution:
   en: 313e019b1a9f8aa8
   zh: 3c75d11b02adb693
@@ -69,8 +72,8 @@
   en: 2e1148dd0f39a281
   zh: cd68c9fff63534af
 /deepseek-ai-dsh-compaction-basic/model-experience/conversation-history/what-the-model-sees:
-  en: d6b9cae50279a073
-  zh: 7ad313cc080c32fe
+  en: 1b7aab197fcb3145
+  zh: 5468d493aa99e694
 /deepseek-ai-dsh-compaction-basic/model-experience/conversation-history/what-the-model-sees/conversation-checkpoint-preamble:
   en: 129d1eaba2519330
   zh: 3ec517bdc6cb5ae3
@@ -96,8 +99,8 @@
   en: d31d3e3d46542c91
   zh: 5a42f873993e0c79
 /deepseek-ai-dsh-compaction-basic/known-limitations-and-deferred-work:
-  en: ab4310e19ccb0eeb
-  zh: a2d88d801bfb93b6
+  en: a23ad22b69aa71d4
+  zh: 663c6b81815692d1
 /deepseek-ai-dsh-compaction-basic/known-limitations-and-deferred-work/dev-note:
   en: 1fec7b90c3b68c49
   zh: ad9ae54a598846d0

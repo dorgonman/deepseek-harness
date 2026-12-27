@@ -38,6 +38,7 @@ import {
   createAssistantMessage,
   createToolResultMessage,
   createUserMessage,
+  HarnessError,
   LlmAdapter,
   LlmError,
 } from '@deepseek-ai/dsh-llm'
@@ -52,12 +53,13 @@ import type {
   StreamChunk,
 } from '@deepseek-ai/dsh-llm'
 import { executeModelToolFixture } from '@deepseek-ai/dsh-tool-testkit'
-import { SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
+import { SessionId, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import ToolResultPruner from '@deepseek-ai/dsh-compaction-tool-result-pruner'
 import { recallProjection } from '../src/recall-index.ts'
-import { ChunkIrresolvableError, classifyChunkFailure } from '../src/hybrid.ts'
+import { ChunkIrresolvableError, classifyChunkFailure, CompactionPlanError } from '../src/hybrid.ts'
+import { projectToolOutcomes } from '../src/outcomes.ts'
 import HybridCompactionEngine from '../src/hybrid.ts'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
@@ -487,7 +489,7 @@ describe('completed tool outcomes in Hybrid requests', () => {
   })
 
   it.each(['answered', 'failed', 'unanswered', 'next-turn', 'interrupted', 'rich', 'unpruned', 'disabled'] as const)(
-    'links only finished work and preserves original events (%s)',
+    'elides completed successful text outcomes and preserves original events (%s)',
     async (scenario) => {
       const summary = new SummarizerAdapter()
       const recall = scenario !== 'disabled'
@@ -553,15 +555,18 @@ describe('completed tool outcomes in Hybrid requests', () => {
       expect(summary.calls).toHaveLength(1)
       const text = summary.calls.map(transcriptText).join('')
       expect(text).toContain('🚀 passed 19')
-      if (scenario === 'answered' || scenario === 'unpruned') {
-        expect(text).toContain('Final build report')
+      const elided = scenario === 'answered' || scenario === 'unanswered' || scenario === 'next-turn'
+        || scenario === 'interrupted' || scenario === 'unpruned'
+      if (elided) {
         expect(text).toContain(`session event ${raw.seq}`)
         expect(text).not.toContain('process detail')
         expect(text).not.toContain('step detail')
         expect(text.length).toBeLessThan(300)
+        if (scenario !== 'unanswered') expect(text).toContain('Final build report')
       } else {
         expect(text).toContain('process detail')
         expect(text).toContain('step detail')
+        expect(text).not.toContain(`session event ${raw.seq}`)
       }
       const source = session.eventAt(raw.seq)
       expect(source).toEqual(raw)
@@ -639,6 +644,106 @@ describe('completed tool outcomes in Hybrid requests', () => {
       expect(inherited.value).toBe('No indexed results here.')
     },
   )
+
+  it.each(['manual', 'pressure', 'context-overflow', 'model-switch', 'unfit'] as const)('projects tool results without a durable prune on %s', async (trigger) => {
+    const summary = new ScriptedAdapter(trigger === 'unfit' ? 1_100 : 20_000, () => ({ kind: 'reply', text: '## Summary\n- projected' }))
+    const h = await mount(summary, { auto: trigger === 'model-switch', thresholdRatio: 0.005 })
+    onTestFinished(h.dispose)
+    const session = h.agent.session
+    const callId = brandString<ToolCallId>('build')
+    const args = JSON.stringify({ script: 'process detail '.repeat(90) })
+    const output = 'banner\n' + 'step detail '.repeat(1_500) + '🚀 passed 19'
+    session.append('turn/start', { turn: 1 })
+    session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'check the build' }],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    session.append('step/start', { turn: 1, step: 1 })
+    session.append('request/header', {
+      header: { config: { provider: CHAT, model: CHAT } },
+      reason: 'initial',
+    })
+    session.append('assistant/message', {
+      turn: 1, step: 1, stream: [],
+      message: createAssistantMessage({
+        source: { provider: CHAT, model: CHAT },
+        content: [{ type: 'tool-call', id: callId, name: 'check', arguments: args }],
+      }),
+    }, { surfaceOp: 'append' })
+    session.append('tool/call', { turn: 1, step: 1, callId, name: 'check', arguments: args })
+    const raw = session.append('tool/result', {
+      turn: 1, step: 1,
+      message: createToolResultMessage({
+        callId, isError: false,
+        content: [{ type: 'text', text: output }],
+      }),
+    }, { surfaceOp: 'append' })
+    session.append('step/end', { turn: 1, step: 1 })
+    session.append('step/start', { turn: 1, step: 2 })
+    session.append('assistant/message', {
+      turn: 1, step: 2, stream: [],
+      message: createAssistantMessage({
+        source: { provider: CHAT, model: CHAT },
+        content: [{ type: 'text', text: 'Final build report' }],
+      }),
+    }, { surfaceOp: 'append' })
+    session.append('step/end', { turn: 1, step: 2 })
+    session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+    void new ToolResultPruner(h.ctx, { thresholdChars: 900, headChars: 600, tailChars: 11 })
+    if (trigger === 'pressure' || trigger === 'context-overflow') session.append('turn/start', { turn: 2 })
+    const nodes = [...session.surface.nodes]
+    const signal = new AbortController().signal
+    if (trigger === 'unfit') {
+      expect(causeOf(await rejectionOf(h.engine.compactNow(h.agent, signal)))).toBeInstanceOf(CompactionPlanError)
+      expect(summary.calls).toHaveLength(0)
+      expect(session.surface.nodes).toEqual(nodes)
+      expect(h.events).not.toContain('compaction/summary')
+      expect(session.snapshotEvents().some(event => event.type === 'compaction/prune')).toBe(false)
+      return
+    }
+    if (trigger === 'model-switch') {
+      const destination = new ChatAdapter()
+      h.ctx.llm.registerAdapter(['destination'], destination)
+      h.agent.model.select({ provider: 'destination', model: 'destination' })
+      h.agent.followup(createUserMessage({
+        source: { kind: 'user' }, content: [{ type: 'text', text: 'continue' }],
+      }))
+      await h.agent.whenIdle()
+      expect(session.requestHeader()?.config.provider).toBe('destination')
+      expect(destination.calls).toHaveLength(1)
+      expect(h.events).toContain('compaction/summary')
+    } else {
+      const result = trigger === 'manual'
+        ? h.engine.compactNow(h.agent, signal)
+        : h.engine.compactIfNeeded(h.agent, trigger, signal)
+      expect(await result).not.toBeNull()
+    }
+    expect(session.snapshotEvents().some(event => event.type === 'compaction/prune')).toBe(false)
+    const call = summary.calls[0]
+    if (call === undefined) throw new Error('missing summary call')
+    const text = transcriptText(call)
+    expect(text).toContain(`session event ${raw.seq}`)
+    expect(text).toContain(callId)
+    expect(text).toContain('🚀 passed 19')
+    expect(text).not.toContain('process detail')
+    expect(text).not.toContain('step detail')
+    expect(session.eventAt(raw.seq)).toEqual(raw)
+  })
+
+  it('keeps arguments for an unfinished tool call without a recorded result', () => {
+    const callId = brandString<ToolCallId>('build')
+    const args = JSON.stringify({ script: 'process detail '.repeat(20) })
+    const message = createAssistantMessage({
+      source: { provider: CHAT, model: CHAT },
+      content: [{ type: 'tool-call', id: callId, name: 'check', arguments: args }],
+    })
+    const input = {
+      messages: [message],
+      origins: new Map([[message, { turn: 1, step: 1, seq: SessionSeq(1) }]]),
+    }
+    expect(projectToolOutcomes(input, 10)).toBe(input)
+  })
 
   it('pages older refs, ignores fabricated indexes and never re-indexes recall responses', async () => {
     const summary = new SummarizerAdapter(() => 'Invented ref r7-12345678')
@@ -1459,19 +1564,20 @@ describe('hybrid shared dispatch budget (Lane D)', () => {
    * typed irresolvable error and the surface/history must remain unchanged.
    */
   it('exhausts one shared budget across top-level chunks instead of per branch', async () => {
-    // Each user/assistant pair is far above one chunk's priced budget, so the
-    // planner emits exactly one top-level chunk per turn. Each pair is above
-    // the simulated refusal threshold, while either half after a message split
-    // is below it: every top-level chunk needs exactly one split.
+    // Each user/assistant pair fits one chunk's priced body but not two, so the
+    // planner emits exactly one top-level chunk per turn without a plan-time
+    // split. The simulated provider still refuses each planned chunk; either
+    // half after the single-transcript line split is below its threshold, so
+    // every top-level chunk needs exactly one dispatch split.
     const summarizer = new ScriptedAdapter(4_000, (_call, options) => {
-      if (promptChars(options) > 20_000) {
+      if (promptChars(options) > 8_000) {
         return { kind: 'throw', error: new Error('exceed the configured native context limit') }
       }
       return { kind: 'reply', text: '## Primary Request and Intent\n- split child ok' }
     })
     const harness = await mountDetached(summarizer)
     try {
-      const session = await oversizedSession(26, 350)
+      const session = await oversizedSession(26, 130)
       const agent = detachedAgent(session)
       const eventsBefore = session.snapshotEvents()
       const messagesBefore = session.deriveMessages()
@@ -2119,5 +2225,124 @@ describe('resident-only hybrid compaction', () => {
     expect(selected.observations).toBe(1)
     expect(h.chat.calls).toHaveLength(conversationCalls)
     expect(chat.calls.filter(call => call.purpose === 'compaction')).toHaveLength(0)
+  })
+
+  it('plans a splittable oversized single message for a resident-only route', async () => {
+    const selected = new Resident('node-east')
+    const chat = new ChatAdapter()
+    const h = await mount(selected, { ...policy, residentRoutes: routes.slice(1) }, chat)
+    onTestFinished(h.dispose)
+    const text = `${CJK} `.repeat(4_000)
+    h.agent.followup(createUserMessage({
+      content: [{ type: 'text', text }],
+      source: { kind: 'user' },
+    }))
+    await h.agent.whenIdle()
+    const result = await h.engine.compactNow(h.agent, new AbortController().signal)
+    expect(result).not.toBeNull()
+    expect(selected.calls.length).toBeGreaterThan(1)
+    expect(h.events).toContain('compaction/summary')
+    for (const call of selected.calls) {
+      const tokens = (call.messages ?? []).reduce((sum, message) => sum + h.ctx.tokenMeter.estimateMessage(message), 0)
+      expect(tokens).toBeLessThanOrEqual(20_000 - 1_024)
+    }
+    expect(selected.calls.map(transcriptText).join('')).toContain(text)
+    expect(h.chat.calls.filter(call => call.purpose === 'compaction')).toHaveLength(0)
+  })
+
+  it.each([false, true])('rejects unsplittable over-budget resident content before dispatch (fallback %s)', async (fallback) => {
+    const selected = new Resident('node-east', 1_494)
+    const chat = new ChatAdapter()
+    const h = await mount(selected, {
+      ...policy, residentRoutes: routes.slice(1),
+      ...fallback ? { residentFallback: 'conversation' } : {},
+    }, chat)
+    onTestFinished(h.dispose)
+    h.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'x'.repeat(1_900) }],
+      source: { kind: 'user' },
+    }))
+    await h.agent.whenIdle()
+    const original = surfaceOf(h.agent)
+    const calls = chat.calls.length
+    const error = await rejectionOf(h.engine.compactNow(h.agent, new AbortController().signal))
+    expect(error.message).toBe('manual compaction could not produce a smaller summary')
+    expect(causeOf(error)).toBeInstanceOf(CompactionPlanError)
+    expect(causeOf(error)).toBeInstanceOf(HarnessError)
+    expect(causeOf(error)).toMatchObject({ code: 'COMPACTION_INPUT_UNFIT' })
+    expect(selected.observations).toBe(1)
+    expect(selected.calls).toHaveLength(0)
+    expect(h.chat.calls).toHaveLength(calls)
+    expect(surfaceOf(h.agent)).toBe(original)
+    expect(h.events).not.toContain('compaction/summary')
+  })
+
+  it('plans an oversized assistant message for a resident-only route', async () => {
+    const selected = new Resident('node-east')
+    const huge = 'a'.repeat(132_000)
+    const chat = new ChatAdapter(huge)
+    const h = await mount(selected, { ...policy, residentRoutes: routes.slice(1) }, chat)
+    onTestFinished(h.dispose)
+    h.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'summarize this' }],
+      source: { kind: 'user' },
+    }))
+    await h.agent.whenIdle()
+    h.agent.session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'keep this trailing request verbatim' }],
+      source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    const result = await h.engine.compactNow(h.agent, new AbortController().signal)
+    expect(result).not.toBeNull()
+    expect(selected.calls.length).toBeGreaterThan(1)
+    expect(h.events).toContain('compaction/summary')
+    expect(selected.calls.map(transcriptText).join('')).toContain(huge)
+    expect(h.chat.calls.filter(call => call.purpose === 'compaction')).toHaveLength(0)
+  })
+})
+
+describe('hybrid input planning', () => {
+  it('charges planning and refusal splits to the same budget and discards partial output', async () => {
+    const adapter = new ScriptedAdapter(12_000, (call) => {
+      if (call === 1) return { kind: 'throw', error: new Error('exceed the configured native context limit') }
+      if (call === 2) return { kind: 'reply', text: 'partial' }
+      return { kind: 'throw', error: new LlmError('refused', 'AUTH') }
+    })
+    const h = await mountDetached(adapter, { summarizerInputPriceFactor: 2, summarizerContextSafetyTokens: 976 })
+    onTestFinished(h.dispose)
+    // Manual compaction keeps the trailing assistant message. The selected
+    // user transcript alone needs one split before the provider refusal.
+    const session = await oversizedSession(1, 800)
+    const original = [...session.surface.nodes]
+    await expect(h.engine.compactNow(detachedAgent(session), new AbortController().signal)).rejects.toThrow()
+    expect(adapter.calls).toHaveLength(3)
+    for (const call of adapter.calls) {
+      const cost = (call.messages ?? []).reduce((sum, m) => sum + h.ctx.tokenMeter.estimateMessage(m), 0)
+      expect(cost).toBeLessThanOrEqual((12_000 - 1_024 - 976) / 2)
+    }
+    expect(session.surface.nodes).toEqual(original)
+    expect((await session.readEvents()).some(event => event.type === 'compaction/summary')).toBe(false)
+    const logs = [...h.infos, ...h.diagnostics].join('\n')
+    expect(logs).not.toContain(CJK)
+    expect(logs).not.toContain(session.id)
+    expect(logs).toContain('3 total attempt(s), 1 successful leaf/leaves, 2 split(s)')
+  })
+
+  it('fails fixed-mode unsplittable content before dispatch with a typed plan error', async () => {
+    const summarizer = new ScriptedAdapter(1_500, () => ({ kind: 'reply', text: 'unused' }))
+    const h = await mount(summarizer)
+    onTestFinished(h.dispose)
+    h.agent.followup(createUserMessage({
+      content: [{ type: 'text', text: 'x'.repeat(1_900) }],
+      source: { kind: 'user' },
+    }))
+    await h.agent.whenIdle()
+    const original = surfaceOf(h.agent)
+    const error = await rejectionOf(h.engine.compactNow(h.agent, new AbortController().signal))
+    expect(causeOf(error)).toBeInstanceOf(CompactionPlanError)
+    expect(causeOf(error)).toMatchObject({ code: 'COMPACTION_INPUT_UNFIT' })
+    expect(summarizer.calls).toHaveLength(0)
+    expect(surfaceOf(h.agent)).toBe(original)
+    expect(h.events).not.toContain('compaction/summary')
   })
 })

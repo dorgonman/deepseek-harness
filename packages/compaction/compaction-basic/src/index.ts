@@ -120,7 +120,7 @@ const modelPolicy: z<ModelCompactPolicyConfig> = z.object({
  * Dependency-light compaction backend using `ctx.tokenMeter` for pressure,
  * retention, cited source events, and summary-convergence pricing.
  *
- * `summarize()` is the sole subclass customization hook; the replay and durable
+ * Subclasses customize `summarize()` and `pressurePruner`. The replay and durable
  * mutation strategy stays fixed so every pricing decision uses the singleton
  * token meter.
  */
@@ -307,7 +307,7 @@ export class BasicCompactionEngine extends CompactionEngine {
    * Without a configured summary target the call goes to the route recorded
    * on the latest assistant message, then the latest request header, then the
    * agent options. A model selected for a later request is not used.
-   * Override this sole hook for a template or remote summarizer.
+   * Override this hook for a template or remote summarizer.
    * @param input - replayed conversation prefix (system, tools, and leading messages) to condense.
    * @param agent - supplies the session history, fallback model, and session id.
    * @param signal - optional cancellation forwarded to the adapter.
@@ -324,6 +324,11 @@ export class BasicCompactionEngine extends CompactionEngine {
       ? this.config
       : resolveTargetPolicy(this.config, target)
     return summarizeWithLlm(this.ctx, config, input, agent, target, signal)
+  }
+
+  /** Basic can relieve pressure by committing a model-free tool-result prune. */
+  protected get pressurePruner() {
+    return this.ctx.get('toolResultPruner')
   }
 
   /**
@@ -347,7 +352,7 @@ export class BasicCompactionEngine extends CompactionEngine {
       case 'pressure':
         return this.compactPressure(agent, header, signal, false)
       case 'context-overflow': {
-        this.ctx.get('toolResultPruner')?.pruneSession(agent.session)
+        this.pressurePruner?.pruneSession(agent.session)
         const measurement = this.ctx.tokenMeter.measure(agent.session)
         const range = selectCompactableRange(agent.session, measurement, 0)
         if (range === null) return null
@@ -369,7 +374,7 @@ export class BasicCompactionEngine extends CompactionEngine {
     const target = header.config
     const meter = this.ctx.tokenMeter
     let measurement = meter.measure(agent.session, header)
-    const prune = this.ctx.get('toolResultPruner')
+    const prune = this.pressurePruner
     const info = await this.ctx.llm.resolveModelInfo(target.provider, target.model, signal)
     assertNoActiveCompaction(agent.session, 'automatic pressure compaction')
     const targetKey = `${target.provider}/${target.model}`
@@ -397,8 +402,8 @@ export class BasicCompactionEngine extends CompactionEngine {
     }
     if (measurement.totalTokens < spec.thresholdTokens) return null
 
-    // Always measure and prune. Only ordinary pressure summaries may wait;
-    // a model switch must still prove the destination fits before admission.
+    // Only ordinary pressure summaries may wait for the backoff to expire.
+    // A model switch must still prove the destination fits before admission.
     const remaining = this.pressureBackoff.get(agent.session)
     if (!requireBelowThreshold && remaining !== undefined) {
       if (remaining === 1) this.pressureBackoff.delete(agent.session)

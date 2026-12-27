@@ -100,7 +100,13 @@ With `dsh-command-compact` mounted, type `/compact` in a chat UI to condense imm
 
 ### Trimming oversized tool outputs
 
-Mount `dsh-compaction-tool-result-pruner` before this package to trim oversized tool results as part of condensation. Trimming makes no model call and can remove the need to summarize at all: when the trimmed conversation fits within the threshold, condensation skips the summary. Trimming only runs after a condensation trigger qualifies — a below-pressure conversation is never touched.
+Mount `dsh-compaction-tool-result-pruner` before Basic to trim oversized tool results during automatic condensation. Trimming makes no model call and can remove the need to summarize at all: when the trimmed conversation fits within the threshold, condensation skips the summary. Trimming only runs after a condensation trigger qualifies — a below-pressure conversation is never touched.
+
+### Hybrid chunk planning and tool outcomes
+
+Hybrid packs rendered turns within the summarizer input budget. It splits oversized text at a line boundary or near the midpoint. Selection and dispatch share the chosen chunks and one split allowance. When an otherwise eligible resident cannot fit the content and no other resident fits, `CompactionPlanError` (`COMPACTION_INPUT_UNFIT`) stops the request before dispatch, even with conversation fallback enabled.
+
+With the pruner mounted and `tailChars` positive, Hybrid shortens completed tool results only in the summary request. Without a positive tail limit it renders the original results. Manual `/compact`, pressure, overflow and model switches leave reusable results intact. A successful single-text result keeps its call ID, source event and bounded tail even without a later assistant answer. Failed, unfinished, multi-block and rich results keep their arguments and content under the normal transcript rendering rules.
 
 -----
 
@@ -125,7 +131,7 @@ The backend is built on four commitments:
 
 The model-switch check runs inside the `agent/pre-step` listener, where the step's selection is already fixed, so no `agent/request` listener is needed. It uses `compactPressure` directly on the header the step will request under because `compactIfNeeded` reads the committed header; both paths generate summaries through `summarize()`, which reads the route recorded on the latest assistant message before the committed header because a request that failed has already replaced that header. A host-only session projection, `compactionAnsweredRoute`, holds that provider/model pair, so a restored session reads it from its checkpoint; the plugin registers the projection at construction and releases it on unload.
 
-With `auto: true`, a serial `agent/pre-step` listener checks pressure before request derivation: it prices the latest durable routed request envelope through `ctx.tokenMeter`, and when pressure crosses the routed model’s threshold it prunes, then summarizes the oldest balanced span while keeping a priced recent tail. An explicit range can also start later in the conversation. Both ends must preserve tool-call/result pairs and the range must exclude the initial system message. The `agent/request-error` listener reacts to a provider-confirmed `CONTEXT_WINDOW_EXCEEDED`: it bypasses the normal threshold and retention policy, attempts one maximal balanced head reduction, and authorizes a retry only after the surface replacement generation advances. Cancellation stays authoritative throughout.
+With `auto: true`, a serial `agent/pre-step` listener checks pressure before request derivation: it prices the latest durable routed request envelope through `ctx.tokenMeter`, and when pressure crosses the routed model’s threshold Basic first runs the optional pruner and both engines summarize the oldest balanced span if pressure remains while keeping a priced recent tail. An explicit range can also start later in the conversation. Both ends must preserve tool-call/result pairs and the range must exclude the initial system message. The `agent/request-error` listener reacts to a provider-confirmed `CONTEXT_WINDOW_EXCEEDED`: it bypasses the normal threshold and retention policy, attempts one maximal balanced head reduction, and authorizes a retry only after the surface replacement generation advances. Cancellation stays authoritative throughout.
 
 Pressure policy resolves capacity from the adapter that owns the durable route. Missing capacity, output plus headroom exhausting the window, or a retained budget at least as large as the threshold makes the manual pressure path throw a target-specific configuration error. The `agent/pre-step` listener warns once for that exact target and continues the turn; provider-confirmed overflow recovery remains available. Model-switch checks instead reject the request with `MODEL_SWITCH_COMPACTION_FAILED`, including when capacity or adapter lookup fails.
 
@@ -141,7 +147,7 @@ Group by `summaryId` and order by `dispatch`. A retry keeps the same `attemptId`
 
 ### The region transaction
 
-After an automatic pressure failure, the session still measures context and prunes tool results. It defers only the next `pressureBackoffSteps` summaries that would run after pruning. A successful checkpoint clears the delay. Cancellation, a missing or invalid context budget, and a complete summary too large for the selected span do not start a delay. Manual `/compact`, model-switch checks and confirmed overflow recovery never wait for this counter. The counter is in memory, not in the session log.
+After an automatic pressure failure, both engines still measure context and Basic still runs the optional pruner. The next `pressureBackoffSteps` qualifying automatic summaries are deferred. A successful checkpoint clears the delay. Cancellation, a missing or invalid context budget, and a complete summary too large for the selected span do not start a delay. Manual `/compact`, model-switch checks and confirmed overflow recovery never wait for this counter. The counter is in memory, not in the session log.
 
 Failed summary requests dispatch synchronous `compaction/summary-error` after checking cancellation and selection stability. A recovery listener must record a durable input change before requesting retry. The backend re-derives the selected messages and refreshes their token prices and shrink baseline. The image-offload plugin owns image selection; its recorded omissions remain effective if the summary later fails or is cancelled.
 
@@ -191,7 +197,7 @@ Read these pages when the package-level contract is not enough; they move from t
 
 #### What the model sees
 
-After a successful step crosses the threshold, the optional pruner first rewrites oversized tool results. If summarization is still necessary, the next request receives the current system instructions at the head and a checkpoint at the selected range. The checkpoint contains the preamble below, a blank line, `<compacted-summary>`, the returned summary, and `</compacted-summary>`. Other retained conversation messages keep their relative order. Overflow recovery derives its immediate retry from this logged history.
+After a successful step crosses the threshold, Basic can first rewrite oversized tool results with the optional pruner. Hybrid preserves the originals and projects outcomes for the summary. If summarization is still necessary, the next request receives the current system instructions at the head and a checkpoint at the selected range. The checkpoint contains the preamble below, a blank line, `<compacted-summary>`, the returned summary, and `</compacted-summary>`. Other retained conversation messages keep their relative order. Overflow recovery derives its immediate retry from this logged history.
 
 ##### Conversation checkpoint preamble
 
@@ -248,7 +254,7 @@ These limits define when automatic condensation is a poor fit or needs special c
 
 - **Meter accuracy follows the fixed heuristic** — missing reusable provider usage falls back to character count plus structural overhead rather than exact tokenization; image occurrences carry the route adapter's visual-token estimate only on routes whose adapter declares request-image pricing.
 - **An unavailable answering model is not skipped** — the summary goes to the model that produced the latest assistant message even when that model can no longer serve requests, for example after its credentials were revoked or its quota ran out. Until the newly selected model has answered once, `/compact` and pressure compaction fail on that model; send a prompt so the new model answers, or configure `summarizationModel`.
-- **Basic sends one summary request** — if the selected range and instruction do not fit, use a larger `summarizationModel`. Hybrid can split on input refusal or output truncation. Both consume the same 24-split budget; only truncation also consumes `maxTruncationSplits`. If any part fails, Hybrid discards the entire candidate checkpoint.
+- **Basic sends one summary request** — if the selected range and instruction do not fit, use a larger `summarizationModel`. Hybrid can split during planning, on input refusal or on output truncation. All three share one 24-split budget; only truncation also consumes `maxTruncationSplits`. If any part fails, Hybrid discards the entire candidate checkpoint.
 - **Overflow classification is adapter-maintained** — provider wording can change; both DeepSeek adapters normalize recognized context-limit failures to `CONTEXT_WINDOW_EXCEEDED`.
 - **Some indivisible-unit and envelope-only overflow remains outside surface compaction** — recovery cannot shrink system/tools/prefix, split an indivisible non-tool node, or repair a tool unit whose non-prunable remainder still exceeds the window. The optional pruner can shrink text-bearing tool-result bulk inside an otherwise indivisible pair.
 - **`compactRegion` requires an open turn** — a manual call on a fully-closed session throws ("no open turn") rather than compacting.
