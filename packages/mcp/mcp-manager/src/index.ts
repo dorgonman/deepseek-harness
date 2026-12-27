@@ -287,7 +287,7 @@ export default class McpServerManager extends TypertRemoteService {
    * probed — that is how a management surface tests it before enabling.
    * Configuration changes and manager disposal cancel the probe.
    * @param name - the configured or registered server key.
-   * @param options - probe budget, listing caps, and abort signal.
+   * @param options - probe budget (defaults to the entry startup budget), listing caps, and abort signal.
    * @returns the stage-classified probe outcome and independent cleanup result.
    * @throws when the manager is disposed, the entry is absent or changing, cleanup is
    * incomplete, options are invalid, or a required credentials provider is missing.
@@ -298,7 +298,8 @@ export default class McpServerManager extends TypertRemoteService {
     const lifetime = new AbortController()
     const owner = record
     const signal = options?.signal === undefined ? lifetime.signal : AbortSignal.any([lifetime.signal, options.signal])
-    const done = this.host.probe(this.clientConfig(name, entry), { ...options, signal }).then((result) => {
+    const timeoutMs = options?.timeoutMs ?? entry.startupTimeoutMs
+    const done = this.host.probe(this.clientConfig(name, entry), { ...options, timeoutMs, signal }).then((result) => {
       const closure = { closeConfirmed: result.closeConfirmed,
         ...result.cleanupError === undefined ? {} : { cleanupError: result.cleanupError } }
       if (!closure.closeConfirmed || closure.cleanupError !== undefined) {

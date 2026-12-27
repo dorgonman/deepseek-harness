@@ -22,7 +22,7 @@ import type { FetchLike } from '@modelcontextprotocol/client'
 import type { McpCloseResult, McpProbeFailure, McpProbeResult, McpProbeStage, McpProbeSuccess } from './types.ts'
 import { McpTemplateBinding } from './credentials.ts'
 import { McpGeneration } from './generation.ts'
-import { oauthFailure } from './diagnostic.ts'
+import { McpLocalError, oauthFailure } from './diagnostic.ts'
 import type { McpAuthorizationRequired } from './diagnostic.ts'
 import { McpOAuthCredentials } from './oauth-credentials.ts'
 import type { Config } from './index.ts'
@@ -365,7 +365,12 @@ async function probeAttempt(
     result = { ok: true, ...serverInfo === undefined ? {} : { serverInfo }, toolNames, truncated, durationMs: Date.now() - startedAt }
   } catch (error) {
     failure = error
-    result = { ok: false, stage, message: spec.signal?.aborted ? 'probe aborted' : binding.diagnostic(authorizationFailure ?? error, stage), durationMs: Date.now() - startedAt }
+    const cause = authorizationFailure ?? error
+    const message = spec.signal?.aborted ? 'probe aborted'
+      : cause instanceof McpLocalError && cause.code === 'MCP_TIMEOUT'
+        ? 'MCP probe timed out after ' + spec.timeoutMs + ' ms. Check live server status separately.'
+        : binding.diagnostic(cause, stage)
+    result = { ok: false, stage, message, durationMs: Date.now() - startedAt }
   } finally {
     spec.signal?.removeEventListener('abort', abort)
   }
