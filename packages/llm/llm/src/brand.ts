@@ -39,12 +39,12 @@ export function ToolCallId(id: string): ToolCallId {
   return brandString<ToolCallId>(id)
 }
 
-/** Provider-issued request identifier retained for diagnostics across package boundaries. */
+/** Request identifier shared with a provider and retained for diagnostics. */
 export type ProviderRequestId = Branded<'ProviderRequestId'>
 
 /**
- * Brand a provider-issued request identifier.
- * @param id - the opaque provider-issued string.
+ * Brand a request identifier shared with a provider.
+ * @param id - the opaque request identifier.
  * @returns the same string, branded; no validation is performed.
  */
 export function ProviderRequestId(id: string): ProviderRequestId {
@@ -57,12 +57,12 @@ export function ProviderRequestId(id: string): ProviderRequestId {
  */
 export type ProviderTraceId = Branded<'ProviderTraceId'>
 
-/** Identity of one model streaming attempt, unique within one Agent lifecycle. */
+/** Identity of one model streaming attempt, including an auxiliary call. */
 export type LlmAttemptId = Branded<'LlmAttemptId'>
 
 /**
- * Brand one loop-owned streaming attempt identifier.
- * @param id - the opaque Agent-lifecycle-local identifier.
+ * Brand a streaming attempt identifier.
+ * @param id - the opaque attempt identifier.
  * @returns the same string with the attempt-id brand.
  */
 export function LlmAttemptId(id: string): LlmAttemptId {

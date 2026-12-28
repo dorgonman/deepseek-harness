@@ -213,8 +213,12 @@ describe('step tool capture', () => {
         return ''
       },
     })
+    const proposals: string[][] = []
     let reject = true
-    ctx.on('agent/pre-step', async (_input, next) => {
+    ctx.on('agent/pre-step', async ({ tools }, next) => {
+      expect(Object.isFrozen(tools)).toBe(true)
+      expect(Object.isFrozen(tools?.[0])).toBe(true)
+      proposals.push(tools?.map(tool => tool.description) ?? [])
       const decision = await next()
       return reject ? { kind: 'reject' } : decision
     })
@@ -226,6 +230,7 @@ describe('step tool capture', () => {
     await send(agent, 'accepted')
     expect(adapter.requests).toHaveLength(1)
     expect(adapter.requests[0]?.tools?.map(tool => tool.description)).toEqual(['Replacement registration.'])
+    expect(proposals).toEqual([['First registration.'], ['Replacement registration.']])
     expect(steps.map(step => step.agent)).toEqual([agent, agent])
     expect(steps.map(step => [step.declares(first), step.declares(replacement)])).toEqual([[true, false], [false, true]])
   })

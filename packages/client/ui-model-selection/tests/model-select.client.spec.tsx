@@ -100,6 +100,84 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe('ModelSelect label slot', () => {
+  it('previews only the highlighted deployment, without selecting or warming a route', () => {
+    const sample = { firstMs: 140000, wallMs: 170000, queueMs: 115000, decodeTps: 8.5, prefillTps: 22.5 }
+    const performance = {
+      node: 'test-node', runtime: 'b123',
+      short: { inputTokens: 49, outputTokens: 64, date: '2026-12-16', samples: 1,
+        cold: sample, warm: { ...sample, firstMs: 1300, wallMs: 8000, queueMs: 5 } },
+    }
+    const directory = createSnapshotStore(state({
+      current: { provider: 'local', model: 'auto' },
+      groups: [{ id: 'local', name: 'Local', models: [
+        { id: 'auto', name: 'Automatic', automaticPlacement: true },
+        { id: 'measured', name: 'Two GPUs', performance },
+        { id: 'held', name: 'Other node', pendingReason: 'Held', automaticPlacement: false },
+      ] }],
+    }))
+    const select = vi.fn()
+    render(<ModelSelect {...responsiveHooks()} locked={false} available directory={directory} load={vi.fn()}
+      resolveText={resolveText} select={select} t={t} renderSlot={renderLabel} />)
+    fireEvent.click(screen.getByRole('button', { name: /选择模型/ }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /^模型/ }))
+    expect(screen.getByText(zh['speed.auto'])).toBeTruthy()
+    fireEvent.focus(screen.getByRole('menuitemradio', { name: 'Two GPUs' }))
+    expect(screen.getByText('test-node')).toBeTruthy()
+    expect(screen.getByText('140s')).toBeTruthy()
+    expect(screen.getByText('1.3s')).toBeTruthy()
+    expect(screen.getAllByText('22.5')).toHaveLength(2)
+    fireEvent.focus(screen.getByRole('menuitemradio', { name: 'Other node' }))
+    expect(screen.queryByText('test-node')).toBeNull()
+    expect(screen.getByText(zh['speed.unknown'])).toBeTruthy()
+    expect(select).not.toHaveBeenCalled()
+  })
+
+  it.each(['manualChatOnly', 'foregroundTools'] as const)('renews %s permission on the same restored route', async (restriction) => {
+    const current = { provider: 'local', model: 'manual' }
+    const directory = createSnapshotStore(state({
+      current, manualChat: restriction === 'manualChatOnly',
+      groups: [{ id: 'local', name: 'Local', models: [{ id: 'manual', name: 'Manual', [restriction]: true }] }],
+    }))
+    const select = vi.fn().mockResolvedValue({ ok: true, value: undefined })
+    render(<ModelSelect {...responsiveHooks()} locked={false} available directory={directory} load={vi.fn()}
+      resolveText={resolveText} select={select} t={t} renderSlot={renderLabel} />)
+    fireEvent.click(screen.getByRole('button', { name: '选择模型，当前 Manual' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /^模型/ }))
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Manual' }))
+    await waitFor(() => { expect(select).toHaveBeenCalledExactlyOnceWith(current) })
+  })
+
+  it('leaves the current choice intact and explains incompatible and held choices on click and search submit', async () => {
+    const before = state()
+    const directory = createSnapshotStore(state({ groups: [...modelGroups(4), {
+      id: 'other', name: 'Local', models: [
+        { id: 'manual', name: 'Manual', manualChatOnly: true },
+        { id: 'held', name: 'Reserved', manualChatOnly: true, pendingReason: 'Verify the device first.' },
+        { id: 'warning', name: 'Warning', badge: { text: { en: 'Advisory', zh: '提示' }, tone: 'warning' } },
+      ],
+    }] }))
+    const select = vi.fn().mockResolvedValue({ ok: true, value: undefined })
+    render(<ModelSelect {...responsiveHooks()} locked={false} available directory={directory} load={vi.fn()}
+      resolveText={resolveText} select={select} t={t} renderSlot={renderLabel} />)
+    fireEvent.click(screen.getByRole('button', { name: /选择模型/ }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /^模型/ }))
+    const manual = screen.getByRole('menuitemradio', { name: 'Manual' })
+    expect(manual.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(manual)
+    expect(screen.getByText(zh['option.chatOnly'])).toBeTruthy()
+    const search = screen.getByRole('searchbox')
+    fireEvent.change(search, { target: { value: 'Reserved' } })
+    for (const key of ['Enter', 'Tab']) {
+      fireEvent.keyDown(search, { key })
+      expect(screen.getByText('Verify the device first.')).toBeTruthy()
+    }
+    expect(directory.getSnapshot().current).toEqual(before.current)
+    expect(select).not.toHaveBeenCalled()
+    fireEvent.change(search, { target: { value: '提示' } })
+    fireEvent.keyDown(search, { key: 'Enter' })
+    await waitFor(() => { expect(select).toHaveBeenCalledExactlyOnceWith({ provider: 'other', model: 'warning' }) })
+  })
+
   it('distinguishes identical model names and ids by provider across all placements and restores labels on unload', async () => {
     const runtime = await SlotTestRuntime.create()
     onTestFinished(() => runtime.dispose())
@@ -180,7 +258,7 @@ describe('ModelSelect catalog badges', () => {
       id: 'deepseek-official',
       name: 'DeepSeek',
       models: [
-        { id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash', badge: BADGE },
+        { id: 'deepseek-flash', name: 'DeepSeek-V4.1-Flash', badge: BADGE, description: 'Awaiting hardware' },
         { id: 'deepseek-v4-pro', name: 'DeepSeek-V4-Pro' },
       ],
     }],
@@ -192,12 +270,18 @@ describe('ModelSelect catalog badges', () => {
       load={vi.fn()} resolveText={chinese} select={vi.fn()} t={t} />)
     const trigger = screen.getByRole('button', { name: '选择模型，当前 DeepSeek-V4.1-Flash' })
     expect(trigger.textContent).toBe('新 DeepSeek-V4.1-Flash')
+    expect(trigger.title).toBe('DeepSeek-V4.1-Flash\ndeepseek-flash\nAwaiting hardware')
+    expect(trigger.getAttribute('aria-description')).toBe('Awaiting hardware')
     expect(screen.getByText('新').getAttribute('data-tone')).toBe('info')
     fireEvent.click(trigger)
     const current = screen.getByRole('menuitem', { name: /^模型/ })
     expect(current.textContent).toContain('DeepSeek-V4.1-Flash 新')
     fireEvent.click(current)
     expect(screen.getAllByRole('menuitemradio').map(row => row.textContent)).toEqual(['DeepSeek-V4.1-Flash 新', 'DeepSeek-V4-Pro'])
+    const [first, second] = screen.getAllByRole('menuitemradio')
+    expect(first?.title).toBe(trigger.title)
+    expect(first?.getAttribute('aria-description')).toBe('Awaiting hardware')
+    expect(second?.title).toBe('DeepSeek-V4-Pro')
   })
 
   it('hands the badge to a label contribution, which replaces the default rendering', async () => {
@@ -243,7 +327,7 @@ describe('ModelSelect reasoning effort', () => {
       load: vi.fn(), resolveText, select, t }
     const view = render(<ModelSelect {...props} team />)
     const trigger = screen.getByRole('button', { name: '选择模型，当前 DeepSeek-V4-Flash · High · Team' })
-    expect(trigger.title).toBe('DeepSeek-V4-Flash · High · Team')
+    expect(trigger.title).toBe('DeepSeek-V4-Flash · High · Team\ndeepseek-v4-flash\nFast catalog description')
     expect(trigger.textContent).toBe('DeepSeek-V4-FlashHigh')
     expect(trigger.querySelectorAll('[data-icon="dsw-icon-agents-outline-regular"]')).toHaveLength(2)
     fireEvent.click(trigger)
@@ -251,10 +335,10 @@ describe('ModelSelect reasoning effort', () => {
     fireEvent.click(screen.getByRole('menuitemradio', { name: 'Max' }))
     await waitFor(() => { expect(trigger.getAttribute('aria-expanded')).toBe('false') })
     expect(trigger.textContent).toBe('DeepSeek-V4-FlashMax')
-    expect(trigger.title).toBe('DeepSeek-V4-Flash · Max · Team')
+    expect(trigger.title).toBe('DeepSeek-V4-Flash · Max · Team\ndeepseek-v4-flash\nFast catalog description')
     view.rerender(<ModelSelect {...props} team={false} />)
     expect(trigger.textContent).toBe('DeepSeek-V4-FlashMax')
-    expect(trigger.title).toBe('DeepSeek-V4-Flash · Max')
+    expect(trigger.title).toBe('DeepSeek-V4-Flash · Max\ndeepseek-v4-flash\nFast catalog description')
     expect(select).toHaveBeenCalledExactlyOnceWith({
       provider: 'deepseek-official', model: 'deepseek-v4-flash', reasoningEffort: 'max',
     })
@@ -1242,6 +1326,46 @@ it('hides the inherited effort until a listed model is selected', async () => {
   expect(document.activeElement).toBe(screen.getByRole('menuitemradio', { name: 'DeepSeek-V4-Flash' }))
 })
 
+
+it('pins available shortcuts, keeps the full catalog and navigates by canonical provider', async () => {
+  const ids = ['auto@auto', 'auto@pair', 'a', 'b', 'c', 'd']
+  const models = [
+    ...ids.map(id => ({ id, name: id })),
+    { id: 'future', name: 'Future', pendingReason: 'Offline' },
+    { id: 'chat', name: 'Chat', manualChatOnly: true },
+  ]
+  const groups = [...state().groups, {
+    id: 'local', name: 'Local', models,
+    picker: { catalogLabel: 'Experimental', groups: [
+      { label: 'Auto', models: [ids[0]!] },
+      { label: 'Workstation', models: [...ids, 'd', 'absent', 'future', 'chat'] },
+      { label: 'Offline device', models: ['future'] },
+    ] },
+  }]
+  const directory = createSnapshotStore(state({ current: { provider: 'local', model: ids[0]! }, groups }))
+  const select = vi.fn().mockResolvedValue({ ok: true, value: undefined })
+  render(<ModelSelect {...responsiveHooks()} renderSlot={renderLabel} locked={false} available directory={directory} load={vi.fn()}
+    resolveText={resolveText} select={select} t={t} />)
+  fireEvent.click(screen.getByRole('button', { name: /auto@auto/ }))
+  fireEvent.click(screen.getByRole('menuitem', { name: /^模型/ }))
+  expect(screen.getByText('Auto')).toBeTruthy()
+  expect(screen.getByText('Workstation')).toBeTruthy()
+  expect(screen.getByText('Experimental')).toBeTruthy()
+  expect(screen.queryByText('Offline device')).toBeNull()
+  const rows = screen.getAllByRole('menuitemradio')
+  expect(rows.map(row => row.textContent)).toEqual([...ids, ...models.map(model => model.name), 'DeepSeek-V4-Flash'])
+  expect(rows.filter(row => row.getAttribute('aria-checked') === 'true')).toEqual([rows[0]])
+  expect(screen.getByRole('menuitemradio', { name: 'Future' }).getAttribute('aria-disabled')).toBe('true')
+  const search = screen.getByRole('searchbox')
+  fireEvent.change(search, { target: { value: 'auto@pair' } })
+  expect(screen.getAllByRole('menuitemradio')).toHaveLength(1)
+  fireEvent.change(search, { target: { value: '' } })
+  for (let i = 0; i < 5; i++) fireEvent.keyDown(search, { key: 'ArrowDown' })
+  expect(search.getAttribute('aria-activedescendant')).toBe(screen.getAllByRole('menuitemradio')[5]!.id)
+  fireEvent.keyDown(search, { key: 'Enter' })
+  await waitFor(() => { expect(select).toHaveBeenCalledExactlyOnceWith({ provider: 'local', model: 'd' }) })
+  expect(models).toHaveLength(8)
+})
 
 it('places account and official models before third-party models', async () => {
   const groups = ['custom', 'deepseek-official', 'deepseek-account', 'another'].map(id => ({

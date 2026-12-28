@@ -8,6 +8,7 @@
 
 import { Context } from '@deepseek-ai/cordis'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
+import { randomUUID } from '@deepseek-ai/dsh-util-crypto'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 import type {
   GenerateOptions,
@@ -16,10 +17,14 @@ import type {
   LlmDiscoveredModel,
   LlmFailure,
   LlmImageRequestPricing,
+  LlmRequestPrice,
   LlmModelContext,
   LlmModelDiscoveryRequest,
   LlmModelInfo,
+  ModelRequestProgress,
+  LlmProgressSessionId,
   LlmResolvedModelInfo,
+  ResidentTarget,
   LlmProviderInfo,
   ModelModality,
   StreamChunk,
@@ -30,8 +35,8 @@ import type {
 import { freezeMessage } from './message.ts'
 import { resolveRetryPolicy } from './retry-policy.ts'
 import type { ResolvedRetryPolicy } from './retry-policy.ts'
-import type { ProviderRequestId, ProviderTraceId } from './brand.ts'
-import { callConfigEquals } from './call-config.ts'
+import { type LlmAttemptId, ProviderRequestId, type ProviderTraceId } from './brand.ts'
+import { agentLoopAttemptId, callConfigEquals } from './call-config.ts'
 import type { ConfigureCall, LlmCallConfig, LlmCallConfigAdapterDefaults } from './call-config.ts'
 import { fitOutputCap } from './output-cap.ts'
 import { HarnessError } from './error.ts'
@@ -78,6 +83,19 @@ declare module '@deepseek-ai/cordis' {
      */
     'llm/stream'(this: LlmRuntime, options: GenerateOptions, next: () => AsyncIterable<StreamChunk>): AsyncIterable<StreamChunk>
 
+    /**
+     * Admission decision at the final adapter boundary.
+     * @param receipt - token counts and route identity, with no request body.
+     * @mode emit
+     */
+    'llm/request-admission'(receipt: LlmRequestAdmission): void
+
+    /**
+     * Consume permission for one explicit foreground model step. Missing permission denies dispatch.
+     * @param options - exact Session, route and turn signal about to reach the provider.
+     * @mode bail
+     */
+    'llm/manual-chat'(options: GenerateOptions): boolean | undefined
   }
 }
 
@@ -187,6 +205,46 @@ export interface PreparedAdapterCall {
   readonly model: LlmResolvedModelInfo
   /** Dispatch through that generation without re-reading dynamic connection facts. */
   stream(options: GenerateOptions): AsyncIterable<StreamChunk>
+  /**
+   * Price the final wire request under this same generation. The returned
+   * stream must send the captured payload, including its priced output cap.
+   * @param options - fully projected request, including resolved controls.
+   * @returns a priced dispatch, or undefined for unsupported request shapes.
+   */
+  preparePricedRequest?(options: GenerateOptions): Promise<PricedAdapterRequest | undefined>
+}
+
+function completionSourceOf(requested: LlmCallConfig, resolved: LlmCallConfig): LlmRequestAdmission['completionSource'] {
+  if (requested.maxTokens !== undefined) return 'explicit'
+  return resolved.maxTokens === undefined ? undefined : 'adapter-default'
+}
+
+/** One adapter-owned payload with its price and the only dispatch for that price. */
+export interface PricedAdapterRequest {
+  readonly price: LlmRequestPrice
+  /**
+   * Dispatch the captured payload once.
+   * @param requestId - request ID recorded in the admission receipt.
+   * @returns the priced call's response stream.
+   */
+  stream(requestId: ProviderRequestId): AsyncIterable<StreamChunk>
+}
+
+/** Final boundary evidence. Unverified routes retain their existing dispatch policy. */
+export interface LlmRequestAdmission {
+  /** Identity of this dispatch decision and the priced dispatch it authorizes. */
+  readonly requestId: ProviderRequestId
+  readonly attemptId?: LlmAttemptId
+  readonly provider: string
+  readonly model: string
+  readonly sessionId?: NonNullable<GenerateOptions['sessionId']>
+  readonly purpose?: string
+  readonly contextWindow?: number
+  readonly completionTokens?: number
+  readonly completionSource?: 'explicit' | 'adapter-default'
+  readonly price?: LlmRequestPrice
+  readonly verdict: 'accepted' | 'refused' | 'unverified'
+  readonly reason: 'within-window' | 'context-window-exceeded' | 'pricing-unavailable'
 }
 
 /**
@@ -196,6 +254,22 @@ export interface PreparedAdapterCall {
  * DeepSeek and library-backed pi-ai adapters meet this contract through different internals.
  */
 export abstract class LlmAdapter {
+  /**
+   * Read progress only when this adapter owns an active request for the Session.
+   * @param sessionId - authenticated Session identity.
+   * @param signal - cancellation of the observation alone.
+   * @returns undefined when idle, or one optional live reading.
+   */
+  requestProgress?(sessionId: LlmProgressSessionId, signal: AbortSignal): Promise<ModelRequestProgress | null> | undefined
+
+  /**
+   * Observe a loaded text route without starting inference or changing residency.
+   * @param provider - a registered resident-only route.
+   * @param signal - optional cancellation signal for the passive observation.
+   * @returns the exact eligible deployment, or `undefined` when none is available.
+   */
+  observeResident?(provider: string, signal?: AbortSignal): Promise<ResidentTarget | undefined>
+
   /**
    * Describe one provider route owned by this adapter.
    * @param provider - a route passed to `registerAdapter()` for this instance.
@@ -249,6 +323,36 @@ export abstract class LlmAdapter {
    */
   listModels(_provider: string): Promise<readonly LlmModelInfo[]> {
     return Promise.resolve([])
+  }
+
+  /**
+   * Identify a catalog-only model synchronously, without credential lookup or I/O.
+   * @param _provider - registered route.
+   * @param _model - exact model id.
+   * @returns the deployment's pending reason, or undefined without a pending declaration.
+   */
+  modelPendingReason(_provider: string, _model: string): string | undefined {
+    return undefined
+  }
+
+  /**
+   * Identify models limited to an explicit, tool-free Session selection.
+   * @param _provider - registered route.
+   * @param _model - exact model id.
+   * @returns whether automatic use and default persistence are forbidden.
+   */
+  modelManualChatOnly(_provider: string, _model: string): boolean {
+    return false
+  }
+
+  /**
+   * Identify tools-capable models that need an explicit owner turn.
+   * @param _provider - registered route.
+   * @param _model - exact model id.
+   * @returns whether background requests and defaults are forbidden.
+   */
+  modelForegroundTools(_provider: string, _model: string): boolean {
+    return false
   }
 
   /**
@@ -353,31 +457,32 @@ export class LlmRuntime extends TypertRemoteService {
     super(ctx, 'llm')
   }
 
-  /** Notify topology observers without letting one broken listener veto the commit. */
-  private emitAdaptersUpdated(): void {
-    // `emit()` runs every listener but throws an AggregateError for any that
-    // fails. Registry notifications are non-vetoing: enumerate the callbacks so
-    // each failure stays contained and reported as this service's warning.
-    for (const listener of this.ctx.events.dispatch('emit', ['llm/adapters-updated']) as Array<() => unknown>) {
+  /** Notify observers without letting a listener change the runtime outcome. */
+  private emitObservation(...event: ['llm/adapters-updated'] | ['llm/request-admission', LlmRequestAdmission]): void {
+    // Cordis emit runs every observer but reports failures as an AggregateError.
+    // Enumerate callbacks so each failure stays contained and reported here.
+    const [name, ...payload] = event
+    const listeners = this.ctx.events.dispatch('emit', [name, ...payload]) as Array<(...args: unknown[]) => unknown>
+    for (const listener of listeners) {
       try {
-        const returned = listener()
+        const returned = listener(...payload)
         if (returned != null && typeof (returned as PromiseLike<unknown>).then === 'function') {
           // An emit listener may still be an async function; its rejection
           // is contained here instead of becoming an unhandled rejection.
           void Promise.resolve(returned as PromiseLike<unknown>).then(undefined, (error: unknown) => {
-            this.warnAdaptersListenerFailure(error)
+            this.warnObserverFailure(name, error)
           })
         }
       } catch (error) {
-        this.warnAdaptersListenerFailure(error)
+        this.warnObserverFailure(name, error)
       }
     }
   }
 
   /** Contained-listener diagnostic shared by the sync and async failure paths. */
-  private warnAdaptersListenerFailure(error: unknown): void {
-    this.ctx.logger.warn('llm: an llm/adapters-updated listener failed')
-    this.ctx.logger.warn(error)
+  private warnObserverFailure(event: 'llm/adapters-updated' | 'llm/request-admission', error: unknown): void {
+    this.ctx.logger.warn(`llm: an ${event} listener failed`)
+    if (event === 'llm/adapters-updated') this.ctx.logger.warn(error)
   }
 
   /**
@@ -402,7 +507,7 @@ export class LlmRuntime extends TypertRemoteService {
         released = true
         for (const provider of owned) this.adapters.delete(provider)
         owned.clear()
-        this.emitAdaptersUpdated()
+        this.emitObservation('llm/adapters-updated')
       }
     }.bind(this), 'llm.registerAdapter()')
     // ctx.effect's disposer returns Promise<void>; our disposer API is
@@ -441,7 +546,16 @@ export class LlmRuntime extends TypertRemoteService {
         ?? resolveRetryPolicy(undefined, `llm: provider "${provider}" retryPolicy`)
       registrations.push({
         adapter,
-        provider: { id: info.id, name: info.name },
+        provider: {
+          id: info.id,
+          name: info.name,
+          ...info.picker === undefined ? {} : {
+            picker: {
+              catalogLabel: info.picker.catalogLabel,
+              groups: info.picker.groups.map(({ label, models }) => ({ label, models: [...models] })),
+            },
+          },
+        },
         retryPolicy,
       })
     }
@@ -462,7 +576,7 @@ export class LlmRuntime extends TypertRemoteService {
       this.adapters.set(registration.provider.id, registration)
       owned.add(registration.provider.id)
     }
-    this.emitAdaptersUpdated()
+    this.emitObservation('llm/adapters-updated')
   }
 
   /**
@@ -471,7 +585,23 @@ export class LlmRuntime extends TypertRemoteService {
    */
   @Remote
   listProviders(): LlmProviderInfo[] {
-    return [...this.adapters.values()].map(({ provider }) => ({ ...provider }))
+    return [...this.adapters.values()].map(({ provider }) => structuredClone(provider))
+  }
+
+  /**
+   * Query the active adapter without starting a generation or opening a Session.
+   * @param sessionId - Session resource checked by the Remote gateway.
+   * @param signal - caller lifetime of this passive read.
+   * @returns one current reading, or null when no provider is reporting.
+   */
+  @Remote
+  async requestProgress(sessionId: LlmProgressSessionId, signal: AbortSignal): Promise<ModelRequestProgress | null> {
+    const adapters = new Set([...this.adapters.values()].map(entry => entry.adapter))
+    for (const adapter of adapters) {
+      const reading = adapter.requestProgress?.(sessionId, signal)
+      if (reading !== undefined) return reading
+    }
+    return null
   }
 
   /**
@@ -511,7 +641,7 @@ export class LlmRuntime extends TypertRemoteService {
       for (const entry of held) this.directory.delete(entry.provider)
       for (const entry of detached) this.directory.set(entry.provider, entry)
       held = detached
-      this.emitAdaptersUpdated()
+      this.emitObservation('llm/adapters-updated')
     }
 
     const dispose = this.ctx.effect(function* (this: LlmRuntime) {
@@ -523,7 +653,7 @@ export class LlmRuntime extends TypertRemoteService {
         disposed = true
         for (const entry of held) this.directory.delete(entry.provider)
         held = []
-        this.emitAdaptersUpdated()
+        this.emitObservation('llm/adapters-updated')
       }
     }.bind(this), 'llm.registerConfigurableProviders()')
 
@@ -730,6 +860,8 @@ export class LlmRuntime extends TypertRemoteService {
         id: model.id,
         name: model.name,
         ...model.description === undefined ? {} : { description: model.description },
+        ...model.performance === undefined ? {} : { performance: structuredClone(model.performance) },
+        ...model.automaticPlacement === undefined ? {} : { automaticPlacement: model.automaticPlacement },
         ...inputModalities === undefined ? {} : { inputModalities },
         ...badge === undefined ? {} : {
           badge: { text: typeof badge.text === 'string' ? badge.text : { ...badge.text }, tone: badge.tone },
@@ -749,6 +881,36 @@ export class LlmRuntime extends TypertRemoteService {
   async isModelInCatalog(provider: string, model: string): Promise<boolean> {
     if (!this.adapters.has(provider)) return false
     return (await this.listModels(provider)).some(entry => entry.id === model)
+  }
+
+  /**
+   * Check for an explicit pending declaration before queuing work. Other route checks stay with dispatch.
+   * @param provider - selected provider route.
+   * @param model - selected model id.
+   * @returns a pending reason, or undefined for undeclared and non-pending routes.
+   */
+  modelPendingReason(provider: string, model: string): string | undefined {
+    return this.adapters.get(provider)?.adapter.modelPendingReason(provider, model)
+  }
+
+  /**
+   * Read the current manual Chat restriction synchronously before changing a default or queuing input.
+   * @param provider - registered route.
+   * @param model - exact model id.
+   * @returns whether the adapter requires an explicit Chat-only selection.
+   */
+  modelManualChatOnly(provider: string, model: string): boolean {
+    return this.adapters.get(provider)?.adapter.modelManualChatOnly(provider, model) === true
+  }
+
+  /**
+   * Read the foreground tool policy before queuing input or saving a default.
+   * @param provider - registered route.
+   * @param model - exact model id.
+   * @returns whether the model requires selection by the Session owner.
+   */
+  modelForegroundTools(provider: string, model: string): boolean {
+    return this.adapters.get(provider)?.adapter.modelForegroundTools(provider, model) === true
   }
 
   /**
@@ -808,6 +970,15 @@ export class LlmRuntime extends TypertRemoteService {
     // Capability metadata rides through: an explicit modality omission is
     // negative capability downstream preflights act on (image admission).
     const inputModalities = this.detachedModalities(resolved.inputModalities)
+    const inputProjectionPolicy: unknown = resolved.inputProjectionPolicy
+    const nativeTools: unknown = resolved.nativeTools
+    if ((inputProjectionPolicy !== undefined && inputProjectionPolicy !== 'reject')
+      || (nativeTools !== undefined && typeof nativeTools !== 'boolean')) {
+      throw new LlmError(
+        `adapter returned invalid input capabilities for provider "${provider}" model "${model}"`,
+        'INVALID_MODEL_INFO',
+      )
+    }
     // Widened: adapters derive this mode from catalog config, so the value is checked as a string.
     const systemPromptUpdate: string | undefined = resolved.systemPromptUpdate
     if (systemPromptUpdate !== undefined && systemPromptUpdate !== 'in-history') {
@@ -832,12 +1003,23 @@ export class LlmRuntime extends TypertRemoteService {
         'INVALID_MODEL_MAX_TOKENS',
       )
     }
+    const transportMaxTokens = resolved.transportMaxTokens
+    if (transportMaxTokens !== undefined && (!Number.isSafeInteger(transportMaxTokens) || transportMaxTokens <= 0)) {
+      throw new LlmError(
+        `adapter returned invalid transport maxTokens for provider "${provider}" model "${model}"`,
+        'INVALID_MODEL_MAX_TOKENS',
+      )
+    }
     const info: LlmResolvedModelInfo = {
       provider,
       id: model,
       name: resolved.name,
       ...resolved.description === undefined ? {} : { description: resolved.description },
       ...inputModalities === undefined ? {} : { inputModalities },
+      ...inputProjectionPolicy === undefined ? {} : { inputProjectionPolicy },
+      ...nativeTools === undefined ? {} : { nativeTools },
+      ...resolved.requestProtocol === undefined ? {} : { requestProtocol: resolved.requestProtocol },
+      ...transportMaxTokens === undefined ? {} : { transportMaxTokens },
       ...context === undefined ? {} : { context: { contextWindow: context.contextWindow } },
       ...defaultMaxTokens === undefined ? {} : { defaultMaxTokens },
       ...resolved.systemPromptUpdate === undefined ? {} : { systemPromptUpdate: resolved.systemPromptUpdate },
@@ -1014,10 +1196,26 @@ export class LlmRuntime extends TypertRemoteService {
           registration,
           config: resolvedConfig,
           modelInfo,
-          dispatch: options => adapterCall.stream(options),
+          adapterCall,
+          completionSource: completionSourceOf(proposed, resolvedConfig),
         })
       },
     })
+  }
+
+  /**
+   * Observe the registered route without falling back to ordinary model discovery.
+   * @param provider - a configured resident-only adapter route.
+   * @param signal - caller cancellation.
+   * @returns the exact ready deployment, or no eligible resident.
+   */
+  async observeResident(provider: string, signal?: AbortSignal): Promise<ResidentTarget | undefined> {
+    signal?.throwIfAborted()
+    const { adapter } = this.registration(provider)
+    if (!adapter.observeResident) throw new LlmError('provider lacks resident observation', 'UNSUPPORTED_OPTION')
+    const target = await adapter.observeResident(provider, signal)
+    signal?.throwIfAborted()
+    return target
   }
 
   private registration(provider: string): AdapterRegistration {
@@ -1063,6 +1261,74 @@ export class LlmRuntime extends TypertRemoteService {
     return fs?.processPathFromHostPath(hostPath)
   }
 
+  private async dispatchProjectedRequest(
+    adapterCall: PreparedAdapterCall,
+    options: GenerateOptions,
+    contextWindow: number | undefined,
+    completionSource: LlmRequestAdmission['completionSource'],
+    attemptId: LlmAttemptId | undefined,
+  ): Promise<AsyncIterable<StreamChunk>> {
+    const { purpose } = options as GenerateOptions<string>
+    const requestId = ProviderRequestId(randomUUID())
+    const base = {
+      requestId,
+      ...attemptId === undefined ? {} : { attemptId },
+      provider: options.provider,
+      model: options.model,
+      ...options.sessionId === undefined ? {} : { sessionId: options.sessionId },
+      ...purpose === undefined ? {} : { purpose },
+      ...contextWindow === undefined ? {} : { contextWindow },
+      ...options.maxTokens === undefined ? {} : { completionTokens: options.maxTokens },
+      ...completionSource === undefined ? {} : { completionSource },
+    }
+    let pricedRequest: PricedAdapterRequest | undefined
+    if (adapterCall.preparePricedRequest !== undefined) {
+      options.signal?.throwIfAborted()
+      pricedRequest = await adapterCall.preparePricedRequest(options)
+      options.signal?.throwIfAborted()
+    }
+    if (options.residentBinding !== undefined && (pricedRequest?.price.assurance !== 'exact'
+      || pricedRequest.price.generation !== `${options.residentBinding.hostGeneration}/${options.residentBinding.residentGeneration}`)) {
+      throw new LlmError('resident binding requires exact generation-bound pricing', 'INVALID_PREPARED_CALL')
+    }
+    if (pricedRequest === undefined) {
+      this.emitObservation('llm/request-admission', Object.freeze({
+        ...base, verdict: 'unverified', reason: 'pricing-unavailable',
+      }))
+      return adapterCall.stream(options)
+    }
+    const { pricingIdentity, generation, projectionId, inputTokens, completionTokens, marginTokens } = pricedRequest.price
+    const assurance: unknown = pricedRequest.price.assurance
+    if ((assurance !== 'exact' && assurance !== 'upper-bound')
+      || typeof pricingIdentity !== 'string' || !pricingIdentity.trim()
+      || typeof generation !== 'string' || !generation.trim()
+      || typeof projectionId !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(projectionId)
+      || !Number.isSafeInteger(inputTokens) || inputTokens < 0
+      || !Number.isSafeInteger(completionTokens) || completionTokens <= 0
+      || !Number.isSafeInteger(marginTokens) || marginTokens < 0
+      || (options.maxTokens !== undefined && options.maxTokens !== completionTokens)
+      || contextWindow === undefined || !Number.isSafeInteger(contextWindow)) {
+      throw new LlmError('adapter returned invalid request pricing evidence', 'INVALID_PREPARED_CALL')
+    }
+    const price = Object.freeze({
+      assurance, pricingIdentity, generation, projectionId, inputTokens, completionTokens, marginTokens,
+    })
+    const accepted = inputTokens <= contextWindow - completionTokens - marginTokens
+    this.emitObservation('llm/request-admission', Object.freeze({
+      ...base,
+      completionTokens,
+      completionSource: completionSource ?? 'adapter-default',
+      price,
+      verdict: accepted ? 'accepted' : 'refused',
+      reason: accepted ? 'within-window' : 'context-window-exceeded',
+    }))
+    if (!accepted) {
+      throw new LlmError('priced request exceeds the selected model context window', 'CONTEXT_WINDOW_EXCEEDED')
+    }
+    options.signal?.throwIfAborted()
+    return pricedRequest.stream(requestId)
+  }
+
   /**
    * Final adapter boundary. Adapter selection, dispatch, iterator construction,
    * and iteration failures become one terminal failure chunk. Middleware and
@@ -1071,6 +1337,7 @@ export class LlmRuntime extends TypertRemoteService {
   private async * adapterStream(
     options: GenerateOptions,
     prepared?: PreparedDispatch,
+    attemptId?: LlmAttemptId,
   ): AsyncGenerator<StreamChunk> {
     let iterator: AsyncIterator<StreamChunk>
     // The output cap sent to the adapter when it is below the request's.
@@ -1080,16 +1347,18 @@ export class LlmRuntime extends TypertRemoteService {
       const adapter = registration.adapter
       let modelInfo: LlmResolvedModelInfo
       let resolvedConfig: LlmCallConfig
-      let dispatch: (options: GenerateOptions) => AsyncIterable<StreamChunk>
+      let adapterCall: PreparedAdapterCall
+      let completionSource: LlmRequestAdmission['completionSource']
       if (prepared === undefined) {
-        const adapterCall = await adapter.prepareCall(options.provider, options.model, options.signal)
+        adapterCall = await adapter.prepareCall(options.provider, options.model, options.signal)
         modelInfo = this.normalizeModelInfo(registration, options.model, adapterCall.model)
         resolvedConfig = this.resolveCallWithInfo(options, modelInfo).config
-        dispatch = options => adapterCall.stream(options)
+        completionSource = completionSourceOf(options, resolvedConfig)
       } else {
         modelInfo = prepared.modelInfo
         resolvedConfig = prepared.config
-        dispatch = prepared.dispatch
+        adapterCall = prepared.adapterCall
+        completionSource = prepared.completionSource
       }
       if (prepared !== undefined && !callConfigEquals(options, resolvedConfig)) {
         throw new LlmError(
@@ -1102,8 +1371,15 @@ export class LlmRuntime extends TypertRemoteService {
         : Object.isFrozen(options)
           ? deepFreeze({ ...options, ...resolvedConfig })
           : { ...options, ...resolvedConfig }
-      // Files are never dispatched natively: every route receives handle text.
       let projectedMessages: readonly RequestMessage[] = resolvedOptions.messages
+      if (modelInfo.inputProjectionPolicy === 'reject'
+        && projectedMessages.some(message => contentHasFile(message.content) || contentHasImage(message.content))) {
+        throw new LlmError('the selected model requires text without file or image projection', 'UNSUPPORTED_CONTENT')
+      }
+      if (modelInfo.nativeTools === false && (resolvedOptions.tools?.length ?? 0) > 0) {
+        throw new LlmError('the selected model does not accept native tool declarations', 'UNSUPPORTED_OPTION')
+      }
+      // Files accepted for projection reach the adapter as handle text.
       if (projectedMessages.some(message => contentHasFile(message.content))) {
         projectedMessages = projectFilesToText(projectedMessages, ref => this.fileReadPath(ref))
       }
@@ -1130,7 +1406,10 @@ export class LlmRuntime extends TypertRemoteService {
         if (Object.isFrozen(resolvedOptions)) Object.freeze(projectedOptions)
         lowered = maxTokens
       }
-      const stream = dispatch(this.forAdapter(projectedOptions, adapter))
+      const stream = await this.dispatchProjectedRequest(
+        adapterCall, this.forAdapter(projectedOptions, adapter), modelInfo.context?.contextWindow,
+        completionSource, agentLoopAttemptId(options) ?? attemptId,
+      )
       iterator = stream[Symbol.asyncIterator]()
     } catch (error: unknown) {
       yield adapterFailureChunk(error, options.signal)
@@ -1179,21 +1458,23 @@ export class LlmRuntime extends TypertRemoteService {
    * finish chunks; middleware, nested-call, cleanup, and consumer failures
    * remain thrown.
    * @param options - the full request; `options.provider` selects the adapter.
+   * @param attemptId - optional auxiliary attempt that owns this dispatch.
    * @returns the chunk stream, possibly wrapped by `llm/stream` listeners.
    */
-  stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
-    return this.streamWithRegistration(options)
+  stream(options: GenerateOptions, attemptId?: LlmAttemptId): AsyncIterable<StreamChunk> {
+    return this.streamWithRegistration(options, undefined, attemptId)
   }
 
   private streamWithRegistration(
     options: GenerateOptions,
     prepared?: PreparedDispatch,
+    attemptId?: LlmAttemptId,
   ): AsyncIterable<StreamChunk> {
     return this.ctx.waterfall(
       this,
       'llm/stream',
       options,
-      () => this.adapterStream(options, prepared),
+      () => this.adapterStream(options, prepared, attemptId),
     )
   }
 }
@@ -1230,7 +1511,8 @@ interface PreparedDispatch {
   readonly registration: AdapterRegistration
   readonly config: LlmCallConfig
   readonly modelInfo: LlmResolvedModelInfo
-  readonly dispatch: (options: GenerateOptions) => AsyncIterable<StreamChunk>
+  readonly adapterCall: PreparedAdapterCall
+  readonly completionSource: LlmRequestAdmission['completionSource']
 }
 
 export default LlmRuntime

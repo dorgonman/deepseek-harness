@@ -273,6 +273,18 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the current turn and step positions; do not mutate the returned value.',
       },
       {
+        signature: 'setTurnOwner(sessionId: SessionId, owner: AgentTurnOwner): () => void',
+        description: 'Register the owner that runs one agent\'s turns.\n\nThe native model loop owns turns until an owner is registered. A registered owner replaces it for the turns that open afterwards, so a session bound to an external agent keeps its native execution until the binding is committed. The owner is dropped when the agent leaves the registry, so a later agent with the same identity never inherits it.',
+        parameters: [{ name: 'sessionId', description: 'the live agent\'s identity.' }, { name: 'owner', description: 'the owner that runs the agent\'s turns.' }],
+        returns: 'the disposer that restores the native owner.',
+      },
+      {
+        signature: 'turnOwnerOf(sessionId: SessionId): AgentTurnOwner | undefined',
+        description: 'Read the owner that runs one agent\'s turns.',
+        parameters: [{ name: 'sessionId', description: 'the live agent\'s identity.' }],
+        returns: 'the registered owner, or undefined when the native model loop owns the turns.',
+      },
+      {
         signature: 'currentInitiator(): Agent | undefined',
         description: 'Read the Agent that initiated the inherited asynchronous driver chain. Use this optional form for logging, tracing, metrics, or host attribution that also supports agentless calls. When a parent creates a child, setup reports the causal parent while the setup callback\'s Agent parameter identifies the child.',
         parameters: [],
@@ -1218,6 +1230,24 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Register a tool binding and initializer statement merged onto `globalThis.cua` inside `cua_run_code`. Program-mode Agent creation waits for the latest runtime. Reload failures are logged and reject creation and release until the next extension change or provider reload succeeds.',
         parameters: [{ name: 'extension', description: 'Tool binding and initializer statement active until disposed.' }],
         returns: 'A one-shot disposer for this registration. Registrations of the same object share one binding and initializer until the last disposer runs. Adding or removing a binding reloads the runtime.',
+      },
+    ],
+  },
+  {
+    key: 'decisionRelevance',
+    summary: 'Bounded background relevance filter.',
+    description: 'Bounded background relevance filter.\n\nThe filter never selects or mutates the conversation model: it resolves its own explicit Decision route and fails open on every uncertainty, error or cancellation, so a background judgment can only ever remove content that was positively judged irrelevant.',
+    methods: [
+      {
+        signature: 'readonly config: ResolvedConfig',
+        description: 'Resolved and immutable execution controls.',
+        parameters: [],
+      },
+      {
+        signature: 'async project( messages: readonly RequestMessage[], sessionId: SessionId, conversation: { provider: string; model: string }, signal: AbortSignal | undefined, ): Promise<{ messages: readonly RequestMessage[] } & ProjectionResult>',
+        description: 'Shape one outbound request by eliding tool results judged irrelevant.\n\nReturns the original list untouched when the feature is inactive, when no eligible candidate exists, when the session is not live, or when every evaluation failed open. Message identity is preserved for every retained message.',
+        parameters: [{ name: 'messages', description: 'the resolved outbound message list.' }, { name: 'sessionId', description: 'the session identity the loop stamped on the request.' }, { name: 'conversation', description: 'the conversation route, recorded with the evidence.' }, { name: 'signal', description: 'caller cancellation, fused with each evaluation deadline.' }],
+        returns: 'the projected list and the bounded judgments recorded.',
       },
     ],
   },
@@ -3357,6 +3387,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'detached provider metadata in registration order.',
       },
       {
+        signature: '@Remote async requestProgress(sessionId: LlmProgressSessionId, signal: AbortSignal): Promise<ModelRequestProgress | null>',
+        description: 'Query the active adapter without starting a generation or opening a Session.',
+        parameters: [{ name: 'sessionId', description: 'Session resource checked by the Remote gateway.' }, { name: 'signal', description: 'caller lifetime of this passive read.' }],
+        returns: 'one current reading, or null when no provider is reporting.',
+      },
+      {
         signature: 'registerConfigurableProviders(entries: readonly LlmConfigurableProvider[]): DirectoryRegistrationHandle',
         description: 'Declare provider routes an adapter plugin can activate through configuration. Registration is all-or-nothing: an empty list, invalid entry, or a provider already declared by any registration throws `LlmError` without registering the rest. Disposed with the fiber.',
         parameters: [{ name: 'entries', description: 'every configurable provider this plugin owns.' }],
@@ -3425,6 +3461,24 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         throws: ['the provider\'s catalog failure, unchanged.'],
       },
       {
+        signature: 'modelPendingReason(provider: string, model: string): string | undefined',
+        description: 'Check for an explicit pending declaration before queuing work. Other route checks stay with dispatch.',
+        parameters: [{ name: 'provider', description: 'selected provider route.' }, { name: 'model', description: 'selected model id.' }],
+        returns: 'a pending reason, or undefined for undeclared and non-pending routes.',
+      },
+      {
+        signature: 'modelManualChatOnly(provider: string, model: string): boolean',
+        description: 'Read the current manual Chat restriction synchronously before changing a default or queuing input.',
+        parameters: [{ name: 'provider', description: 'registered route.' }, { name: 'model', description: 'exact model id.' }],
+        returns: 'whether the adapter requires an explicit Chat-only selection.',
+      },
+      {
+        signature: 'modelForegroundTools(provider: string, model: string): boolean',
+        description: 'Read the foreground tool policy before queuing input or saving a default.',
+        parameters: [{ name: 'provider', description: 'registered route.' }, { name: 'model', description: 'exact model id.' }],
+        returns: 'whether the model requires selection by the Session owner.',
+      },
+      {
         signature: 'async resolveModelInfo( provider: string, model: string, signal?: AbortSignal, ): Promise<LlmResolvedModelInfo>',
         description: 'Resolve and validate all metadata from the adapter that owns one exact route. The result is detached from adapter-owned objects; catalog membership remains advisory and does not control request routing.',
         parameters: [{ name: 'provider', description: 'registered provider route to inspect.' }, { name: 'model', description: 'exact model id passed to the adapter.' }, { name: 'signal', description: 'optional cancellation for adapter-owned asynchronous lookup.' }],
@@ -3443,9 +3497,15 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'a prepared config and its registration-bound stream entry point.',
       },
       {
-        signature: 'stream(options: GenerateOptions): AsyncIterable<StreamChunk>',
+        signature: 'async observeResident(provider: string, signal?: AbortSignal): Promise<ResidentTarget | undefined>',
+        description: 'Observe the registered route without falling back to ordinary model discovery.',
+        parameters: [{ name: 'provider', description: 'a configured resident-only adapter route.' }, { name: 'signal', description: 'caller cancellation.' }],
+        returns: 'the exact ready deployment, or no eligible resident.',
+      },
+      {
+        signature: 'stream(options: GenerateOptions, attemptId?: LlmAttemptId): AsyncIterable<StreamChunk>',
         description: 'Stream one model call as raw chunks (token-level deltas). Replay state is retained only when the same adapter instance owns its historical provider and the target provider. Final adapter selection remains fixed through asynchronous exact-model resolution and dispatch. Adapter selection, dispatch, and iteration failures become terminal `error` or `aborted` finish chunks; middleware, nested-call, cleanup, and consumer failures remain thrown.',
-        parameters: [{ name: 'options', description: 'the full request; `options.provider` selects the adapter.' }],
+        parameters: [{ name: 'options', description: 'the full request; `options.provider` selects the adapter.' }, { name: 'attemptId', description: 'optional auxiliary attempt that owns this dispatch.' }],
         returns: 'the chunk stream, possibly wrapped by `llm/stream` listeners.',
       },
     ],
@@ -3561,7 +3621,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       {
         signature: 'async probe(name: string, options?: McpProbeOptions): Promise<McpProbeResult>',
         description: 'Probe one configured server without touching its live instance: resolve the entry\'s templates, connect, list tools, close. A disabled entry can be probed — that is how a management surface tests it before enabling. Configuration changes and manager disposal cancel the probe.',
-        parameters: [{ name: 'name', description: 'the configured or registered server key.' }, { name: 'options', description: 'probe budget, listing caps, and abort signal.' }],
+        parameters: [{ name: 'name', description: 'the configured or registered server key.' }, { name: 'options', description: 'probe budget (defaults to the entry startup budget), listing caps, and abort signal.' }],
         returns: 'the stage-classified probe outcome and independent cleanup result.',
         throws: ['when the manager is disposed, the entry is absent or changing, cleanup is incomplete, options are invalid, or a required credentials provider is missing.'],
       },
@@ -3628,13 +3688,13 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     methods: [
       {
         signature: '@Remote async initializeDefaultModel(): Promise<void>',
-        description: 'Make the default an account model after login when no provider API key is configured. A saved default naming a listed account model is retained with its reasoning effort.',
+        description: 'Make the default an account model after login when no provider API key is configured. A listed, unrestricted account default retains its effort. Restricted routes cannot become defaults.',
         parameters: [],
         returns: 'after saving the first available model or retaining the existing default.',
       },
       {
         signature: '@Remote catalog(): Promise<ModelCatalog>',
-        description: 'Describe every currently routable model for Host-generation selectors.',
+        description: 'Describe listed models, including restrictions and placement metadata, for Host-generation selectors.',
         parameters: [],
         returns: 'the deployment default, routable provider IDs, models and failures by provider, and active auxiliary tasks when the auxiliary model service is available.',
       },
@@ -4459,8 +4519,8 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
       },
       {
         signature: '@Remote(\'selectModel\') selectModel(request: SessionSelectModelRequest): Promise<SessionSelectModelValue>',
-        description: 'Select one Session-local model after explicitly resuming the Session; save the default in the background.',
-        parameters: [{ name: 'request', description: 'Session identity and requested model selection.' }],
+        description: 'After resuming the Session, save an unrestricted choice as the default unless explicitly disabled.',
+        parameters: [{ name: 'request', description: 'Session identity, requested model selection, and optional default-persistence choice.' }],
         returns: 'the normalized selection installed for the Session, without waiting for default persistence.',
       },
       {
@@ -4959,10 +5019,10 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         throws: ['if the session is not live or its announcement already began, including a reentrant call from a creation listener.'],
       },
       {
-        signature: 'flush(session: Session): Promise<boolean>',
+        signature: 'flush(session: Session, expectedWriter?: object): Promise<boolean>',
         description: 'Dispatch the awaited `session/flush` durability checkpoint for `session`, with the carrier captured at enter. THE flush entry point: the store owns the carrier, so callers (the checkpoint policy\'s per-request barrier, goal-round-driver\'s idle checkpoint, teardown drains, and consumers that flush themselves before reading storage) must come through here rather than dispatch a raw `ctx.parallel(\'session/flush\', …)` — one owner and one spelling.',
-        parameters: [{ name: 'session', description: 'the session whose buffered events must reach durable storage.' }],
-        returns: 'whether at least one durability listener participated, after every listener has settled successfully.',
+        parameters: [{ name: 'session', description: 'the session whose buffered events must reach durable storage.' }, { name: 'expectedWriter', description: 'optional write handle whose acknowledgement is required.' }],
+        returns: 'after all listeners settle, whether the expected handle acknowledged the flush, or whether any listener ran when no handle was supplied.',
         throws: ['the first registered listener failure after every listener settles.'],
       },
       {
@@ -5985,10 +6045,22 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'a detached deeply immutable pressure and surface measurement.',
       },
       {
-        signature: 'estimateMessage(message: Message): number',
+        signature: 'estimateMessage(message: RequestMessage): number',
         description: 'Heuristically price one model-visible message (instance face of the pure `estimateMessage` export from `estimate.ts`).',
         parameters: [{ name: 'message', description: 'message to price without mutation.' }],
         returns: 'content and role-framing tokens under the fixed service heuristic.',
+      },
+      {
+        signature: 'estimateTools(tools: readonly ToolSchema[] | undefined): number',
+        description: 'Heuristically price model-visible tool schemas (instance face of the pure `estimateToolSchemasTokens` export from `estimate.ts`).',
+        parameters: [{ name: 'tools', description: 'tool schemas to price without mutation.' }],
+        returns: 'tool-schema tokens under the fixed service heuristic.',
+      },
+      {
+        signature: 'estimateRequest( messages: readonly RequestMessage[], tools: readonly ToolSchema[] | undefined, pricing?: LlmImageRequestPricing, ): number',
+        description: 'Estimate input tokens for the projected request sent to the adapter.',
+        parameters: [{ name: 'messages', description: 'messages with files and text-only image substitutions already projected.' }, { name: 'tools', description: 'tool declarations sent with the request.' }, { name: 'pricing', description: 'image pricing from the prepared route, when declared.' }],
+        returns: 'estimated input tokens with declared visual charges where available.',
       },
     ],
   },
@@ -6989,10 +7061,10 @@ export const EVENT_API: readonly EventApiEntry[] = [
   {
     name: 'agent/pre-step',
     mode: 'waterfall',
-    signature: '\'agent/pre-step\'(this: Scoped<Agent>, payload: { agent: Agent; messages: UserMessage[]; turn: number; step: number; signal: AbortSignal; modelSelection: Readonly<ModelSelection> }, next: () => Promise<PreStepDecision>): Promise<PreStepDecision>',
+    signature: '\'agent/pre-step\'(this: Scoped<Agent>, payload: { agent: Agent; messages: UserMessage[]; turn: number; step: number; signal: AbortSignal; modelSelection: Readonly<ModelSelection>; tools?: readonly ToolSchema[] }, next: () => Promise<PreStepDecision>): Promise<PreStepDecision>',
     summary: 'Reject a proposed step or replace the messages that enter it.',
     description: 'Reject a proposed step or replace the messages that enter it. Calling `next()` preserves the current messages.',
-    parameters: [{ name: 'payload', description: '.modelSelection - captured step selection, retained across retries; omitted effort uses adapter defaults. Scope-filtered dispatch (`@deepseek-ai/dsh-scope`): agent-scoped listeners receive only that agent.' }],
+    parameters: [{ name: 'payload', description: '.tools - frozen schemas captured for the proposed step. Empty for a tool-less step, absent without a prompt assembly. Scope-filtered dispatch (`@deepseek-ai/dsh-scope`): agent-scoped listeners receive only that agent.' }],
   },
   {
     name: 'agent/request-finish',
@@ -7435,12 +7507,28 @@ export const EVENT_API: readonly EventApiEntry[] = [
     parameters: [],
   },
   {
+    name: 'llm/manual-chat',
+    mode: 'bail',
+    signature: '\'llm/manual-chat\'(options: GenerateOptions): boolean | undefined',
+    summary: 'Consume permission for one explicit foreground model step.',
+    description: 'Consume permission for one explicit foreground model step. Missing permission denies dispatch.',
+    parameters: [{ name: 'options', description: 'exact Session, route and turn signal about to reach the provider.' }],
+  },
+  {
     name: 'llm/models-updated',
     mode: 'emit',
     signature: '\'llm/models-updated\'(provider: string): void',
     summary: 'A provider\'s advertised models or display metadata changed; consumers reload `listModels()`.',
     description: 'A provider\'s advertised models or display metadata changed; consumers reload `listModels()`.',
     parameters: [{ name: 'provider', description: 'route whose model catalog changed.' }],
+  },
+  {
+    name: 'llm/request-admission',
+    mode: 'emit',
+    signature: '\'llm/request-admission\'(receipt: LlmRequestAdmission): void',
+    summary: 'Admission decision at the final adapter boundary.',
+    description: 'Admission decision at the final adapter boundary.',
+    parameters: [{ name: 'receipt', description: 'token counts and route identity, with no request body.' }],
   },
   {
     name: 'llm/stream',
@@ -7581,9 +7669,9 @@ export const EVENT_API: readonly EventApiEntry[] = [
   {
     name: 'session/flush',
     mode: 'parallel',
-    signature: '\'session/flush\'(this: Scoped<Session>, session: Session): Promise<void> | void',
+    signature: '\'session/flush\'(this: Scoped<Session>, session: Session): Promise<object | void> | object | void',
     summary: 'Awaited parallel durability checkpoint: every listener runs and the caller awaits all of them, with no waterfall veto.',
-    description: 'Awaited parallel durability checkpoint: every listener runs and the caller awaits all of them, with no waterfall veto. Scope-filtered dispatch (`@deepseek-ai/dsh-scope`) reuses the session\'s owner scope.',
+    description: 'Awaited parallel durability checkpoint: every listener runs and the caller awaits all of them, with no waterfall veto. Scope-filtered dispatch (`@deepseek-ai/dsh-scope`) reuses the session\'s owner scope. The storage listener returns its write handle after durable completion. Observers that do not persist the session return void.',
     parameters: [{ name: 'session', description: 'the session whose buffered events must reach durable storage.' }],
   },
   {
@@ -8029,6 +8117,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'AgentTerminalRequest',
     declaration: 'export interface AgentTerminalRequest {\n    readonly title: string;\n    readonly cwd?: string;\n    readonly cols: number;\n    readonly rows: number;\n    readonly policy: SandboxExecutionPolicy;\n    readonly preferredShells: readonly string[];\n    readonly env?: Readonly<Record<string, string>>;\n}',
+  },
+  {
+    name: 'AgentTurnContext',
+    declaration: 'export interface AgentTurnContext {\n    readonly agent: Agent;\n    readonly turn: number;\n    readonly step: number;\n    readonly signal: AbortSignal;\n    claim(): readonly UserMessage[];\n}',
+  },
+  {
+    name: 'AgentTurnOwner',
+    declaration: 'export interface AgentTurnOwner {\n    runTurn(context: AgentTurnContext): Promise<boolean>;\n}',
   },
   {
     name: 'AllowedHost',
@@ -10056,7 +10152,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'GenerateOptions',
-    declaration: 'export interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {\n    provider: string;\n    model: string;\n    reasoningEffort?: ReasoningEffortId;\n    messages: RequestMessage[];\n    system?: string;\n    tools?: ToolSchema[];\n    toolHistory?: ToolHistory;\n    temperature?: number;\n    maxTokens?: number;\n    stop?: string[];\n    signal?: AbortSignal;\n    sessionId?: Branded<\'SessionId\'>;\n    purpose?: Purpose;\n}',
+    declaration: 'export interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {\n    provider: string;\n    model: string;\n    reasoningEffort?: ReasoningEffortId;\n    messages: RequestMessage[];\n    system?: string;\n    tools?: ToolSchema[];\n    toolHistory?: ToolHistory;\n    temperature?: number;\n    maxTokens?: number;\n    residentBinding?: ResidentCallBinding;\n    stop?: string[];\n    signal?: AbortSignal;\n    sessionId?: Branded<\'SessionId\'>;\n    purpose?: Purpose;\n}',
   },
   {
     name: 'GenericCallView',
@@ -10824,7 +10920,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'LlmAdapter',
-    declaration: 'export abstract class LlmAdapter {\n    providerInfo(provider: string): LlmProviderInfo;\n    providerRetryPolicy(_provider: string): ResolvedRetryPolicy | undefined;\n    imageRequestPricing(_provider: string, _model: string): LlmImageRequestPricing | undefined;\n    imageRequestTarget(_provider: string, _model: string, image: ImageAttachmentRef): ImageRequestTarget;\n    listModels(_provider: string): Promise<readonly LlmModelInfo[]>;\n    resolveModel(provider: string, model: string, _signal?: AbortSignal): Promise<LlmResolvedModelInfo>;\n    async prepareCall(provider: string, model: string, signal?: AbortSignal): Promise<PreparedAdapterCall>;\n    abstract stream(options: GenerateOptions): AsyncIterable<StreamChunk>;\n}',
+    declaration: 'export abstract class LlmAdapter {\n    requestProgress?(sessionId: LlmProgressSessionId, signal: AbortSignal): Promise<ModelRequestProgress | null> | undefined;\n    observeResident?(provider: string, signal?: AbortSignal): Promise<ResidentTarget | undefined>;\n    providerInfo(provider: string): LlmProviderInfo;\n    providerRetryPolicy(_provider: string): ResolvedRetryPolicy | undefined;\n    imageRequestPricing(_provider: string, _model: string): LlmImageRequestPricing | undefined;\n    imageRequestTarget(_provider: string, _model: string, image: ImageAttachmentRef): ImageRequestTarget;\n    listModels(_provider: string): Promise<readonly LlmModelInfo[]>;\n    modelPendingReason(_provider: string, _model: string): string | undefined;\n    modelManualChatOnly(_provider: string, _model: string): boolean;\n    modelForegroundTools(_provider: string, _model: string): boolean;\n    resolveModel(provider: string, model: string, _signal?: AbortSignal): Promise<LlmResolvedModelInfo>;\n    async prepareCall(provider: string, model: string, signal?: AbortSignal): Promise<PreparedAdapterCall>;\n    abstract stream(options: GenerateOptions): AsyncIterable<StreamChunk>;\n}',
   },
   {
     name: 'LlmAttemptId',
@@ -10880,7 +10976,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'LlmModelInfo',
-    declaration: 'export interface LlmModelInfo {\n    provider: string;\n    id: string;\n    name: string;\n    description?: string;\n    inputModalities?: readonly ModelModality[];\n    badge?: LlmModelBadge;\n}',
+    declaration: 'export interface LlmModelInfo {\n    provider: string;\n    id: string;\n    name: string;\n    description?: string;\n    inputModalities?: readonly ModelModality[];\n    badge?: LlmModelBadge;\n    performance?: ModelPerformance;\n    automaticPlacement?: boolean;\n}',
   },
   {
     name: 'LlmModelReasoningInfo',
@@ -10891,12 +10987,24 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface LlmNativeAuth {\n    env: readonly string[];\n    oauth: boolean;\n}',
   },
   {
+    name: 'LlmProgressSessionId',
+    declaration: 'export type LlmProgressSessionId = Branded<\'SessionId\'>;',
+  },
+  {
     name: 'LlmProviderInfo',
-    declaration: 'export interface LlmProviderInfo {\n    id: string;\n    name: string;\n}',
+    declaration: 'export interface LlmProviderInfo {\n    id: string;\n    name: string;\n    picker?: {\n        catalogLabel: string;\n        groups: {\n            label: string;\n            models: string[];\n        }[];\n    };\n}',
   },
   {
     name: 'LlmReasoningEffortInfo',
     declaration: 'export interface LlmReasoningEffortInfo {\n    id: ReasoningEffortId;\n    name: string;\n    description?: string;\n}',
+  },
+  {
+    name: 'LlmRequestAdmission',
+    declaration: 'export interface LlmRequestAdmission {\n    readonly requestId: ProviderRequestId;\n    readonly attemptId?: LlmAttemptId;\n    readonly provider: string;\n    readonly model: string;\n    readonly sessionId?: NonNullable<GenerateOptions[\'sessionId\']>;\n    readonly purpose?: string;\n    readonly contextWindow?: number;\n    readonly completionTokens?: number;\n    readonly completionSource?: \'explicit\' | \'adapter-default\';\n    readonly price?: LlmRequestPrice;\n    readonly verdict: \'accepted\' | \'refused\' | \'unverified\';\n    readonly reason: \'within-window\' | \'context-window-exceeded\' | \'pricing-unavailable\';\n}',
+  },
+  {
+    name: 'LlmRequestPrice',
+    declaration: 'export interface LlmRequestPrice {\n    readonly assurance: \'exact\' | \'upper-bound\';\n    readonly pricingIdentity: string;\n    readonly generation: string;\n    readonly projectionId: string;\n    readonly inputTokens: number;\n    readonly completionTokens: number;\n    readonly marginTokens: number;\n}',
   },
   {
     name: 'LlmRequestPurpose',
@@ -10908,11 +11016,11 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'LlmResolvedModelInfo',
-    declaration: 'export interface LlmResolvedModelInfo extends LlmModelInfo {\n    context?: LlmModelContext;\n    defaultMaxTokens?: number;\n    reasoning?: LlmModelReasoningInfo;\n    systemPromptUpdate?: SystemPromptUpdate;\n    toolUpdate?: ToolUpdate;\n}',
+    declaration: 'export interface LlmResolvedModelInfo extends LlmModelInfo {\n    nativeTools?: boolean;\n    inputProjectionPolicy?: \'reject\';\n    requestProtocol?: \'kinf-decision-v1\';\n    context?: LlmModelContext;\n    defaultMaxTokens?: number;\n    transportMaxTokens?: number;\n    reasoning?: LlmModelReasoningInfo;\n    systemPromptUpdate?: SystemPromptUpdate;\n    toolUpdate?: ToolUpdate;\n}',
   },
   {
     name: 'LlmRuntime',
-    declaration: 'export class LlmRuntime extends TypertRemoteService {\n    constructor(ctx: Context);\n    registerAdapter(providers: string[], adapter: LlmAdapter): AdapterRegistrationHandle;\n    @Remote\n    listProviders(): LlmProviderInfo[];\n    registerConfigurableProviders(entries: readonly LlmConfigurableProvider[]): DirectoryRegistrationHandle;\n    @Remote\n    listConfigurableProviders(): LlmConfigurableProvider[];\n    registerModelDiscovery(settingsNs: string, discover: (request: LlmModelDiscoveryRequest, signal?: AbortSignal) => Promise<readonly LlmDiscoveredModel[]>): () => void;\n    async discoverModels(settingsNs: string, request: LlmModelDiscoveryRequest, signal?: AbortSignal): Promise<LlmDiscoveredModel[]>;\n    @Remote(\'discoverModels\')\n    async remoteDiscoverModels(settingsNs: string, request: LlmModelDiscoveryRequest, signal: AbortSignal): Promise<LlmDiscoveredModel[]>;\n    providerRetryPolicy(provider: string): ResolvedRetryPolicy;\n    imageRequestPricing(provider: string, model: string): LlmImageRequestPricing | undefined;\n    imageRequestTarget(provider: string, model: string, image: ImageAttachmentRef): ImageRequestTarget;\n    fileRequestText(ref: FileAttachmentRef): string;\n    async listModels(provider: string): Promise<LlmModelInfo[]>;\n    async isModelInCatalog(provider: string, model: string): Promise<boolean>;\n    async resolveModelInfo(provider: string, model: string, signal?: AbortSignal): Promise<LlmResolvedModelInfo>;\n    async resolveCallConfig(config: LlmCallCo /* …truncated — full shape in source */',
+    declaration: 'export class LlmRuntime extends TypertRemoteService {\n    constructor(ctx: Context);\n    registerAdapter(providers: string[], adapter: LlmAdapter): AdapterRegistrationHandle;\n    @Remote\n    listProviders(): LlmProviderInfo[];\n    @Remote\n    async requestProgress(sessionId: LlmProgressSessionId, signal: AbortSignal): Promise<ModelRequestProgress | null>;\n    registerConfigurableProviders(entries: readonly LlmConfigurableProvider[]): DirectoryRegistrationHandle;\n    @Remote\n    listConfigurableProviders(): LlmConfigurableProvider[];\n    registerModelDiscovery(settingsNs: string, discover: (request: LlmModelDiscoveryRequest, signal?: AbortSignal) => Promise<readonly LlmDiscoveredModel[]>): () => void;\n    async discoverModels(settingsNs: string, request: LlmModelDiscoveryRequest, signal?: AbortSignal): Promise<LlmDiscoveredModel[]>;\n    @Remote(\'discoverModels\')\n    async remoteDiscoverModels(settingsNs: string, request: LlmModelDiscoveryRequest, signal: AbortSignal): Promise<LlmDiscoveredModel[]>;\n    providerRetryPolicy(provider: string): ResolvedRetryPolicy;\n    imageRequestPricing(provider: string, model: string): LlmImageRequestPricing | undefined;\n    imageRequestTarget(provider: string, model: string, image: ImageAttachmentRef): ImageRequestTarget;\n    fileRequestText(ref: FileAttachmentRef): string;\n    async listModels(provider: string): Promise<LlmModelInfo[]>;\n    async isModelInCatalog(provider: string, model: string): Promise<boolean>;\n    modelPendingReason(provi /* …truncated — full shape in source */',
   },
   {
     name: 'LlmTranslationSpec',
@@ -11272,11 +11380,15 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ModelCatalogModel',
-    declaration: 'export interface ModelCatalogModel {\n    readonly id: string;\n    readonly name: string;\n    readonly description?: string;\n    readonly reasoning?: ModelReasoning;\n    readonly badge?: LlmModelBadge;\n}',
+    declaration: 'export interface ModelCatalogModel {\n    readonly id: string;\n    readonly name: string;\n    readonly manualChatOnly?: boolean;\n    readonly foregroundTools?: boolean;\n    readonly pendingReason?: string;\n    readonly description?: string;\n    readonly reasoning?: ModelReasoning;\n    readonly badge?: LlmModelBadge;\n    readonly performance?: ModelPerformance;\n    readonly automaticPlacement?: boolean;\n}',
   },
   {
     name: 'ModelCatalogSelection',
     declaration: 'export interface ModelCatalogSelection {\n    readonly provider: string;\n    readonly model: string;\n    readonly reasoningEffort?: string;\n}',
+  },
+  {
+    name: 'ModelLatencySample',
+    declaration: 'export interface ModelLatencySample {\n    readonly firstMs: number;\n    readonly wallMs: number;\n    readonly queueMs: number;\n    readonly prefillTps?: number;\n    readonly decodeTps?: number;\n    readonly outputSpanTps?: number;\n}',
   },
   {
     name: 'ModelMessageSource',
@@ -11291,8 +11403,12 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface ModelModalityMap {\n    text: \'text\';\n    image: \'image\';\n}',
   },
   {
+    name: 'ModelPerformance',
+    declaration: 'export interface ModelPerformance {\n    readonly node: string;\n    readonly runtime: string;\n    readonly short?: ModelWorkload & {\n        readonly cold: ModelLatencySample;\n        readonly warm: ModelLatencySample;\n    };\n    readonly agent?: ModelWorkload & {\n        readonly queueMs: number;\n        readonly prefillTps: number;\n        readonly decodeTps: number;\n        readonly turnMs: number;\n    };\n}',
+  },
+  {
     name: 'ModelProviderGroup',
-    declaration: 'export interface ModelProviderGroup {\n    readonly id: string;\n    readonly name: string;\n    readonly models: readonly ModelCatalogModel[];\n}',
+    declaration: 'export interface ModelProviderGroup {\n    readonly id: string;\n    readonly name: string;\n    readonly picker?: LlmProviderInfo[\'picker\'];\n    readonly models: readonly ModelCatalogModel[];\n}',
   },
   {
     name: 'ModelReasoning',
@@ -11301,6 +11417,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'ModelReasoningEffort',
     declaration: 'export interface ModelReasoningEffort {\n    readonly id: string;\n    readonly name: string;\n    readonly description?: string;\n}',
+  },
+  {
+    name: 'ModelRequestProgress',
+    declaration: 'export type ModelRequestProgress = {\n    readonly phase: \'assigning\' | \'unavailable\';\n} | {\n    readonly phase: \'queued\' | \'waiting_for_tools\' | \'handover\' | \'loading\' | \'processing\' | \'generating\';\n    readonly node: string;\n    readonly model: string;\n    readonly requestsAhead?: number;\n    readonly active?: number;\n    readonly estimatedWaitMs?: number;\n    readonly performance?: ModelPerformance;\n};',
+  },
+  {
+    name: 'ModelWorkload',
+    declaration: 'export interface ModelWorkload {\n    readonly date: string;\n    readonly samples: number;\n    readonly inputTokens: number;\n    readonly outputTokens: number;\n}',
   },
   {
     name: 'ModEvents',
@@ -11572,7 +11696,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PiAiModelProfile',
-    declaration: 'export interface PiAiModelProfile {\n    id: string;\n    name?: string;\n    contextWindow?: number;\n    maxTokens?: number;\n    input?: PiAiModality[];\n    reasoningEfforts?: false | PiAiReasoningEfforts;\n    compat?: PiAiCompatProfile;\n}',
+    declaration: 'export interface PiAiModelProfile {\n    id: string;\n    pendingReason?: string;\n    manualChatOnly?: boolean;\n    foregroundTools?: boolean;\n    manualChatTimeoutMs?: number;\n    name?: string;\n    contextWindow?: number;\n    maxTokens?: number;\n    input?: PiAiModality[];\n    reasoningEfforts?: false | PiAiReasoningEfforts;\n    compat?: PiAiCompatProfile;\n}',
   },
   {
     name: 'PiAiPromptCacheKeyMode',
@@ -11580,7 +11704,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PiAiProviderProfile',
-    declaration: 'export interface PiAiProviderProfile {\n    apiKeyEnv?: string;\n    displayName?: string;\n    api?: string;\n    baseURL?: string;\n    models?: PiAiModelProfile[];\n    modelOverrides?: Record<string, PiAiModelOverride>;\n    compat?: PiAiCompatProfile;\n    defaultContextWindow?: number;\n    defaultMaxTokens?: number;\n    defaultInput?: PiAiModality[];\n    headers?: Record<string, string>;\n    reasoning?: ModelThinkingLevel;\n    thinkingBudgets?: ThinkingBudgets;\n    cacheRetention?: CacheRetention;\n    transport?: Transport;\n    timeoutMs?: number;\n    websocketConnectTimeoutMs?: number;\n    streamIdleTimeoutMs?: number;\n    maxRequestImageBytes?: number;\n    maxRequestImages?: number;\n    imageOffloadCountQuantum?: number;\n    requestImageBudgetCount?: number;\n    requestImagePixelBudget?: number;\n    requestImageMaxDimension?: number;\n    requestImageMaxBytes?: number;\n    retryPolicy?: RetryPolicyConfig;\n}',
+    declaration: 'export interface PiAiProviderProfile {\n    apiKeyEnv?: string;\n    displayName?: string;\n    picker?: LlmProviderInfo[\'picker\'];\n    api?: string;\n    baseURL?: string;\n    kinfResidentInstance?: string;\n    models?: PiAiModelProfile[];\n    modelOverrides?: Record<string, PiAiModelOverride>;\n    compat?: PiAiCompatProfile;\n    defaultContextWindow?: number;\n    defaultMaxTokens?: number;\n    defaultInput?: PiAiModality[];\n    headers?: Record<string, string>;\n    reasoning?: ModelThinkingLevel;\n    thinkingBudgets?: ThinkingBudgets;\n    cacheRetention?: CacheRetention;\n    transport?: Transport;\n    timeoutMs?: number;\n    websocketConnectTimeoutMs?: number;\n    streamIdleTimeoutMs?: number;\n    maxRequestImageBytes?: number;\n    maxRequestImages?: number;\n    imageOffloadCountQuantum?: number;\n    requestImageBudgetCount?: number;\n    requestImagePixelBudget?: number;\n    requestImageMaxDimension?: number;\n    requestImageMaxBytes?: number;\n    retryPolicy?: RetryPolicyConfig;\n}',
   },
   {
     name: 'PiAiProviderRegistration',
@@ -11716,7 +11840,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'PreparedAdapterCall',
-    declaration: 'export interface PreparedAdapterCall {\n    readonly model: LlmResolvedModelInfo;\n    stream(options: GenerateOptions): AsyncIterable<StreamChunk>;\n}',
+    declaration: 'export interface PreparedAdapterCall {\n    readonly model: LlmResolvedModelInfo;\n    stream(options: GenerateOptions): AsyncIterable<StreamChunk>;\n    preparePricedRequest?(options: GenerateOptions): Promise<PricedAdapterRequest | undefined>;\n}',
   },
   {
     name: 'PreparedDeepSeekLlmApiExtension',
@@ -11757,6 +11881,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'PreToolDecision',
     declaration: 'export type PreToolDecision = {\n    kind: \'allow\';\n} | {\n    kind: \'deny\';\n    reason: string;\n    info?: ToolErrorInfo;\n} | {\n    kind: \'cancel\';\n} | {\n    kind: \'ask\';\n    reason?: string;\n    displayReason?: {\n        readonly en: string;\n        readonly [locale: string]: string;\n    };\n};',
+  },
+  {
+    name: 'PricedAdapterRequest',
+    declaration: 'export interface PricedAdapterRequest {\n    readonly price: LlmRequestPrice;\n    stream(requestId: ProviderRequestId): AsyncIterable<StreamChunk>;\n}',
   },
   {
     name: 'Principal',
@@ -11805,6 +11933,10 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'ProjectionKeySelection',
     declaration: 'export type ProjectionKeySelection = readonly Extract<keyof SessionProjectionMap, string>[] | ReadonlySet<Extract<keyof SessionProjectionMap, string>>;',
+  },
+  {
+    name: 'ProjectionResult',
+    declaration: 'export interface ProjectionResult {\n    readonly applied: boolean;\n    readonly judgments: readonly RelevanceJudgment[];\n}',
   },
   {
     name: 'ProjectionSnapshot',
@@ -12019,6 +12151,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface RelayPublishView {\n    readonly ok: boolean;\n    readonly blocking: boolean;\n    readonly error?: string;\n}',
   },
   {
+    name: 'RelevanceDisposition',
+    declaration: 'export type RelevanceDisposition = \'retained-relevant\' | \'elided-irrelevant\' | \'retained-limit\' | \'retained-uncertain\' | \'retained-error\';',
+  },
+  {
+    name: 'RelevanceJudgment',
+    declaration: 'export interface RelevanceJudgment {\n    readonly messageId: MessageId;\n    readonly callId: ToolCallId;\n    readonly candidateChars: number;\n    readonly inputChars: number;\n    readonly disposition: RelevanceDisposition;\n    readonly reason: string;\n    readonly requested: {\n        readonly provider: string;\n        readonly model: string;\n    };\n    readonly served?: {\n        readonly model: string;\n        readonly mode: string;\n        readonly instance: string;\n    };\n    readonly score?: number;\n    readonly label?: \'yes\' | \'no\';\n}',
+  },
+  {
     name: 'Reload',
     declaration: 'export interface Reload {\n    filename: string;\n    modules: ReloadModules;\n    runtime?: Plugin.Runtime | undefined;\n}',
   },
@@ -12175,12 +12315,16 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface RequestUserInput {\n    readonly role: \'user\';\n    readonly content: UserMessage[\'content\'];\n    readonly id?: never;\n    readonly source?: never;\n}',
   },
   {
-    name: 'ResolvedAlwaysRetryPolicy',
-    declaration: 'export interface ResolvedAlwaysRetryPolicy extends ResolvedRetryBackoff {\n    readonly mode: \'always\';\n}',
+    name: 'ResidentCallBinding',
+    declaration: 'export interface ResidentCallBinding {\n    readonly schema: string;\n    readonly instance: string;\n    readonly hostGeneration: string;\n    readonly servingVariantId: string;\n    readonly servingVariantRevision: string;\n    readonly modelArtifact: string;\n    readonly artifactRevision: string;\n    readonly targetConfigRevision: string;\n    readonly residentGeneration: string;\n    readonly nodeId: string;\n    readonly observedOrigin: string;\n}',
   },
   {
-    name: 'ResolvedConfig',
-    declaration: 'export interface ResolvedConfig {\n    readonly thresholdChars: number;\n    readonly headChars: number;\n    readonly tailChars: number;\n}',
+    name: 'ResidentTarget',
+    declaration: 'export interface ResidentTarget {\n    readonly model: string;\n    readonly contextWindow: number;\n    readonly maxOutput: number;\n    readonly binding: ResidentCallBinding;\n}',
+  },
+  {
+    name: 'ResolvedAlwaysRetryPolicy',
+    declaration: 'export interface ResolvedAlwaysRetryPolicy extends ResolvedRetryBackoff {\n    readonly mode: \'always\';\n}',
   },
   {
     name: 'ResolvedCredential',
@@ -12624,7 +12768,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionEventMap',
-    declaration: 'export interface SessionEventMap {\n    \'turn/start\': {\n        turn: number;\n    };\n    \'turn/end\': {\n        turn: number;\n        reason: TurnEndReason;\n    };\n    \'step/start\': {\n        turn: number;\n        step: number;\n    };\n    \'step/end\': {\n        turn: number;\n        step: number;\n    };\n    \'user/message\': UserMessage;\n    \'developer/message\': {\n        turn: number;\n        step: number;\n        message: DeveloperMessage;\n        headerSeq?: SessionSeq;\n    };\n    \'system/message\': {\n        turn: number;\n        step: number;\n        message: SystemMessage;\n    };\n    \'assistant/message\': {\n        turn: number;\n        step: number;\n        message: AssistantMessage;\n        stream: AssistantStreamRecord[];\n        usage?: TokenUsage;\n        interrupted?: true;\n    };\n    \'assistant/attempt\': {\n        turn: number;\n        step: number;\n        stream: AssistantStreamRecord[];\n    };\n    \'tool/call\': {\n        turn: number;\n        step: number;\n        callId: ToolCallId;\n        name: string;\n        arguments: string;\n    };\n    \'tool/result\': {\n        turn: number;\n        step: number;\n        message: ToolResultMessage;\n        error?: {\n            name: string;\n            code: string;\n            reason?: string;\n        };\n        meta?: JsonValue;\n    };\n    \'request/header\': {\n        header: EpochHeader;\n        reason: RequestHeaderReason;\n        startsSeries?: true;\n    };\n    \'request/context\': RequestContext;\n    \'session/end-seed\': {\n   /* …truncated — full shape in source */',
+    declaration: 'export interface SessionEventMap {\n    \'turn/start\': {\n        turn: number;\n    };\n    \'turn/end\': {\n        turn: number;\n        reason: TurnEndReason;\n    };\n    \'step/start\': {\n        turn: number;\n        step: number;\n    };\n    \'step/end\': {\n        turn: number;\n        step: number;\n    };\n    \'user/message\': UserMessage;\n    \'developer/message\': {\n        turn: number;\n        step: number;\n        message: DeveloperMessage;\n        headerSeq?: SessionSeq;\n    };\n    \'system/message\': {\n        turn: number;\n        step: number;\n        message: SystemMessage;\n    };\n    \'assistant/message\': {\n        turn: number;\n        step: number;\n        message: AssistantMessage;\n        stream: AssistantStreamRecord[];\n        usage?: TokenUsage;\n        interrupted?: true;\n    };\n    \'assistant/attempt\': {\n        turn: number;\n        step: number;\n        stream: AssistantStreamRecord[];\n    };\n    \'tool/call\': {\n        turn: number;\n        step: number;\n        callId: ToolCallId;\n        name: string;\n        arguments: string;\n    };\n    \'tool/result\': {\n        turn: number;\n        step: number;\n        message: ToolResultMessage;\n        error?: {\n            name: string;\n            code: string;\n            reason?: string;\n        };\n        meta?: JsonValue;\n    };\n    \'request/header\': {\n        header: EpochHeader;\n        reason: RequestHeaderReason;\n        startsSeries?: true;\n    };\n    \'request/context\': RequestContext;\n    \'request/admission\': {\n  /* …truncated — full shape in source */',
   },
   {
     name: 'SessionEventMetadataFilter',
@@ -13124,7 +13268,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionSelectModelRequest',
-    declaration: 'export interface SessionSelectModelRequest extends ModelSelection {\n    readonly sessionId: SessionId;\n}',
+    declaration: 'export interface SessionSelectModelRequest extends ModelSelection {\n    readonly sessionId: SessionId;\n    readonly persistDefault?: boolean;\n}',
   },
   {
     name: 'SessionSelectModelValue',

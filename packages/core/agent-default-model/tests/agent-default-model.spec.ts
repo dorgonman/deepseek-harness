@@ -3,6 +3,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import LlmRuntime, { LlmAdapter } from '@deepseek-ai/dsh-llm'
 import DefaultModel from '../src/index.ts'
 import { liveConfig } from '../../../settings/settings/tests/live-config.ts'
 
@@ -31,6 +32,31 @@ it('persists complete selections through its owning profile entry', async () => 
   await standalone.plugin(DefaultModel, { provider: 'test', model: 'original' })
   await standalone.agentDefaultModel.saveSelection({ provider: 'test', model: 'ignored' })
   expect(standalone.agentDefaultModel.currentSelection().model).toBe('original')
+})
+
+it('rejects manual Chat and foreground tool defaults through direct settings writes', async () => {
+  const { configurationFixture } = await import('../../../settings/settings/tests/configuration-fixture.ts')
+  const { ctx } = await configurationFixture({ hmr: false })
+  await ctx.plugin(LlmRuntime)
+  ctx.llm.registerAdapter(['manual'], new class extends LlmAdapter {
+    override modelManualChatOnly(): boolean { return true }
+    override stream(): never { throw new Error('unexpected dispatch') }
+  }())
+  ctx.llm.registerAdapter(['foreground'], new class extends LlmAdapter {
+    override modelForegroundTools(): boolean { return true }
+    override stream(): never { throw new Error('unexpected dispatch') }
+  }())
+  const before = ctx.agentDefaultModel.currentSelection()
+  const tools = { provider: 'foreground', model: 'explicit' }
+  await expect(ctx.agentDefaultModel.saveSelection(tools)).rejects.toThrow(/foreground tool/)
+  await expect(ctx.settings.replace('default-model', tools)).rejects.toThrow(/foreground tool/)
+  expect(ctx.agentDefaultModel.currentSelection()).toEqual(before)
+  await expect(ctx.agentDefaultModel.saveSelection({ provider: 'manual', model: 'exact' })).rejects.toThrow(/manual Chat/)
+  await expect(ctx.settings.update('default-model', { provider: 'manual', model: 'exact' })).rejects.toThrow(/manual Chat/)
+  await expect(ctx.settings.replace('default-model', { provider: 'manual', model: 'exact' })).rejects.toThrow(/manual Chat/)
+  await expect(ctx.settings.mutate('default-model', [{ op: 'set', path: ['provider'], value: 'manual' }]))
+    .rejects.toThrow(/manual Chat/)
+  expect(ctx.agentDefaultModel.currentSelection()).toEqual(before)
 })
 
 it('serializes overlapping saves and continues after a rejected write', async () => {

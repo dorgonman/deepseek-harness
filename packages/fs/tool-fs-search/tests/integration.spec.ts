@@ -184,6 +184,14 @@ describe('search tools over the real subprocess service + the packaged rg', () =
       expect(argv).not.toContain('--glob=!**')
     })
 
+    it('resolves slash patterns relative to an explicit non-dot search root', async () => {
+      await mkdir(join(dir, 'sub', 'src'), { recursive: true })
+      await writeFile(join(dir, 'sub', 'src', 'only.ts'), '')
+      const result = await call('glob', { pattern: 'src/*.ts', path: 'sub' }, agent())
+      expect(result.isError).toBe(false)
+      expect(result.value).toEqual({ root: 'sub', paths: [join('sub', 'src', 'only.ts')] })
+    })
+
     it('discovers files in a directory named dash without treating it as stdin', async () => {
       await mkdir(join(dir, '-'))
       await writeFile(join(dir, '-', 'file.ts'), '')
@@ -202,6 +210,10 @@ describe('search tools over the real subprocess service + the packaged rg', () =
       // The prune glob alone never matches root-prefixed paths when rg is
       // rooted at .git; the paired contents glob keeps the exclusion airtight.
       expect(text(await call('glob', { pattern: '*', path: '.git' }, agent()))).toBe('No files found')
+    })
+
+    it('keeps VCS paths excluded when a slash pattern runs inside the requested root', async () => {
+      expect(text(await call('glob', { pattern: '**/*.ts', path: '.git' }, agent()))).toBe('No files found')
     })
 
     it('classifies an invalid glob as SEARCH_INVALID_PATTERN', async () => {

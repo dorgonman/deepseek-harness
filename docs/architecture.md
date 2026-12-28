@@ -116,7 +116,7 @@ After acceptance and `step/start`, the deprecated `agent/request` hook adjusts c
 
 Retries retain their assembly and `ToolStep`; later source changes wait for the next assembly. Surface replacements and image-offload decisions start a new request series; unchanged resume continues it. Each attempt appends the assembly’s `systemUpdates()` writes; at the first attempt after a logged compaction summary, including a retry, they clear retained system additions and replace the initial system node with the captured instructions through ordinary `system/message` events. [Agent-loop](../packages/core/agent-loop/README.md#understand-the-implementation) owns request and retry timing.
 
-The loop sends immutable requests with live cancellation and reuses freeze evidence for frozen identities; [agent-loop](../packages/core/agent-loop/README.md) owns construction and cancellation causes.
+The [loop](../packages/core/agent-loop/README.md) builds immutable requests, preserves live cancellation and its causes, and reuses freeze evidence for frozen identities. [Admission](subsystems/llm-streaming.md#request-admission) precedes dispatch.
 
 Failed steps [record missing tool results](../packages/core/agent-loop/README.md#understand-the-implementation).
 
@@ -151,6 +151,7 @@ New behavior attaches to a documented extension point. Changing the loop itself 
 | Add a model provider | register its adapter on `ctx.llm` |
 | Add a model-facing capability | register on `ctx.tools`; its schema joins prompt assembly |
 | Give one session a different capability set | compose an agent preset; a service row there needs an `isolate` realm |
+| Delegate a Session’s turns to an external agent | `ctx.agents.setTurnOwner(sessionId, owner)` overrides the native loop for subsequent turns until disposal |
 | Add shell execution | register a `ctx.shell` backend; the local one spawns through `ctx.subprocess` |
 | Add persistent terminal execution | register a `ctx.terminals` backend plus `dsh-tool-terminal` |
 | Add a human command | register on `ctx.commands`; it dispatches without a model turn |

@@ -318,6 +318,15 @@ Every adapter MUST obey these, and every consumer may rely on them:
 - **Every provider HTTP request carries the app-attribution header.** Adapters send `attributionHeaders()` (below) - the `User-Agent` baseline - and prove it with a wire-level test.
 - **Replay state is adapter-owned; its split is shared.** A successful `finish` may carry a `ReplayEnvelope`: opaque response-level metadata plus optional per-block entries aligned with the emitted block sequence. The alignment is the harness's vocabulary — when assembly drops a block it drops the entry at the same position, so stored metadata always describes stored content. The loop stores the pruned envelope with the assembled assistant message. On a later request, `LlmRuntime` passes the state only when the historical provider and target provider are currently registered to the exact same adapter instance. That adapter validates the state and owns any cross-model or cross-provider conversion; other adapters receive the provider-neutral content plus provider/model fields without the private state. Durable content stays authoritative: a stored state the reading adapter cannot use degrades that one message to provider-neutral conversion with a diagnostic instead of failing the request.
 
+<a id="request-admission"></a>
+### Request admission
+
+For a priced request, the LLM runtime checks that input tokens, the output allowance and the margin fit the context window. It emits `llm/request-admission` before dispatch. Overflow records a refusal and raises `CONTEXT_WINDOW_EXCEEDED` without sending the generation. An unpriced call without a resident binding can proceed with an `unverified` verdict. For calls tied to a live Session, the Session store appends priced decisions as log-only `request/admission` events with `ignorable: true`.
+
+An auxiliary caller can pass `LlmAttemptId` to `ctx.llm.stream()` to match receipts to an attempt. Hybrid compaction assigns one attempt ID per chunk and reuses it for a transport retry of that chunk. Each decision gets a separate request ID. The KINF resident adapter uses that ID for the accepted generation and separate IDs for counting.
+
+`ctx.llm.observeResident(provider, signal)` returns `undefined` when a registered observer finds no eligible resident. A registered adapter without observation support raises `UNSUPPORTED_OPTION`. On success, `ResidentTarget` identifies the loaded model, context and output limits, and a `ResidentCallBinding`. Observation neither starts inference nor reserves capacity. Pass the binding as `residentBinding`. Dispatch requires exact pricing for the same host and resident generations. A changed binding stops the call. Hybrid compaction does not retry a bound delivery after transport failure. If no resident qualifies, it may select the conversation model before dispatch only with `residentFallback: conversation`.
+
 ## `ResolvedRetryPolicy`
 
 Retry configuration resolves before route registration into an immutable discriminated union. Normal mode carries `mode: 'normal'`, finite `maxRetries`, `retryableCodes`, and required `initialDelayMs`, `maxDelayMs`, and `jitterRatio`; always mode carries `mode: 'always'` and the same required backoff fields without a finite maximum. Omitting a provider policy uses the normal default of five retries. Layered settings may retain normal-only `maxRetries` or `retryableCodes` after switching to always mode; the resolver ignores those inactive fields and captures the pure always policy. `LlmRuntime.providerRetryPolicy(provider)` returns the registered value, and `llmRetryPolicyOf(stream)` returns the value captured from the serving registration after the call selects it, so later route disposal or replacement cannot change an in-flight failure's recovery policy. The [generated config catalog](../config-catalog.md) lists the optional input fields.
@@ -484,6 +493,11 @@ interface LlmProviderInfo {
   id: string
   /** Human-readable provider name for selectors and diagnostics. */
   name: string
+  /** Presentation only. Shortcuts refer to canonical IDs in this provider's complete catalog. */
+  picker?: {
+    catalogLabel: string
+    groups: { label: string; models: string[] }[]
+  }
 }
 ```
 
@@ -565,6 +579,66 @@ interface LlmModelBadge {
 ```
 
 ```ts type-equiv
+/** Native decode and the observed output span have different denominators. */
+interface ModelLatencySample {
+  readonly firstMs: number
+  readonly wallMs: number
+  readonly queueMs: number
+  readonly prefillTps?: number
+  readonly decodeTps?: number
+  readonly outputSpanTps?: number
+}
+```
+
+```ts type-equiv
+/** Conditions shared by comparable deployment measurements. */
+interface ModelWorkload {
+  readonly date: string
+  readonly samples: number
+  readonly inputTokens: number
+  readonly outputTokens: number
+}
+```
+
+```ts type-equiv
+/** Reference measurements for a registered node and one exact deployment. */
+interface ModelPerformance {
+  readonly node: string
+  readonly runtime: string
+  readonly short?: ModelWorkload & {
+    readonly cold: ModelLatencySample
+    readonly warm: ModelLatencySample
+  }
+  readonly agent?: ModelWorkload & {
+    readonly queueMs: number
+    readonly prefillTps: number
+    readonly decodeTps: number
+    readonly turnMs: number
+  }
+}
+```
+
+```ts type-equiv
+/** The Session resource used to look up an active provider request. */
+type LlmProgressSessionId = Branded<'SessionId'>
+```
+
+```ts type-equiv
+/** Ephemeral display data for the caller's generation. No peer identities or transcript entries. */
+type ModelRequestProgress =
+  | { readonly phase: 'assigning' | 'unavailable' }
+  | {
+    readonly phase: 'queued' | 'waiting_for_tools' | 'handover' | 'loading' | 'processing' | 'generating'
+    readonly node: string
+    readonly model: string
+    readonly requestsAhead?: number
+    readonly active?: number
+    readonly estimatedWaitMs?: number
+    readonly performance?: ModelPerformance
+  }
+```
+
+```ts type-equiv
 /** One adapter-discovered model; catalog membership is advisory, not request validation. */
 interface LlmModelInfo {
   /** Provider route that owns this model entry. */
@@ -582,6 +656,10 @@ interface LlmModelInfo {
    * omits it, and no model request or Session event carries it.
    */
   badge?: LlmModelBadge
+  /** Optional deployment comparisons for the model selector only. */
+  performance?: ModelPerformance
+  /** Placement will be resolved by the provider after submission. */
+  automaticPlacement?: boolean
 }
 ```
 
@@ -630,10 +708,26 @@ interface LlmModelReasoningInfo {
 ```ts type-equiv
 /** Exact-route model metadata resolved by its owning adapter. */
 interface LlmResolvedModelInfo extends LlmModelInfo {
+  /** Whether requests may declare native tools; omission preserves normal tool admission. */
+  nativeTools?: boolean
+  /** Reject non-text input before projecting files or images; omission preserves normal projection. */
+  inputProjectionPolicy?: 'reject'
+  /**
+   * Adapter-owned request protocol when the route is not ordinary chat.
+   * Callers that need generated text, such as compaction summarization, must
+   * reject a non-chat protocol instead of accepting its structured readout.
+   */
+  requestProtocol?: 'kinf-decision-v1'
   /** Provider-owned context capacity when known. */
   context?: LlmModelContext
   /** Adapter-configured per-request output cap materialized when callers omit one. */
   defaultMaxTokens?: number
+  /**
+   * Output cap the adapter's transport applies when the request omits one.
+   * Callers can reserve this allowance separately from a deployment's
+   * configured default. It does not materialize a request control.
+   */
+  transportMaxTokens?: number
   /** Adapter-owned selectable reasoning levels when exposed. */
   reasoning?: LlmModelReasoningInfo
   /** Declared mid-conversation system prompt handling; absent means only a leading system message is read. */
@@ -644,6 +738,8 @@ interface LlmResolvedModelInfo extends LlmModelInfo {
 ```
 
 Auxiliary callers can provide user content without a durable identity or source. Existing `Message[]` histories remain valid request inputs. Session writes, Agent delivery, and recorded title requests continue to require durable messages.
+
+With `nativeTools: false`, dispatch rejects nonempty [tool declarations](tools.md) with `UNSUPPORTED_OPTION`. With `inputProjectionPolicy: 'reject'`, a file or image in message content causes `UNSUPPORTED_CONTENT` before projection. Omitting these fields leaves the ordinary tool and input rules in effect.
 
 ```ts type-equiv
 /** User input for one LLM request; it has no durable Session identity or source. */
@@ -699,6 +795,11 @@ interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {
   toolHistory?: ToolHistory
   temperature?: number
   maxTokens?: number
+  /**
+   * Immutable resident dispatch identity when the caller selected a loaded
+   * resident deployment. A transport without resident support must refuse it.
+   */
+  residentBinding?: ResidentCallBinding
   /**
    * Stop sequences: generation halts as soon as the model produces any one of
    * these strings (adapters map to the provider's stop field, e.g. OpenAI
@@ -936,6 +1037,20 @@ interface PreparedLlmCall {
  */
 declare abstract class LlmAdapter {
   /**
+   * Read progress only when this adapter owns an active request for the Session.
+   * @param sessionId - authenticated Session identity.
+   * @param signal - cancellation of the observation alone.
+   * @returns undefined when idle, or one optional live reading.
+   */
+  requestProgress?(sessionId: LlmProgressSessionId, signal: AbortSignal): Promise<ModelRequestProgress | null> | undefined;
+  /**
+   * Observe a loaded text route without starting inference or changing residency.
+   * @param provider - a registered resident-only route.
+   * @param signal - optional cancellation signal for the passive observation.
+   * @returns the exact eligible deployment, or `undefined` when none is available.
+   */
+  observeResident?(provider: string, signal?: AbortSignal): Promise<ResidentTarget | undefined>;
+  /**
    * Describe one provider route owned by this adapter.
    * @param provider - a route passed to `registerAdapter()` for this instance.
    * @returns detached display metadata whose id must equal `provider`.
@@ -975,6 +1090,27 @@ declare abstract class LlmAdapter {
    * @returns discoverable models in adapter-preferred order.
    */
   listModels(_provider: string): Promise<readonly LlmModelInfo[]>;
+  /**
+   * Identify a catalog-only model synchronously, without credential lookup or I/O.
+   * @param _provider - registered route.
+   * @param _model - exact model id.
+   * @returns the deployment's pending reason, or undefined without a pending declaration.
+   */
+  modelPendingReason(_provider: string, _model: string): string | undefined;
+  /**
+   * Identify models limited to an explicit, tool-free Session selection.
+   * @param _provider - registered route.
+   * @param _model - exact model id.
+   * @returns whether automatic use and default persistence are forbidden.
+   */
+  modelManualChatOnly(_provider: string, _model: string): boolean;
+  /**
+   * Identify tools-capable models that need an explicit owner turn.
+   * @param _provider - registered route.
+   * @param _model - exact model id.
+   * @returns whether background requests and defaults are forbidden.
+   */
+  modelForegroundTools(_provider: string, _model: string): boolean;
   /**
    * Resolve all metadata available for one exact model. This query is
    * independent of the advisory catalog and does not validate request routing.
@@ -1121,6 +1257,14 @@ registerAdapter(providers: string[], adapter: LlmAdapter): AdapterRegistrationHa
 @Remote listProviders(): LlmProviderInfo[]
 
 /**
+ * Query the active adapter without starting a generation or opening a Session.
+ * @param sessionId - Session resource checked by the Remote gateway.
+ * @param signal - caller lifetime of this passive read.
+ * @returns one current reading, or null when no provider is reporting.
+ */
+@Remote async requestProgress(sessionId: LlmProgressSessionId, signal: AbortSignal): Promise<ModelRequestProgress | null>
+
+/**
  * Declare provider routes an adapter plugin can activate through
  * configuration. Registration is all-or-nothing: an empty list, invalid
  * entry, or a provider already declared by any registration throws
@@ -1225,6 +1369,30 @@ async listModels(provider: string): Promise<LlmModelInfo[]>
 async isModelInCatalog(provider: string, model: string): Promise<boolean>
 
 /**
+ * Check for an explicit pending declaration before queuing work. Other route checks stay with dispatch.
+ * @param provider - selected provider route.
+ * @param model - selected model id.
+ * @returns a pending reason, or undefined for undeclared and non-pending routes.
+ */
+modelPendingReason(provider: string, model: string): string | undefined
+
+/**
+ * Read the current manual Chat restriction synchronously before changing a default or queuing input.
+ * @param provider - registered route.
+ * @param model - exact model id.
+ * @returns whether the adapter requires an explicit Chat-only selection.
+ */
+modelManualChatOnly(provider: string, model: string): boolean
+
+/**
+ * Read the foreground tool policy before queuing input or saving a default.
+ * @param provider - registered route.
+ * @param model - exact model id.
+ * @returns whether the model requires selection by the Session owner.
+ */
+modelForegroundTools(provider: string, model: string): boolean
+
+/**
  * Resolve and validate all metadata from the adapter that owns one exact
  * route. The result is detached from adapter-owned objects; catalog
  * membership remains advisory and does not control request routing.
@@ -1262,6 +1430,14 @@ async resolveCallConfig(config: LlmCallConfig, signal?: AbortSignal): Promise<Ll
 async prepareCall( config: LlmCallConfig, signal?: AbortSignal, configure?: ConfigureCall, ): Promise<PreparedLlmCall>
 
 /**
+ * Observe the registered route without falling back to ordinary model discovery.
+ * @param provider - a configured resident-only adapter route.
+ * @param signal - caller cancellation.
+ * @returns the exact ready deployment, or no eligible resident.
+ */
+async observeResident(provider: string, signal?: AbortSignal): Promise<ResidentTarget | undefined>
+
+/**
  * Stream one model call as raw chunks (token-level deltas). Replay state is
  * retained only when the same adapter instance owns its historical provider
  * and the target provider. Final adapter selection remains fixed through
@@ -1270,9 +1446,10 @@ async prepareCall( config: LlmCallConfig, signal?: AbortSignal, configure?: Conf
  * finish chunks; middleware, nested-call, cleanup, and consumer failures
  * remain thrown.
  * @param options - the full request; `options.provider` selects the adapter.
+ * @param attemptId - optional auxiliary attempt that owns this dispatch.
  * @returns the chunk stream, possibly wrapped by `llm/stream` listeners.
  */
-stream(options: GenerateOptions): AsyncIterable<StreamChunk>
+stream(options: GenerateOptions, attemptId?: LlmAttemptId): AsyncIterable<StreamChunk>
 ```
 
 Types: [FileAttachmentRef](attachment.md) · [ImageAttachmentRef](attachment.md) · [ImageRequestTarget](attachment.md)
@@ -1343,6 +1520,23 @@ The provider topology changed: an adapter registered or unregistered routes, or 
 
 Source: [`packages/llm/llm/src/types.ts`](../../packages/llm/llm/src/types.ts)
 
+<a id="llmmanual-chat--bail"></a>
+
+#### `llm/manual-chat` — bail
+
+Consume permission for one explicit foreground model step. Missing permission denies dispatch.
+
+```ts cordis-catalog
+/**
+ * Consume permission for one explicit foreground model step. Missing permission denies dispatch.
+ * @param options - exact Session, route and turn signal about to reach the provider.
+ * @mode bail
+ */
+'llm/manual-chat'(options: GenerateOptions): boolean | undefined
+```
+
+Source: [`packages/llm/llm/src/index.ts`](../../packages/llm/llm/src/index.ts)
+
 <a id="llmmodels-updated--emit"></a>
 
 #### `llm/models-updated` — emit
@@ -1359,6 +1553,23 @@ A provider's advertised models or display metadata changed; consumers reload `li
 ```
 
 Source: [`packages/llm/llm/src/types.ts`](../../packages/llm/llm/src/types.ts)
+
+<a id="llmrequest-admission--emit"></a>
+
+#### `llm/request-admission` — emit
+
+Admission decision at the final adapter boundary.
+
+```ts cordis-catalog
+/**
+ * Admission decision at the final adapter boundary.
+ * @param receipt - token counts and route identity, with no request body.
+ * @mode emit
+ */
+'llm/request-admission'(receipt: LlmRequestAdmission): void
+```
+
+Source: [`packages/llm/llm/src/index.ts`](../../packages/llm/llm/src/index.ts)
 
 <a id="llmstream--waterfall"></a>
 

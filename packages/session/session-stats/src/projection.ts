@@ -4,9 +4,9 @@
  * with empty content can still report usage.
  *
  * Model time spans step/start to assistant/message, including interrupted
- * replies. The first non-empty delta survives an in-step retry. Decode time
- * runs from that delta to the message on steps reporting output tokens.
- * Tool time pairs tool/call and tool/result by callId.
+ * replies. Output speed includes that entire interval for steps reporting
+ * usage. The first non-empty delta survives an in-step retry and determines
+ * first-token latency independently. Tool time pairs calls and results by ID.
  *
  * @module @deepseek-ai/dsh-session-stats/projection
  */
@@ -30,7 +30,7 @@ interface SessionStatsTotals {
   ttftMs: number
   /** Steps carrying a recorded first token. */
   ttftSteps: number
-  /** Summed decode wall time over usage-reporting steps, ms. */
+  /** Full model-phase wall time over usage-reporting steps with positive finite duration, ms. */
   decodeMs: number
   /** Summed provider output tokens over the same steps. */
   decodeTokens: number
@@ -93,7 +93,7 @@ function usageOutputTokens(usage: unknown): number | null {
 /** The `sessionStats` unit registered on `ctx.sessionProjections` (exported for the unit spec). */
 export const sessionStatsProjectionDefinition = {
   key: 'sessionStats',
-  stateVersion: 1,
+  stateVersion: 2,
   stateSchema: sessionStatsStateSchema,
   init: () => ({
     turns: 0,
@@ -127,21 +127,23 @@ export const sessionStatsProjectionDefinition = {
         const open = state.openStep
         if (open === null || open.turn !== event.data.turn || open.step !== event.data.step) return state
         const firstToken = open.firstTokenTime ?? assistantStreamFirstTokenTime(event.data.stream) ?? null
+        const elapsedMs = event.time - open.startTime
+        const modelMs = Number.isFinite(elapsedMs) && elapsedMs > 0 ? elapsedMs : 0
         // One assembled message per step: closing the boundary means a
         // defensive duplicate cannot accrue twice.
         const next: SessionStatsState = {
           ...state,
-          llmMs: state.llmMs + Math.max(0, event.time - open.startTime),
+          llmMs: state.llmMs + modelMs,
           openStep: null,
+        }
+        const outputTokens = usageOutputTokens(event.data.usage)
+        if (outputTokens !== null && modelMs > 0) {
+          next.decodeMs += modelMs
+          next.decodeTokens += outputTokens
         }
         if (firstToken !== null) {
           next.ttftMs += Math.max(0, firstToken - open.startTime)
           next.ttftSteps += 1
-          const outputTokens = usageOutputTokens(event.data.usage)
-          if (outputTokens !== null) {
-            next.decodeMs += Math.max(0, event.time - firstToken)
-            next.decodeTokens += outputTokens
-          }
         }
         return next
       }

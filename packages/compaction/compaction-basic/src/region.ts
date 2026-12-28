@@ -18,7 +18,7 @@ import {
 } from '@deepseek-ai/dsh-compaction'
 import type { CompactionResult } from '@deepseek-ai/dsh-compaction'
 import type { CommandId } from '@deepseek-ai/dsh-commands/types'
-import { CONTEXT_WINDOW_EXCEEDED_CODE, LlmError, createUserMessage, errorChain, freezeMessage } from '@deepseek-ai/dsh-llm'
+import { CONTEXT_WINDOW_EXCEEDED_CODE, HarnessError, LlmError, createUserMessage, errorChain, freezeMessage } from '@deepseek-ai/dsh-llm'
 import type { ContentBlock, Message, ToolResultMessage, UserMessage } from '@deepseek-ai/dsh-llm'
 import type { TokenMeasurement, TokenMeter } from '@deepseek-ai/dsh-token-meter'
 import { estimateToolsTokens } from '@deepseek-ai/dsh-token-meter/estimate'
@@ -30,6 +30,7 @@ import { frameSummary, OMISSION_NOTE, OMISSION_NOTE_TOKENS, SummaryTooLargeError
 import type { SummarizationInput, SummaryResult } from './summarizer.ts'
 import type { ToolResultLimits } from './types.ts'
 interface RegionDependencies {
+  readonly chunked: boolean
   readonly meter: TokenMeter
   readonly fileText: FileText
   summarize(input: SummarizationInput, agent: Agent, signal?: AbortSignal): Promise<SummaryResult>
@@ -471,7 +472,7 @@ function prepareCompaction(
   const fixedTokens = toolsTokens + (systemHead(session, head.seq) === undefined ? 0 : head.tokens)
   const inputScale = previous.inputScale
     ?? Math.max(1, measurement.totalTokens / (toolsTokens + measurement.surfaceTokens))
-  const replay = buildSummarizationInput(session, inputSeqs, shortened)
+  const replay = buildSummarizationInput(session, inputSeqs, shortened, dependencies.chunked)
   const regionAt = replay.messages[0]?.role === 'system' ? 1 : 0
   const noted = omittedSeqs.length > 0 && replay.messages[regionAt]?.role !== 'user'
   return {
@@ -586,6 +587,16 @@ function withOldestOmitted(
   )
 }
 
+/** A complete checkpoint that does not reduce the price of the selected span. */
+export class NonShrinkingSummaryError extends HarnessError {
+  constructor(framed: number, shadowed: number) {
+    super(
+      `summary is not smaller than the shadowed content (${framed} estimated framed tokens >= ${shadowed})`,
+      'COMPACTION_NOT_SMALLER',
+    )
+  }
+}
+
 /**
  * Run the summarizer and frame its replacement checkpoint. The checkpoint
  * quotes recent dialogue of the span only while that keeps it below both the
@@ -611,6 +622,8 @@ async function summarizeCompaction(
     } catch (error: unknown) {
       if (signal?.aborted === true) throw error
       assertStable(dependencies, agent.session, prepared)
+      // Re-entering Hybrid would renew its split budget and could select a different resident.
+      if (dependencies.chunked) throw error
       if (dependencies.recover(error, agent, prepared.inputSeqs, signal)) {
         prepared = prepareCompaction(dependencies, agent.session,
           validateSurfaceRegion(agent.session, prepared.start, prepared.end), prepared)
@@ -634,10 +647,19 @@ async function summarizeCompaction(
     }
   }
   const source = compactCheckpointSource(compactionId, options.sourceCommandId)
-  const frame = (recent?: string): UserMessage => createUserMessage({
-    content: frameSummary(summaryResult.summary, recent, options),
+  const limitTokens = Math.min(
+    prepared.shadowedRouteTokenCount,
+    options.checkpointLimitTokens ?? Number.POSITIVE_INFINITY,
+  )
+  let summary = summaryResult.summary
+  const frame = (recent?: string, blocks = summary): UserMessage => createUserMessage({
+    content: frameSummary(blocks, recent, options),
     source,
   })
+  if (summaryResult.toolIndex !== undefined) {
+    const indexed = [...summary, { type: 'text' as const, text: summaryResult.toolIndex }]
+    if (dependencies.meter.estimateMessage(frame(undefined, indexed)) < limitTokens) summary = indexed
+  }
   const replaced = buildSummarizationInput(agent.session, prepared.shadowedSeqs).messages
   const quote = (budgetTokens: number): string | undefined => recentMessages(
     replaced,
@@ -653,10 +675,6 @@ async function summarizeCompaction(
   // price; comparing it against the span's route price asks the real
   // question — does the replacement lower the next request's pressure.
   let framedSummaryTokenCount = dependencies.meter.estimateMessage(checkpointMessage)
-  const limitTokens = Math.min(
-    prepared.shadowedRouteTokenCount,
-    options.checkpointLimitTokens ?? Number.POSITIVE_INFINITY,
-  )
   if (recent !== undefined && framedSummaryTokenCount >= limitTokens) {
     checkpointMessage = frame()
     framedSummaryTokenCount = dependencies.meter.estimateMessage(checkpointMessage)
@@ -672,13 +690,12 @@ async function summarizeCompaction(
     }
   }
   if (framedSummaryTokenCount >= prepared.shadowedRouteTokenCount) {
-    throw new Error(
-      `summary is not smaller than the shadowed content (${framedSummaryTokenCount} estimated framed tokens >= ${prepared.shadowedRouteTokenCount})`,
-    )
+    throw new NonShrinkingSummaryError(framedSummaryTokenCount, prepared.shadowedRouteTokenCount)
   }
   return {
     ...prepared,
     ...summaryResult,
+    summary,
     checkpointMessage,
   }
 }
@@ -799,25 +816,38 @@ function completeCompaction(
  * message, contributes no leading system message.
  * @param session - session supplying the surface head, request header, and per-node projection.
  * @param shadowedSeqs - the surface-node seqs, in order, being compacted.
+ * @param shortened - optional replacements for the one-shot summary request.
+ * @param chunked - include source positions for the Hybrid tool projection.
  * @returns the replayed conversation prefix to condense.
  */
 function buildSummarizationInput(
   session: Session,
   shadowedSeqs: readonly SessionSeq[],
   shortened?: ReadonlyMap<SessionSeq, ToolResultMessage>,
-): Pick<SummarizationInput, 'tools'> & { readonly messages: readonly Message[] } {
+  chunked = false,
+): Pick<SummarizationInput, 'tools' | 'origins' | 'shadowedSeqs'> & { readonly messages: readonly Message[] } {
   const header = session.requestHeader()
   // shadowedSeqs are current surface seqs, so the surface has a node 0.
   // oxlint-disable-next-line typescript/no-non-null-assertion
   const head = systemHead(session, session.surface.nodes[0]!)
   const system = head === undefined ? null : session.deriveEventMessage(head)
-  const regionMessages = shadowedSeqs
-    // shadowedSeqs are current surface seqs, so each is a valid log index.
-    // Existing Session history read; migration deferred.
-    // oxlint-disable-next-line typescript/no-non-null-assertion, typescript/no-deprecated
-    .map(seq => shortened?.get(seq) ?? session.deriveEventMessage(session.eventAt(seq)!))
-    .filter((message): message is Message => message !== null)
+  const origins = chunked ? new Map<Message, { turn: number; step: number; seq: SessionSeq }>() : undefined
+  const regionMessages: Message[] = []
+  for (const seq of shadowedSeqs) {
+    const event = surfaceEvent(session, seq)
+    const message = shortened?.get(seq) ?? session.deriveEventMessage(event)
+    if (message === null) continue
+    regionMessages.push(message)
+    if (!origins) continue
+    if ((event.type === 'assistant/message' && !event.data.interrupted) || event.type === 'tool/result') {
+      const op = event.surfaceOp
+      const original = event.type === 'tool/result' && op !== 'append' && op.startSeq === op.endSeq
+        && event.sourceEventSeqs?.length === 1 && event.sourceEventSeqs[0] === op.startSeq
+      origins.set(message, { turn: event.data.turn, step: event.data.step, seq: original ? op.startSeq : seq })
+    }
+  }
   return {
+    ...origins === undefined ? {} : { origins, shadowedSeqs },
     ...header?.tools === undefined ? {} : { tools: header.tools },
     messages: system === null ? regionMessages : [system, ...regionMessages],
   }

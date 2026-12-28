@@ -25,7 +25,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, posix, resolve, win32 } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { Page } from 'playwright'
 import { expect } from 'vitest'
@@ -1257,6 +1257,85 @@ export function normalizeWebSessionVolatiles(log: string, workspaceCwd?: string,
   }).join('\n')
 }
 
+const attachmentFixtureRoot = '{{harnessHome}}/attachments/'
+
+function mapAttachmentFields(log: string, mapPath: (path: string) => string): string {
+  if (!log.includes('attachments')) return log
+  const reads = new Set<string>()
+  const mapArguments = (args: string) =>
+    args.replace(/("file_path"\s*:\s*)("(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9A-Fa-f]{4}))*")/gu,
+      (original, field: string, encoded: string) => {
+        const path: unknown = JSON.parse(encoded)
+        if (typeof path !== 'string') throw new TypeError('Expected a JSON string for file_path')
+        const mapped = mapPath(path)
+        return mapped === path ? original : field + JSON.stringify(mapped)
+      })
+  const mapReadBlock = (block: SessionEvent<'assistant/message'>['data']['message']['content'][number]) =>
+    block.type === 'tool-call' && block.name === 'read' ? { ...block, arguments: mapArguments(block.arguments) } : block
+
+  return log.split(/\r?\n/u).map((line) => {
+    if (line.trim() === '') return line
+    const event = JSON.parse(line) as SessionEvent
+    if (event.type === 'assistant/message') {
+      const { message, stream } = event.data
+      const content = message.content.map(mapReadBlock)
+      const mappedStream = stream.map(record => record.type === 'chunk' && record.chunk.type === 'block-end'
+        && record.chunk.block.type === 'tool-call' && record.chunk.block.name === 'read'
+        ? { ...record, chunk: { ...record.chunk, block: mapReadBlock(record.chunk.block) } }
+        : record)
+      return JSON.stringify({ ...event, data: { ...event.data, message: { ...message, content }, stream: mappedStream } })
+    }
+    if (event.type === 'tool/call' && event.data.name === 'read') {
+      const args = mapArguments(event.data.arguments)
+      if (args === event.data.arguments) return line
+      reads.add(event.data.callId)
+      return JSON.stringify({ ...event, data: { ...event.data, arguments: args } })
+    }
+    if (event.type === 'tool/result' && reads.delete(event.data.message.source.callId)) {
+      const { message, meta } = event.data
+      const content = message.content.map((block, index) => index === 0 && block.type === 'text'
+        ? { ...block, text: block.text.replace(/^<path>([^<\r\n]+)<\/path>/u, (_original, path: string) => '<path>' + mapPath(path) + '</path>') }
+        : block)
+      const mappedMeta = meta !== null && typeof meta === 'object' && !Array.isArray(meta) && typeof meta.path === 'string'
+        ? { ...meta, path: mapPath(meta.path) }
+        : meta
+      return JSON.stringify({ ...event, data: { ...event.data, message: { ...message, content }, meta: mappedMeta } })
+    }
+    return line
+  }).join('\n')
+}
+
+/**
+ * Bind only the owned attachment paths in the expected fixture to this Web run.
+ * Nested read arguments retain their recorded JSON framing.
+ * @param log - Expected Session fixture with a harness-home binding.
+ * @param harnessHome - Absolute home of the isolated Web scaffold.
+ * @returns The expected Session with native attachment paths.
+ */
+export function bindWebFixtureAttachmentHome(log: string, harnessHome: string): string {
+  if (!log.includes(attachmentFixtureRoot)) return log
+  const path = /^(?:[A-Za-z]:[\\/]|\\\\)/u.test(harnessHome) ? win32 : posix
+  return mapAttachmentFields(log, value => value.startsWith(attachmentFixtureRoot)
+    ? path.join(harnessHome, 'attachments', value.slice(attachmentFixtureRoot.length))
+    : value)
+}
+
+/**
+ * Capture only attachment paths rooted in this isolated Web run's home.
+ * @param log - Actual Session captured for an owned fixture.
+ * @param harnessHome - Absolute home of the isolated Web scaffold.
+ * @returns The fixture with stable attachment home references.
+ */
+export function captureWebFixtureAttachmentHome(log: string, harnessHome: string): string {
+  const root = harnessHome.replaceAll('\\', '/') + '/attachments/'
+  return mapAttachmentFields(log, (value) => {
+    const forward = value.replaceAll('\\', '/')
+    return forward.startsWith(root)
+      ? attachmentFixtureRoot + forward.slice(root.length)
+      : value
+  })
+}
+
 function stableSessionFixture(
   session: Session,
   existing: string,
@@ -1264,7 +1343,7 @@ function stableSessionFixture(
   harnessHome: string,
 ): string {
   const prepared = prepareSessionSnapshotFixtureForComparison(
-    normalizeWebSessionVolatiles(rawSessionLog(session), workspaceCwd),
+    normalizeWebSessionVolatiles(captureWebFixtureAttachmentHome(rawSessionLog(session), harnessHome), workspaceCwd),
   )
   const stabilized = existing === ''
     ? prepared
@@ -1323,7 +1402,8 @@ async function assertReplaySession(
   }
   const actualSnapshot = normalizeSessionSnapshots([normalizeWebSessionVolatiles(actual)], actualContext)[0]
     ?.split(harnessHome).join('{{harnessHome}}')
-  const expectedSnapshot = normalizeSessionSnapshots([normalizeWebSessionVolatiles(expected)], expectedContext)[0]
+  const bound = bindWebFixtureAttachmentHome(expected, harnessHome)
+  const expectedSnapshot = normalizeSessionSnapshots([normalizeWebSessionVolatiles(bound)], expectedContext)[0]
     ?.split(harnessHome).join('{{harnessHome}}')
   expect(actualSnapshot, `${fixturePath}: persisted replay`).toBe(expectedSnapshot)
 
@@ -1700,10 +1780,17 @@ export async function readPersistedEvents(scaffold: WebScaffold, id: SessionId):
 const ARIA_AGE =
   /(?:\b(?:now|\d+min|\d+m ago|\d+h(?: ago)?|\d+d(?: ago)?|\d+mo(?: ago)?|\d+y(?: ago)?)|刚刚|\d+分钟前?|\d+小时前?|\d+天前?|\d+个月前?|\d+年前?)(?="|$)/gm
 
-function normalizeAria(snapshot: string, workspaceCwd: string, age: boolean): string {
+/**
+ * Replace volatile accessibility text while preserving the recorded UI.
+ * @param snapshot - ARIA output for the selected region.
+ * @param workspaceCwd - Absolute path of the scaffold workspace.
+ * @param age - Whether to replace relative ages in the region.
+ * @returns Stable ARIA text for comparison.
+ */
+export function normalizeAria(snapshot: string, workspaceCwd: string, age: boolean): string {
   // The session heading renders the workspace's basename, not the full
   // path, so both spellings must collapse to the token.
-  const base = workspaceCwd.split('/').pop()!
+  const base = win32.basename(workspaceCwd) || workspaceCwd
   return (age ? snapshot.replace(ARIA_AGE, '{{age}}') : snapshot)
     .split(workspaceCwd).join('{{cwd}}')
     .split(base).join('{{workspace}}')

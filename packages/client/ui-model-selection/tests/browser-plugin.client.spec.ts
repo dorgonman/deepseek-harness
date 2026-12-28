@@ -23,6 +23,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm/types'
 import type { CommandContribution, PopupSelectSpec, SelectOption } from '@deepseek-ai/dsh-client-commands/client'
 import type { SubagentAddress, SubagentSelectModelRequest } from '@deepseek-ai/dsh-subagent/client'
+import type { ModelProviderGroup } from '@deepseek-ai/dsh-api-settings-controller/types'
 import type { ModelSelectInjected } from '../src/client/slots.ts'
 import { apply, inject } from '../src/client/index.ts'
 import { zh } from '../src/client/locales.ts'
@@ -82,7 +83,7 @@ async function bench(locale: 'zh' | 'en' = 'zh') {
   // Whether the Host advertises available models for the current route.
   let routable = true
   let catalogFailure = false
-  let groups = GROUPS
+  let groups: readonly ModelProviderGroup[] = GROUPS
   let selectionFailure: RemoteError<'session/writer-held'> | undefined
   const acceptSelection = async (payload: Pick<SessionSelectModelRequest, 'provider' | 'model' | 'reasoningEffort'>) => {
     if (selectionFailure !== undefined) return Promise.resolve({ ok: false as const, error: selectionFailure })
@@ -228,7 +229,7 @@ async function bench(locale: 'zh' | 'en' = 'zh') {
       addressed.set(id, { parentSessionId: sid('parent'), childSessionId: id, mode })
     },
     lastSelection: () => lastSelection,
-    setGroups: (next: typeof GROUPS) => { groups = next },
+    setGroups: (next: readonly ModelProviderGroup[]) => { groups = next },
     setCatalogFailure: (next: boolean) => { catalogFailure = next },
     setRoutable: (next: boolean) => { routable = next },
     blockOf: (key: string) => blocks.get(sid(key)),
@@ -238,6 +239,43 @@ async function bench(locale: 'zh' | 'en' = 'zh') {
 const projection = (id: string) => ({ sessionId: sid(id) })
 
 describe('ui-model-selection dual entry', () => {
+  it('checks the live preset per session and carries actionable holds through the model command', async () => {
+    const b = await bench('en')
+    try {
+      const plain = { id: 'other', name: 'Local', models: [
+        { id: 'manual', name: 'Manual', manualChatOnly: true },
+        { id: 'held', name: 'Held', manualChatOnly: true, pendingReason: 'Verify the device first.' },
+      ] }
+      b.setGroups([...GROUPS, plain])
+      b.remote.emit('llm/adapters-updated', [])
+      const first = b.mint('standard', true)
+      const other = b.mint('chat')
+      other.projection.apply('agentPreset', 'chat-only', SessionSeq(0))
+      const input = projection('standard')
+      const chat = projection('chat')
+      const offers = await b.popup().options(input, new AbortController().signal)
+      const manual = offers.find(o => o.label === 'Manual')!
+      const held = offers.find(o => o.label === 'Held')!
+      expect(manual.detail).toContain('Chat only')
+      expect(held.detail).toBe('Verify the device first.')
+      await expect(b.popup().onSelect(manual, input)).rejects.toThrow('Chat only')
+      await expect(b.popup().onSelect(held, chat)).rejects.toThrow('Verify the device first.')
+      expect(b.calls.select).toBe(0)
+      await b.popup().onSelect(manual, chat)
+      first.projection.apply('agentPreset', 'chat-only', SessionSeq(1))
+      await b.popup().onSelect(manual, input)
+      first.projection.apply('agentPreset', 'standard', SessionSeq(2))
+      await expect(b.popup().onSelect(manual, input)).rejects.toThrow('Chat only')
+      const face = b.seat().inject!(sid('standard'))
+      await expect(face.select({ provider: 'other', model: 'manual' })).resolves.toMatchObject({
+        ok: false, error: { code: 'session/manual-chat-required' },
+      })
+      expect(b.calls.select).toBe(2)
+    } finally {
+      await b.ctx.fiber.dispose()
+    }
+  })
+
   it('carries writer contention to the model seat and localizes the command failure', async () => {
     const b = await bench()
     b.mint('owned')
@@ -297,6 +335,87 @@ describe('ui-model-selection dual entry', () => {
     expect(b.popup().searchLabels?.()).toEqual(locale === 'zh'
       ? { placeholder: '搜索模型…', empty: '暂无可用模型', noResults: '没有匹配的模型。' }
       : { placeholder: 'Search models…', empty: 'No models available.', noResults: 'No matching models.' })
+  })
+
+  it('keeps foreground routes out of subagent selection and offers only unrestricted models to auxiliary tasks', async () => {
+    const b = await bench('en')
+    try {
+      const local = {
+        id: 'local', name: 'Local', picker: { catalogLabel: 'Full', groups: [{ label: 'Quick', models: ['tools'] }] },
+        models: [
+          { id: 'tools', name: 'Tools', foregroundTools: true },
+          { id: 'manual', name: 'Manual', manualChatOnly: true },
+          { id: 'held', name: 'Offline', pendingReason: 'Offline' },
+          { id: 'ordinary', name: 'Ordinary' },
+        ],
+      }
+      b.setGroups([local])
+      b.remote.emit('llm/adapters-updated', [])
+      b.mint('child')
+      b.address(sid('child'))
+      const child = projection('child')
+      const rows = await b.popup().options(child, new AbortController().signal)
+      const entry = rows.find(row => row.label === 'Tools')!
+      expect(entry.detail).toContain('main conversation')
+      await expect(b.popup().onSelect(entry, child)).rejects.toThrow('main conversation')
+      expect(b.calls.childSelect).toBe(0)
+      const settings = b.ctx.modelDirectories.pickerGroups([local])
+      expect(settings).toHaveLength(1)
+      expect(settings[0]?.models.map(model => model.id)).toEqual(['ordinary'])
+      expect(local.models).toHaveLength(4)
+    } finally {
+      await b.ctx.fiber.dispose()
+    }
+  })
+
+  it('renews a foreground choice without replacing its implicit effort with an explicit default', async () => {
+    const b = await bench('en')
+    try {
+      const selection = { provider: 'local', model: 'tools' }
+      b.setGroups([{
+        id: selection.provider, name: 'Local',
+        models: [{ id: selection.model, name: 'Tools', foregroundTools: true,
+          reasoning: { defaultEffort: 'low', efforts: [{ id: 'low', name: 'Low' }] } }],
+      }])
+      b.remote.emit('llm/adapters-updated', [])
+      b.mint('active')
+      b.setProjected(sid('active'), { lastUsed: null, next: selection })
+      const session = projection('active')
+      const options = await b.popup().options(session, new AbortController().signal)
+      await b.popup().onSelect(options[0]!, session)
+      expect(b.lastSelection()).toEqual({ sessionId: sid('active'), ...selection })
+    } finally {
+      await b.ctx.fiber.dispose()
+    }
+  })
+
+  it('uses distinct shortcut keys and one route for both popup entries', async () => {
+    const b = await bench()
+    try {
+      b.setGroups([GROUPS[0]!, {
+        id: 'local', name: 'Local',
+        picker: { catalogLabel: 'Lab', groups: [{ label: 'Daily', models: ['a/b'] }] },
+        models: [{ id: 'a/b', name: 'Available' }, { id: 'pending', name: 'Pending', pendingReason: 'Offline' }],
+      }])
+      b.remote.emit('llm/adapters-updated', [])
+      b.mint('s1')
+      const input = projection('s1')
+      const popup = b.popup()
+      const choices = await popup.options(input, new AbortController().signal)
+      const rows = choices.filter(row => row.label === 'Available')
+      expect(choices[0]).toBe(rows[0])
+      expect(rows.map(row => row.group?.label)).toEqual(['Daily', 'Lab'])
+      expect(rows[0]!.id).not.toBe(rows[1]!.id)
+      for (const row of rows) {
+        await popup.onSelect(row, input)
+        expect(b.hostCurrent()).toMatchObject({ provider: 'local', model: 'a/b' })
+      }
+      const next = await popup.options(input, new AbortController().signal)
+      expect(next.filter(row => row.active).map(row => row.label)).toEqual(['Available'])
+      await expect(popup.onSelect(next.find(row => row.label === 'Pending')!, input)).rejects.toThrow('Offline')
+    } finally {
+      await b.ctx.fiber.dispose()
+    }
   })
 
   it('orders popup provider groups account-first while retaining third-party catalog order', async () => {

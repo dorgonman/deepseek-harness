@@ -4,9 +4,11 @@
  * @module @deepseek-ai/dsh-compaction-basic/summarizer
  */
 
+import { randomUUID } from 'node:crypto'
+import type { SessionSeq } from '@deepseek-ai/dsh-session'
 import type { Context } from '@deepseek-ai/cordis'
 import {
-  contentHasImage, BlockAssembler, CONTEXT_WINDOW_EXCEEDED_CODE, HarnessError, IMAGE_OFFLOAD_REQUIRED_CODE, LlmError,
+  contentHasImage, BlockAssembler, CONTEXT_WINDOW_EXCEEDED_CODE, HarnessError, IMAGE_OFFLOAD_REQUIRED_CODE, LlmAttemptId, LlmError,
 } from '@deepseek-ai/dsh-llm'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 import type {
@@ -89,6 +91,44 @@ const COMPACTION_INSTRUCTION = [
   '',
 ].join('\n')
 
+/** Structured checkpoint directive for the route-priced Hybrid summarizer. */
+export const HYBRID_INSTRUCTION = [
+  'You are now acting as a compaction engine for this AI coding assistant. Condense the conversation ABOVE into a structured checkpoint that lets another model resume the work with no loss of essential context.',
+  '',
+  'Output EXACTLY the Markdown structure below: keep every section, in order. Use terse bullets, not prose paragraphs. Write "(none)" for an empty section — never drop a section.',
+  '',
+  '## Primary Request and Intent',
+  "- [the user's original and evolving goals; quote verbatim where the exact wording matters]",
+  '',
+  '## Key Technical Concepts',
+  '- [technologies, frameworks, patterns, and conventions in play]',
+  '',
+  '## Files and Code',
+  '- [exact path: why it matters, key changes or snippets]',
+  '',
+  '## Errors and Fixes',
+  '- [error: how it was resolved, plus any related user feedback]',
+  '',
+  '## Pending Jobs',
+  '- [explicitly requested work not yet completed]',
+  '',
+  '## Current Work',
+  '- [precisely what was in progress at this checkpoint]',
+  '',
+  '## Next Step',
+  '- [the single next action, directly in line with the most recent request, or "(none)"]',
+  '',
+  '## Critical Context',
+  '- [decisions and their rationale, constraints, user preferences, open questions, data needed to continue]',
+  '',
+  'Rules:',
+  '- Write concise English engineering prose. Preserve exact file paths, commands, error strings, identifiers, numeric values, function signatures, and syntax fragments.',
+  '- Capture user feedback and explicit instructions faithfully, especially corrections.',
+  '- Do NOT mention this summarization request or that the context was compacted.',
+  '- Output only the checkpoint text: do not call any tool or take any other action.',
+  `- If the conversation already contains a ${SUMMARY_OPEN_TAG} block, it is a PRIOR checkpoint. Do not copy it forward verbatim: preserve still-true facts, drop stale ones, and merge newer information into a single consolidated summary under the same structure.`,
+].join('\n')
+
 /** Estimated price of the instruction message appended to every summary request. */
 const INSTRUCTION_TOKENS = estimateContent([{ type: 'text', text: COMPACTION_INSTRUCTION }]) + ROLE_OVERHEAD
 
@@ -126,6 +166,10 @@ function recentMessagesNote(failedToolCalls: boolean): string {
  * compaction instruction is then the only novel input.
  */
 export interface SummarizationInput {
+  /** Current surface positions covered by a Hybrid summary. */
+  readonly shadowedSeqs?: readonly SessionSeq[]
+  /** Session-local positions for matching each completed result with its own call. */
+  readonly origins?: ReadonlyMap<RequestMessage, { turn: number; step: number; seq: SessionSeq }>
   /** The conversation's tool schemas, reused for prefix-cache alignment; absent when the request carried none. */
   readonly tools?: readonly ToolSchema[]
   /**
@@ -139,6 +183,8 @@ export interface SummarizationInput {
 
 /** Safe summary content plus the exact auxiliary call envelope recorded with it. */
 export type SummaryResult = {
+  /** Optional host-generated references, priced with the checkpoint before commit. */
+  toolIndex?: string
   summary: ContentBlock[]
   provider: string
   model: string
@@ -234,7 +280,7 @@ export async function summarizeWithLlm(
     purpose: 'compaction',
     ...signal === undefined ? {} : { signal },
   }
-  for await (const chunk of ctx.llm.stream(options)) assembler.push(chunk)
+  for await (const chunk of ctx.llm.stream(options, LlmAttemptId(randomUUID()))) assembler.push(chunk)
   const error = finishError(assembler.finish)
   if (error !== undefined) throw error
 

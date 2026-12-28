@@ -6,10 +6,10 @@
  * @module dsh-llm/call-config
  */
 
-import type { GenerateOptions, LlmResolvedModelInfo, ReasoningEffortId } from './types.ts'
+import type { GenerateOptions, LlmAttemptId, LlmResolvedModelInfo, ReasoningEffortId } from './types.ts'
 
 /** Process-local identities of request objects assembled by dsh-agent-loop. */
-const AGENT_LOOP_REQUESTS = new WeakSet<GenerateOptions>()
+const AGENT_LOOP_REQUESTS = new WeakMap<GenerateOptions, LlmAttemptId | undefined>()
 
 /** Concrete generation settings; omitted controls use the selected route's defaults. */
 export interface LlmCallControls {
@@ -78,11 +78,21 @@ export function callConfigEquals(a: LlmCallConfig, b: LlmCallConfig): boolean {
 /**
  * Mark one exact request object as assembled by dsh-agent-loop.
  * @param request - loop-owned request envelope before LLM dispatch.
+ * @param attemptId - optional assistant attempt correlated with admission.
  * @returns the same request object marked as created by the process-local agent loop.
  */
-export function markAgentLoopRequest<T extends GenerateOptions>(request: T): T {
-  AGENT_LOOP_REQUESTS.add(request)
+export function markAgentLoopRequest<T extends GenerateOptions>(request: T, attemptId?: LlmAttemptId): T {
+  AGENT_LOOP_REQUESTS.set(request, attemptId)
   return request
+}
+
+/**
+ * Read the assistant attempt recorded on one loop-owned request.
+ * @param request - exact request envelope marked by the agent loop.
+ * @returns the recorded attempt ID, or undefined when no ID was recorded.
+ */
+export function agentLoopAttemptId(request: GenerateOptions): LlmAttemptId | undefined {
+  return AGENT_LOOP_REQUESTS.get(request)
 }
 
 /**

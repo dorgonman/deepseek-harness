@@ -48,8 +48,11 @@ export const LLM_FAILURE_CODES = {
   // Completed tool-call arguments are invalid JSON or not an object. The attempt fails before
   // any tool runs; a new request samples fresh output. Protocol violations stay MALFORMED_RESPONSE.
   INVALID_TOOL_ARGUMENTS: { retryChoice: true },
+  KINF_RESPONSE_INTERRUPTED: {},
+  KINF_TOOL_ARGUMENTS_REJECTED: {},
   MALFORMED_RESPONSE: { retryChoice: true },
   MISSING_CREDENTIAL: {},
+  MODEL_PENDING: {},
   MODEL_SWITCH_COMPACTION_FAILED: {},
   MODEL_UNSUPPORTED: {},
   NO_ADAPTER: {},

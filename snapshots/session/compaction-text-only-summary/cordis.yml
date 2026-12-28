@@ -1,0 +1,42 @@
+# Authored keyless scenario: native-tool conversation and text-only summary.
+
+- id: agent-instructions
+  disabled: true
+
+- id: llm-deepseek
+  disabled: true
+
+- id: compaction-basic
+  name: '@deepseek-ai/dsh-compaction-basic/hybrid'
+  config:
+    thresholdRatio: 0.6434
+    headroomTokens: 1800
+    quoteTokens: 20
+    summarizationProvider: summary-text
+    summarizationModel: ordinary-text
+    maxTokens: 1800
+
+- insert:
+    - id: llm-replay
+      name: '@deepseek-ai/dsh-llm-replay'
+      config:
+        providers:
+          - id: deepseek-official
+            name: DeepSeek
+            models:
+              - id: deepseek-v4-flash
+                contextWindow: 7850
+                defaultMaxTokens: 1000
+          - id: summary-text
+            name: Text summary
+            models:
+              - id: ordinary-text
+                contextWindow: 262144
+                inputModalities: [text]
+                nativeTools: false
+    - id: compaction-working-directory
+      name: '../../../packages/test-support/session-snapshot/tests/fixtures/compaction-working-directory.ts'
+
+- id: tool-fs
+  config:
+    applyPatch: false

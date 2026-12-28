@@ -887,11 +887,13 @@ describe('CI workflow', () => {
       windows: windowsBuild['runs-on'] as string,
       windowsCoverageReport: windowsCoverageReport['runs-on'] as string,
     }
-    const evaluate = (expression: string, vars: Record<string, string>, login = 'maintainer'): unknown => {
+    const evaluate = (
+      expression: string, vars: Record<string, string>, login = 'maintainer', repository = { fork: false, private: false },
+    ): unknown => {
       return evaluateRunsOn(expression, {
         vars,
         fromJSON: JSON.parse,
-        github: { event: { pull_request: { user: { login } } } },
+        github: { event: { pull_request: { user: { login } }, repository } },
       })
     }
     for (const [name, selector, variable, pool, hosted] of [
@@ -908,6 +910,16 @@ describe('CI workflow', () => {
       for (const mode of ['', 'hosted', 'unexpected']) {
         expect(evaluate(selector, { [variable]: mode }), `${name} default on ${mode}`).toBe(hosted)
       }
+    }
+
+    for (const name of ['windows-publisher', 'windows-build', 'windows-coverage', 'windows-coverage-report', 'windows-native-tests']) {
+      const selector = String(workflowJob(windowsWorkflow, name)['runs-on'])
+      const publicFork = { fork: true, private: false }
+      expect(evaluate(selector, {}, 'maintainer', publicFork), name).toBe('windows-2025')
+      expect(evaluate(selector, {}, 'maintainer', { fork: true, private: true }), name).toEqual(evaluate(selector, {}))
+      expect(evaluate(selector, { DSH_CI_FAILOVER_WINDOWS: 'blacksmith' }, 'maintainer', publicFork), name).toMatch(/^blacksmith-/)
+      expect(evaluate(selector, { DSH_CI_FAILOVER_WINDOWS: 'selfhosted' }, 'maintainer', publicFork), name)
+        .toEqual(['self-hosted', 'dsh-win-ci', 'windows'])
     }
 
     // The run-gates aggregate lanes stop at the first blocking gate failure so

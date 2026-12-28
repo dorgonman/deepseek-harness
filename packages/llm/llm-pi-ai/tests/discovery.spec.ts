@@ -74,6 +74,16 @@ async function harness(): Promise<Context> {
 }
 
 describe('catalog-route model discovery', () => {
+  it('discovers the installed Codex catalog with its model limits and input types', async () => {
+    const ctx = await harness()
+    const models = await ctx.llm.discoverModels('llm-pi-ai', { provider: 'openai-codex' })
+    const installed = getBuiltinModels('openai-codex')
+    expect(installed.some(model => model.id === 'gpt-6.3-astra')).toBe(true)
+    expect(models).toEqual(installed.map(({ id, name, contextWindow, maxTokens, input }) => ({
+      id, name, contextWindow, maxTokens, inputModalities: input,
+    })))
+  })
+
   it('includes the installed model input types for vision models', async () => {
     const ctx = await harness()
     const models = await ctx.llm.discoverModels('llm-pi-ai', { provider: 'openai' })

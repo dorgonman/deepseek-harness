@@ -35,6 +35,49 @@ export interface AcpConfig {
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-acp -->
 
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-acp-agent -->
+<a id="deepseek-aidsh-acp-agent"></a>
+
+## `@deepseek-ai/dsh-acp-agent`
+
+- `inject`: `agents` · `sessionProjections`
+- `source`: [`packages/experimental/acp-agent/src/index.ts`](../packages/experimental/acp-agent/src/index.ts)
+
+```ts config-catalog
+/** The configuration of the external ACP agent this plugin drives. */
+export type Config = AcpAgentConfig
+
+/**
+ * The deployment configuration of one external ACP agent.
+ */
+export interface AcpAgentConfig {
+  /** The ACP endpoint of the external agent. */
+  endpoint?: string
+  /** Headers sent with every request to the endpoint. */
+  headers?: Record<string, string>
+  /** The identity the agent is selected by in the Web picker. */
+  id?: string
+  /** The display name of the agent in the Web picker. */
+  name?: string
+  /** The provider route recorded on the external agent's messages. */
+  provider?: string
+  /** The model id recorded on the external agent's messages. */
+  model?: string
+  /** How permission requests from the external agent are answered. */
+  permission?: AcpPermissionPolicy
+}
+
+/**
+ * How the client answers the external agent's permission requests.
+ *
+ * `reject` cancels each permission request. The agent controls its own tools.
+ * For the active session, `allow` selects the first one-shot or persistent grant.
+ * Requests for any other session are cancelled.
+ */
+export type AcpPermissionPolicy = 'reject' | 'allow'
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-acp-agent -->
+
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-action-cards -->
 <a id="deepseek-aidsh-action-cards"></a>
 
@@ -1036,6 +1079,18 @@ export interface Config {
 ```ts config-catalog
 /** Basic compaction configuration with an optional exact-target policy table. */
 export interface BasicCompactionConfig extends CompactionPolicyConfig {
+  /** Hybrid can restrict summary calls to observed residents. Defaults to fixed routing. */
+  summarizationMode?: 'resident-only' | 'fixed'
+  /** Ordered resident providers. Required for resident-only mode. */
+  residentRoutes?: ResidentRoute[]
+  /** Permit the conversation route only when no resident is eligible. Defaults to error. */
+  residentFallback?: 'error' | 'conversation'
+  /** Qualifying steps to defer after an automatic summary failure. Defaults to 0 in Basic and 4 in Hybrid. */
+  pressureBackoffSteps?: number
+  /** Maximum output-truncation splits across one Hybrid compaction. Defaults to 1. */
+  maxTruncationSplits?: number
+  /** Enable bounded session-local recall of indexed tool results in Hybrid. Defaults to false. */
+  toolRecall?: boolean
   /** Exact provider/model overrides; duplicate targets fail plugin load. */
   modelPolicies?: ModelCompactPolicyConfig[]
   /** Enable automatic step-boundary pressure and overflow-recovery listeners. Defaults to `true`. */
@@ -1071,6 +1126,12 @@ export interface CompactionPolicyConfig {
    * `false` leaves the call and its result out. Defaults to `false`.
    */
   includeFailedToolCalls?: boolean
+  /** Require a summary pair and reserve the completion budget. At the root, retain the tail by default. */
+  summarizationFallback?: 'error'
+  /** Hybrid divides the available input budget by this finite factor, at least 1. Defaults to 1. */
+  summarizerInputPriceFactor?: number
+  /** Extra provider tokens reserved inside the Hybrid summary window. Defaults to 0. */
+  summarizerContextSafetyTokens?: number
   /** Summary provider; set together with `summarizationModel`, or inherit the conversation target. */
   summarizationProvider?: string
   /** Summary model; set together with `summarizationProvider`, or inherit the conversation target. */
@@ -1104,6 +1165,16 @@ export interface CompactionPolicyConfig {
   maxPressureFailures?: number
   /** Maximum retries after canonical context overflow; `0` disables recovery. Defaults to `1`. */
   maxOverflowRetries?: number
+}
+
+/** One allowed resident provider and its node identity. */
+export interface ResidentRoute {
+  /** Provider supporting passive observation and resident-only dispatch. */
+  provider: string
+  /** Registered selector matched against the conversation's explicit node pin. */
+  node: string
+  /** Physical node identity required in the observed binding. */
+  nodeId: string
 }
 
 /** Exact provider/model override merged over the default compaction policy. */
@@ -1146,6 +1217,47 @@ export interface ToolResultPruneConfig {
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-compaction-tool-result-pruner -->
+
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-context-decision-relevance -->
+<a id="deepseek-aidsh-context-decision-relevance"></a>
+
+## `@deepseek-ai/dsh-context-decision-relevance`
+
+- `inject`: `llm` · `sessions`
+- `source`: [`packages/context/decision-relevance/src/types.ts`](../packages/context/decision-relevance/src/types.ts)
+
+```ts config-catalog
+/**
+ * Sparse relevance-filter configuration as a composition declares it.
+ *
+ * Every field is optional and inherits the package defaults; `provider` and
+ * `model` must be configured together, and the feature stays inactive unless
+ * `mode` is `on` **and** both route fields are present.
+ */
+export interface DecisionRelevanceConfig {
+  /** `off` disables the feature; `on` applies validated selections to the outbound projection. */
+  readonly mode?: 'off' | 'on'
+  /** Canonical provider of the Decision route. */
+  readonly provider?: string
+  /** Canonical model of the Decision route. */
+  readonly model?: string
+  /** Minimum relevance score required to retain a tool result. */
+  readonly retainThreshold?: number
+  /** Half-width of the symmetric uncertainty band around `retainThreshold`. */
+  readonly uncertaintyMargin?: number
+  /** Maximum eligible tool results evaluated per request. */
+  readonly maxCandidatesPerRequest?: number
+  /** Minimum text size in Unicode code points before a tool result is eligible. */
+  readonly minCandidateChars?: number
+  /** Maximum Unicode code points per goal and per candidate sent to the Decision model. */
+  readonly maxInputChars?: number
+  /** End-to-end deadline for one Decision evaluation in milliseconds. */
+  readonly timeoutMs?: number
+  /** Replacement text for an elided tool-result body. */
+  readonly elisionText?: string
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-context-decision-relevance -->
 
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-cordis-host-runner -->
 <a id="deepseek-aidsh-cordis-host-runner"></a>
@@ -3068,7 +3180,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-llm-pi-ai`
 
 - `inject`: `llm`
-- `refs`: `Api` (`@earendil-works/pi-ai`) · `CacheRetention` (`@earendil-works/pi-ai`) · `ChatTemplateKwargValue` (`@earendil-works/pi-ai`) · `GoogleCompat` (`@earendil-works/pi-ai`) · `Model` (`@earendil-works/pi-ai`) · `ModelThinkingLevel` (`@earendil-works/pi-ai`) · `OpenAICompletionsCompat` (`@earendil-works/pi-ai`) · [`RetryPolicyConfig`](../packages/llm/llm/src/index.ts) · `ThinkingBudgets` (`@earendil-works/pi-ai`) · `Transport` (`@earendil-works/pi-ai`) · `Volatile` (`@deepseek-ai/cordis`)
+- `refs`: `Api` (`@earendil-works/pi-ai`) · `CacheRetention` (`@earendil-works/pi-ai`) · `ChatTemplateKwargValue` (`@earendil-works/pi-ai`) · `GoogleCompat` (`@earendil-works/pi-ai`) · [`LlmProviderInfo`](subsystems/llm-streaming.zh.md) · `Model` (`@earendil-works/pi-ai`) · `ModelThinkingLevel` (`@earendil-works/pi-ai`) · `OpenAICompletionsCompat` (`@earendil-works/pi-ai`) · [`RetryPolicyConfig`](../packages/llm/llm/src/index.ts) · `ThinkingBudgets` (`@earendil-works/pi-ai`) · `Transport` (`@earendil-works/pi-ai`) · `Volatile` (`@deepseek-ai/cordis`)
 - `source`: [`packages/llm/llm-pi-ai/src/config.ts`](../packages/llm/llm-pi-ai/src/config.ts)
 
 ```ts config-catalog
@@ -3088,6 +3200,8 @@ export interface PiAiProviderProfile {
   apiKeyEnv?: string
   /** Name shown by configuration surfaces; defaults to the route key. */
   displayName?: string
+  /** Ordered picker shortcuts and a label for the complete provider catalog. */
+  picker?: LlmProviderInfo['picker']
   /**
    * Wire protocol every model on this route speaks. Omission keeps each
    * installed catalog model's own protocol, which is why a catalog route needs
@@ -3096,6 +3210,8 @@ export interface PiAiProviderProfile {
   api?: string
   /** Endpoint for this route's models; defaults to the installed catalog's endpoint. */
   baseURL?: string
+  /** Exact KINF managed instance for authenticated count and priced compaction. */
+  kinfResidentInstance?: string
   /**
    * This route's model catalog. Omission serves the installed catalog for the
    * route unchanged; an explicit list replaces it, each entry defaulting its
@@ -3197,6 +3313,14 @@ export interface PiAiProviderProfile {
 export interface PiAiModelProfile {
   /** Model id sent to the provider and accepted by {@link GenerateOptions.model}. */
   id: string
+  /** Nonblank reason to list this model without a dispatchable descriptor or inferred capacities. */
+  pendingReason?: string
+  /** Restrict this model to owner-selected, tool-free Chat turns. */
+  manualChatOnly?: boolean
+  /** Require an explicit owner turn while keeping the Session's tool policy. */
+  foregroundTools?: boolean
+  /** SDK and idle budgets for this foreground model. Omit to inherit both provider settings. */
+  manualChatTimeoutMs?: number
   /** Display name for selectors; defaults to the catalog name, then the id. */
   name?: string
   /** Maximum combined request and response context in tokens. */
@@ -3506,6 +3630,10 @@ export interface ReplayModelConfig {
    * omit one, so replay reconstructs the request header a live catalog produced.
    */
   defaultMaxTokens?: number
+  /** Set to false to reject native tool declarations in replayed requests. */
+  nativeTools?: boolean
+  /** Reject file and image inputs before the runtime projects them to text. */
+  inputProjectionPolicy?: 'reject'
   /**
    * Optional flat visual-token price the replay route declares for every
    * retained request image, so keyless scenarios exercise route-priced
@@ -5970,7 +6098,10 @@ export interface Config {
   grepMaxLineBytes?: number
   /** Max bytes of one search's serialized `presentationMeta`; trailing groups/paths drop past it so the persisted card stays bounded. */
   searchMetaMaxBytes?: number
-  /** Max complete raw `rg` stdout bytes a search will parse; larger raw output fails with `SEARCH_RAW_OUTPUT_OVERFLOW`. */
+  /**
+   * Max bytes of complete raw `rg` stdout or glob output with restored root prefixes;
+   * larger output fails with `SEARCH_RAW_OUTPUT_OVERFLOW`.
+   */
   rawOutputMaxBytes?: number
   /** Terminate-escalation grace (ms), handed to the subprocess seam and bounded by `MAX_TIMER_DELAY_MS`. */
   graceMs?: number
@@ -6808,6 +6939,7 @@ export interface Config {
 | `@deepseek-ai/dsh-client-script-realm-iframe` | — | [`packages/client/script-realm-iframe/src/index.ts`](../packages/client/script-realm-iframe/src/index.ts) |
 | `@deepseek-ai/dsh-client-ui-action-cards` | — | [`packages/client/ui-action-cards/src/index.ts`](../packages/client/ui-action-cards/src/index.ts) |
 | `@deepseek-ai/dsh-client-ui-agent-preset` | — | [`packages/client/ui-agent-preset/src/index.ts`](../packages/client/ui-agent-preset/src/index.ts) |
+| `@deepseek-ai/dsh-client-ui-agent-selection` | — | [`packages/experimental/client-ui-agent-selection/src/index.ts`](../packages/experimental/client-ui-agent-selection/src/index.ts) |
 | `@deepseek-ai/dsh-client-ui-agent-team` | — | [`packages/client/ui-agent-team/src/index.ts`](../packages/client/ui-agent-team/src/index.ts) |
 | `@deepseek-ai/dsh-client-ui-approval` | — | [`packages/client/ui-approval/src/index.ts`](../packages/client/ui-approval/src/index.ts) |
 | `@deepseek-ai/dsh-client-ui-attachment` | — | [`packages/client/ui-attachment/src/index.ts`](../packages/client/ui-attachment/src/index.ts) |

@@ -15,11 +15,14 @@
   en: 1f55d7d94cbfbd80
   zh: 94e5a8bc7625d760
 /configure-models/add-a-custom-model-api/discover-models:
-  en: e0caf0279fcf62c9
-  zh: 88f9265d298762c7
+  en: 76675929a2b724bd
+  zh: 5bc8e336ace9fec8
 /configure-models/select-a-model:
-  en: e92ca9bb46f87505
-  zh: 652c731b681e441c
+  en: fd949c6ef7f10110
+  zh: f7a48e93c1d58040
+/configure-models/select-a-model/chat-without-tools:
+  en: dcecc8fecf6586b1
+  zh: 4fa3b3a187e0456d
 /configure-models/select-a-model/auxiliary-models:
   en: 7fd642933573cc51
   zh: 7e7514ce46626297

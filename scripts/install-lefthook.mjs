@@ -631,6 +631,10 @@ async function main() {
   if (!existsSync(lefthook)) return
 
   assertSupportedGit(root)
+  // Skip submodules before creating the install lock or hooks directory.
+  const superproject = git(['rev-parse', '--show-superproject-working-tree'], root)
+  if (stripGitLineTerminator(superproject.stdout) !== '') return
+
   const gitDirectory = stripGitLineTerminator(git(['rev-parse', '--absolute-git-dir'], root).stdout)
   const commonOutput = stripGitLineTerminator(git(['rev-parse', '--git-common-dir'], root).stdout)
   const commonDirectory = isAbsolute(commonOutput) ? commonOutput : resolve(root, commonOutput)

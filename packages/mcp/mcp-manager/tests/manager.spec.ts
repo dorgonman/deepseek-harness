@@ -541,6 +541,60 @@ describe('mcp-manager', () => {
     await expect(manager.probe('ghost')).rejects.toThrow(/unknown server "ghost"/)
   })
 
+  it('allows a slow listing within the managed startup budget without remounting the live client', async () => {
+    const { manager } = await mountWorld({
+      settingsDoc: { mcp: { servers: { srv: stdioEntry() } } },
+    })
+    await waitForState(manager, 'srv', 'connected')
+    const live = instances[0]!
+    const entered: PromiseWithResolvers<void> = Promise.withResolvers()
+    const listed: PromiseWithResolvers<ReturnType<typeof listing>> = Promise.withResolvers()
+    mockListTools.mockImplementationOnce(() => { entered.resolve(); return listed.promise })
+    vi.useFakeTimers()
+    try {
+      const probing = manager.probeFromClient('srv', new AbortController().signal)
+      await entered.promise
+      await vi.advanceTimersByTimeAsync(10_055)
+      listed.resolve(listing('slow-tool'))
+      expect(await probing).toMatchObject({ ok: true, toolNames: ['slow-tool'], closeConfirmed: true })
+      expect(manager.list()[0]!.status.state).toBe('connected')
+      expect(instances).toHaveLength(2)
+      expect(mockClose.mock.contexts).not.toContain(live)
+    } finally {
+      listed.resolve(listing())
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([undefined, 40])('distinguishes a probe deadline from live failure with override %s', async (timeoutMs) => {
+    const { manager } = await mountWorld({
+      settingsDoc: { mcp: { servers: { srv: stdioEntry({ startupTimeoutMs: 2_000 }) } } },
+    })
+    await waitForState(manager, 'srv', 'connected')
+    const live = instances[0]!
+    const entered: PromiseWithResolvers<void> = Promise.withResolvers()
+    const listed: PromiseWithResolvers<ReturnType<typeof listing>> = Promise.withResolvers()
+    mockListTools.mockImplementationOnce(() => { entered.resolve(); return listed.promise })
+    vi.useFakeTimers()
+    try {
+      const probing = manager.probe('srv', timeoutMs === undefined ? {} : { timeoutMs })
+      await entered.promise
+      const budget = timeoutMs ?? 2_000
+      await vi.advanceTimersByTimeAsync(budget + 1)
+      listed.resolve(listing('late'))
+      expect(await probing).toMatchObject({
+        ok: false, stage: 'list', closeConfirmed: true,
+        message: containing(`probe timed out after ${budget} ms`),
+      })
+      expect(manager.list()[0]!.status.state).toBe('connected')
+      expect(instances).toHaveLength(2)
+      expect(mockClose.mock.contexts).not.toContain(live)
+    } finally {
+      listed.resolve(listing())
+      vi.useRealTimers()
+    }
+  })
+
   it('cancels a probe when its configuration is deleted and retains failed cleanup', async () => {
     const { manager, settings, events } = await mountWorld({
       settingsDoc: { mcp: { servers: { probed: stdioEntry({ enabled: false }) } } },

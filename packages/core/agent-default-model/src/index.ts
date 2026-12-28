@@ -11,7 +11,7 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { ModelSelection } from '@deepseek-ai/dsh-agent'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import { HarnessError, type ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-config-editor'
 
 declare module '@deepseek-ai/cordis' {
@@ -58,6 +58,22 @@ export class AgentDefaultModelConfig extends Service {
   constructor(private readonly ownerContext: Context, private config: Config) {
     super(ownerContext, 'agentDefaultModel')
 
+    // The editor and generic settings writes both validate the same parsed candidate.
+    ownerContext.on('internal/config', (fiber, next) => {
+      const candidate = next() as Config
+      if (fiber !== ownerContext.fiber) return candidate
+      const llm = ownerContext.get('llm')
+      if (llm === undefined) return candidate
+      const provider = candidate.provider.get()
+      const model = candidate.model.get()
+      if (llm.modelForegroundTools(provider, model)) {
+        throw new HarnessError('A foreground tool model cannot be saved as the deployment default.', 'AGENT_DEFAULT_MODEL_INELIGIBLE')
+      }
+      if (llm.modelManualChatOnly(provider, model)) {
+        throw new HarnessError('A manual Chat model cannot be saved as the deployment default.', 'AGENT_DEFAULT_MODEL_INELIGIBLE')
+      }
+      return candidate
+    }, { prepend: true })
     ownerContext.inject(['settings'], (child) => { child.effect(() => child.settings.configure({ auto: false }, ownerContext.fiber)) })
   }
 

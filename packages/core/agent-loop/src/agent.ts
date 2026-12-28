@@ -128,7 +128,7 @@ export class ReactLoopAgent implements Agent {
   private readonly runtimeContext: RuntimeContextProjection
   /** Process-local revision of assistant frames for this attached Session. */
   private assistantStreamRevision = 0
-  private assistantAttemptCounter = 0
+  private assistantAttemptCounter: number
   /** Identities fully frozen by this loop; weak references do not retain replaced history. */
   private readonly frozenMessages = new WeakSet<Message>()
 
@@ -142,6 +142,8 @@ export class ReactLoopAgent implements Agent {
     private readonly lifetimeSignal: AbortSignal,
   ) {
     this.requestSurfaceGeneration = session.surface.contentGeneration
+    // A fresh Agent over persisted history must not reuse a recorded attempt identity.
+    this.assistantAttemptCounter = session.firstLiveSeq
     this.dispatch = agentEvents(loopCtx, this)
     this.scope = createScope(loopCtx, this)
     this.ctx = this.scope.ctx
@@ -301,7 +303,7 @@ export class ReactLoopAgent implements Agent {
     const assembly = await this.loopCtx.systemPrompt.assemble({ ...assembleContextFor(this, signal), modelSelection: selection, toolStep })
     signal.throwIfAborted()
     const decision = await this.dispatch.waterfall(
-      'agent/pre-step', { messages: claimed, ...position, signal, modelSelection: selection },
+      'agent/pre-step', { messages: claimed, ...position, signal, modelSelection: selection, tools: deepFreeze(assembly.tools) },
       (): Promise<PreStepDecision> => {
         const sections = renderContextSections(assembly)
         const context = this.runtimeContext.project(sections)
@@ -325,6 +327,21 @@ export class ReactLoopAgent implements Agent {
     const { signal } = phase.abort
     signal.throwIfAborted()
     const turn = phase.turn + 1
+    const owner = this.loopCtx.agents.turnOwnerOf(this.id)
+    if (owner !== undefined) {
+      // The owner commits the turn boundaries and claims its own input.
+      phase.turn = turn
+      phase.step = 1
+      const more = await owner.runTurn({
+        agent: this,
+        turn,
+        step: 1,
+        signal,
+        claim: () => this.inbox.claim('next-turn', turn),
+      })
+      if (!more || signal.aborted) return false
+      return this.advanceTurn(phase)
+    }
     try {
       this.session.append('turn/start', { turn })
     } catch (error: unknown) {
@@ -418,6 +435,10 @@ export class ReactLoopAgent implements Agent {
       }
     }
     if (!this.inbox.hasPending) return false
+    return this.advanceTurn(phase)
+  }
+
+  private advanceTurn(phase: Extract<Phase, { kind: 'running' }>): boolean {
     phase.abort = new AbortController()
     // A fresh controller makes a latch set on the old one stale: the live driver claims the queue itself.
     phase.wakeRequested = false
@@ -472,6 +493,7 @@ export class ReactLoopAgent implements Agent {
         step,
         (frame) => { this.dispatch.emit('agent/assistant-stream', { frame }) },
       )
+      markAgentLoopRequest(request, live.attemptId)
       let started = false
       let action: RequestFinishAction
       try {
@@ -736,14 +758,13 @@ export class ReactLoopAgent implements Agent {
       this.frozenMessages.add(message)
     }
     Object.freeze(boundaryMessages)
-    const request = markAgentLoopRequest(Object.freeze({
+    return Object.freeze({
       ...header.config,
       messages: boundaryMessages,
       toolHistory: session.toolHistory(),
       ...header.tools !== undefined ? { tools: header.tools } : {},
       sessionId: this.session.id,
       signal,
-    }))
-    return request
+    })
   }
 }

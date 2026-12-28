@@ -77,6 +77,25 @@ describe('login flows in a real composition', () => {
 })
 
 describe('request-level dynamic profiles', () => {
+  it('re-registers on a picker-only change and detaches the ordered shortcut IDs', async () => {
+    const picker = { catalogLabel: 'All', groups: [{ label: 'Workstation', models: ['fast'] }] }
+    const ctx = await boot(await home(), { providers: { openai: { picker } } })
+    const info = ctx.llm.listProviders()[0]!
+    expect(info.picker).toEqual(picker)
+    info.picker!.groups[0]!.models.push('modified')
+    expect(ctx.llm.listProviders()[0]!.picker).toEqual(picker)
+    const edited = { ...picker, catalogLabel: 'Lab' }
+    await configurations.get(ctx)!.update({ providers: { openai: { picker: edited } } })
+    expect(ctx.llm.listProviders()[0]!.picker).toEqual(edited)
+    for (const invalid of [
+      { ...picker, catalogLabel: ' ' },
+      { ...picker, groups: [{ label: '', models: ['fast'] }] },
+      { ...picker, groups: [{ label: 'Workstation', models: [' '] }] },
+    ]) {
+      await expect(configurations.get(ctx)!.update({ providers: { openai: { picker: invalid } } })).rejects.toThrow('picker')
+    }
+  })
+
   it('keeps stored catalog failures editable while isolating requests and validating changed providers', async () => {
     vi.stubEnv('PI_DYNAMIC_KEY', '')
     const dir = await home()

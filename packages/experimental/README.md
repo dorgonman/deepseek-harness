@@ -36,6 +36,8 @@ Promotion requires a named product role, documented public behavior and limitati
 
 | Package | Role | ctx key |
 |---|---|---|
+| [`acp-agent`](acp-agent/README.md) | Binds a Session to a native or external ACP agent | `ctx.acpAgents` |
+| [`client-ui-agent-selection`](client-ui-agent-selection/README.md) | Lets users choose an agent before the first turn | — |
 | [`office-frame-forwarding-bundle`](office-frame-forwarding-bundle/README.md) | Optional Desktop native read-only Office preview | — |
 | [`client-ui-office-frame-forwarding`](client-ui-office-frame-forwarding/README.md) | Authorized native read-only Office viewing | `ctx.officePreview` |
 | [`tool-session-query`](tool-session-query/README.md) | Workspace-authorized model session search, trace, and event reads | — |

@@ -119,6 +119,73 @@ describe('models catalog', () => {
     }
   })
 
+  it('passes only declared picker sections alongside one complete model list', async () => {
+    const { ctx, models } = await boot()
+    const picker = { catalogLabel: 'Full', groups: [{ label: 'Daily', models: ['exact'] }] }
+    try {
+      ctx.llm.registerAdapter(['gateway'], new class extends CatalogAdapter {
+        override providerInfo(provider: string): LlmProviderInfo {
+          return { ...super.providerInfo(provider), picker }
+        }
+      }('Gateway', [{ provider: 'gateway', id: 'exact', name: 'Agent' }]))
+      expect((await models.catalog()).groups).toEqual([
+        { id: 'gateway', name: 'Gateway', picker, models: [{ id: 'exact', name: 'Agent' }] },
+      ])
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('keeps fixed placement, automatic placement and measurements distinct on foreground routes', async () => {
+    const { ctx, models } = await boot()
+    const performance = {
+      node: 'test-node', runtime: 'test-runtime',
+      agent: { date: '2026-01-01', samples: 2, inputTokens: 32, outputTokens: 4,
+        prefillTps: 16, decodeTps: 4, queueMs: 100, turnMs: 4000 },
+    }
+    try {
+      ctx.llm.registerAdapter(['local'], new class extends CatalogAdapter {
+        override modelForegroundTools(): boolean { return true }
+      }('Local', [
+        { provider: 'local', id: 'fixed', name: 'Fixed', automaticPlacement: false, performance },
+        { provider: 'local', id: 'auto', name: 'Automatic', automaticPlacement: true },
+      ]))
+      expect((await models.catalog()).groups[0]?.models).toEqual([
+        { id: 'fixed', name: 'Fixed', foregroundTools: true, automaticPlacement: false, performance },
+        { id: 'auto', name: 'Automatic', foregroundTools: true, automaticPlacement: true },
+      ])
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('exposes manual Chat selection requirements independently of display labels', async () => {
+    const { ctx, models } = await boot()
+    try {
+      ctx.llm.registerAdapter(['gateway'], new class extends CatalogAdapter {
+        override modelManualChatOnly(): boolean { return true }
+      }('Gateway', [{ provider: 'gateway', id: 'exact', name: 'Chat' }]))
+      expect((await models.catalog()).groups[0]?.models).toEqual([{ id: 'exact', name: 'Chat', manualChatOnly: true }])
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('publishes a hold without inferring it from the badge or hiding a simultaneous manual restriction', async () => {
+    const { ctx, models } = await boot()
+    try {
+      ctx.llm.registerAdapter(['local'], new class extends CatalogAdapter {
+        override modelManualChatOnly(): boolean { return true }
+        override modelPendingReason(): string { return 'Verify the device first.' }
+      }('Local', [{ provider: 'local', id: 'reserved', name: 'Reserved' }]))
+      expect((await models.catalog()).groups[0]?.models).toEqual([
+        { id: 'reserved', name: 'Reserved', manualChatOnly: true, pendingReason: 'Verify the device first.' },
+      ])
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('groups successful providers and isolates provider failures', async () => {
     const { ctx, models } = await boot()
     ctx.llm.registerAdapter(['deepseek-official'], new CatalogAdapter('DeepSeek', [
@@ -201,6 +268,22 @@ describe('models catalog', () => {
 })
 
 describe('models initializeDefaultModel', () => {
+  it('uses the first unrestricted account model for the default', async () => {
+    const { ctx, models } = await boot({ settings: { describe: () => [] }, credentials: {} })
+    const provider = 'deepseek-account'
+    try {
+      ctx.llm.registerAdapter([provider], new class extends CatalogAdapter {
+        override modelPendingReason(_provider: string, model: string) { return model === 'held' ? 'Unavailable' : undefined }
+        override modelManualChatOnly(_provider: string, model: string) { return model === 'manual' }
+        override modelForegroundTools(_provider: string, model: string) { return model === 'tools' }
+      }('Account', ['held', 'manual', 'tools', 'available'].map(id => ({ provider, id, name: id }))))
+      await models.initializeDefaultModel()
+      expect(ctx.agentDefaultModel.currentSelection()).toEqual({ provider, model: 'available' })
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('checks configured key references even for empty catalogs and skips profiles without keys', async () => {
     const describe = vi.fn(async () => ({ configured: true, writable: true }))
     const { ctx, models } = await boot({

@@ -528,6 +528,14 @@ const SERVICE_ROLES: ServiceRole[] = [
     note: 'Rewrites oversized current tool results through replayable single-node surface replacements before summary compaction.',
   },
   {
+    key: 'decisionRelevance',
+    pkg: 'context-decision-relevance',
+    title: 'Tool result relevance for model requests',
+    mode: 'core',
+    consumers: ['llm'],
+    note: 'When enabled, a separate Decision model judges oversized tool results against the current goal. The request omits irrelevant bodies while the Session retains them.',
+  },
+  {
     key: 'sessions',
     pkg: 'session',
     title: 'In-memory session store',
@@ -698,7 +706,7 @@ const SERVICE_ROLES: ServiceRole[] = [
     pkg: 'config-editor',
     title: 'Profile configuration edits',
     mode: 'core',
-    consumers: ['settings', 'agent-default-model'],
+    consumers: ['settings', 'agent-default-model', 'compaction-basic'],
     note: 'Persists profile config patches under the application file lock and HMR queue, then reconciles Loader entries.',
   },
   {

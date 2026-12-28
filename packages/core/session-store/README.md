@@ -159,7 +159,9 @@ To start an Agent, use `ctx.agents.createFromData(child, options)`. To manage th
 
 ### Flush durable state
 
-`ctx.sessions.flush(session)` dispatches the awaited durability checkpoint: every persistence listener flushes and the call settles after all of them. A producer that needs an immediate durability barrier awaits it instead of assuming the write-behind drained.
+For live Sessions the store appends `request/admission` when the adapter prices a request and reports a decision. The receipt records request and attempt identifiers when supplied, the route, purpose, token budget, price and verdict. It adds no message text to the log and does not change model history. Unverified requests leave no receipt. The configured Session backend retains these records with the Session.
+
+`ctx.sessions.flush(session, expectedWriter?)` waits for every durability listener and reports whether the expected write handle acknowledged the flush. Without an expected handle, it reports whether any listener ran. A listener failure rejects the call after all listeners settle.
 
 -----
 

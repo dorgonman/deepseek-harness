@@ -1,0 +1,28 @@
+# Bilingual-pair consistency record for 2026-12-28-request-admission-and-decision.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/persistence-changes/2026-12-28-request-admission-and-decision.md
+/:
+  en: 3d5a424ae7d7e46b
+  zh: c22a8e4a62d8cc1a
+/2026-12-28-request-admission-and-decision:
+  en: b10f5381a5d9ed26
+  zh: e4c6773b11efe471
+/2026-12-28-request-admission-and-decision/summary:
+  en: c0430a2165237d30
+  zh: 68f6e6ddfbf0a940
+/2026-12-28-request-admission-and-decision/table-of-contents:
+  en: 6cf314a069ceb451
+  zh: 9adff678e9ecab3b
+/2026-12-28-request-admission-and-decision/declaration:
+  en: 6907136f28e48c90
+  zh: 02f8298485f3d8e7
+/2026-12-28-request-admission-and-decision/compatibility:
+  en: b59c714ab84cb5cf
+  zh: edad6d75a8da4bc7
+/2026-12-28-request-admission-and-decision/verification:
+  en: d5492836c1672f33
+  zh: 24df50c6efbc1546
+/2026-12-28-request-admission-and-decision/dev-note:
+  en: b75c8458928b72b9
+  zh: 003ba4e17b4b5269

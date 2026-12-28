@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Agente ACP externo",
+    "description": "Vincula una sesión a un agente ACP externo para que ejecute cada turno de la sesión."
+  }
+}

@@ -1,0 +1,67 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/context/decision-relevance/README.md
+/:
+  en: 9d885616aecb5cc4
+  zh: d874a2e0fcfb71f8
+/deepseek-ai-dsh-context-decision-relevance:
+  en: 135fd831be9cda11
+  zh: 76d7fdbedb09a163
+/deepseek-ai-dsh-context-decision-relevance/summary:
+  en: 3053d4cd7fc0d4e2
+  zh: a84b36e3cf0c0ef1
+/deepseek-ai-dsh-context-decision-relevance/table-of-contents:
+  en: d152484eb41ac6b4
+  zh: 405b30feaf48c087
+/deepseek-ai-dsh-context-decision-relevance/use-this-package:
+  en: a2ac672381cd30e6
+  zh: 43bdd6db4eb0bd88
+/deepseek-ai-dsh-context-decision-relevance/use-this-package/smallest-working-composition:
+  en: bea3e1669d019330
+  zh: 2140cfd7ada721b4
+/deepseek-ai-dsh-context-decision-relevance/use-this-package/what-gets-considered:
+  en: e67592ce4d3bccc1
+  zh: 1c22194e59deebac
+/deepseek-ai-dsh-context-decision-relevance/use-this-package/setting-the-thresholds:
+  en: 8d9d2ce51d6a7c62
+  zh: 11368c29111c18e4
+/deepseek-ai-dsh-context-decision-relevance/use-this-package/when-judgments-run:
+  en: 281bafe7209f2774
+  zh: 1d22cec2e743e715
+/deepseek-ai-dsh-context-decision-relevance/understand-the-implementation:
+  en: 974f9f86db54fd55
+  zh: fb55ed3fb3cadcbd
+/deepseek-ai-dsh-context-decision-relevance/understand-the-implementation/design-philosophy:
+  en: e2cb26f4dff36a2c
+  zh: f6557f227ae4455f
+/deepseek-ai-dsh-context-decision-relevance/understand-the-implementation/evaluation-mechanics:
+  en: cd413a06f1922826
+  zh: e1903b509c1c3141
+/deepseek-ai-dsh-context-decision-relevance/understand-the-implementation/source-map:
+  en: b77d498abb7a2651
+  zh: 657a449f340a195e
+/deepseek-ai-dsh-context-decision-relevance/further-exploration:
+  en: 3e623a4616682b3d
+  zh: ee8e0720f308d27b
+/deepseek-ai-dsh-context-decision-relevance/model-experience:
+  en: 215e7ba838619b7b
+  zh: a311da3843709f90
+/deepseek-ai-dsh-context-decision-relevance/model-experience/elided-tool-result:
+  en: f47f909e670fd391
+  zh: d67ff0094dd1b090
+/deepseek-ai-dsh-context-decision-relevance/model-experience/elided-tool-result/what-the-model-sees:
+  en: d45d331396d0f583
+  zh: e7cf9127eab45f73
+/deepseek-ai-dsh-context-decision-relevance/model-experience/elided-tool-result/token-effect:
+  en: f957441f4bab6c44
+  zh: ba457bfd9137f96e
+/deepseek-ai-dsh-context-decision-relevance/model-experience/elided-tool-result/kv-cache-effect:
+  en: 6523c76dd6d57933
+  zh: 04765d42e3c9ceb9
+/deepseek-ai-dsh-context-decision-relevance/known-limitations-and-deferred-work:
+  en: 5029a7f07bd454ae
+  zh: 0e1a94459ff2d2a3
+/deepseek-ai-dsh-context-decision-relevance/known-limitations-and-deferred-work/dev-note:
+  en: 157afdb2b7bae799
+  zh: c9a0c97256b5fa06

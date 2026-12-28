@@ -202,7 +202,7 @@ describe('sessionStats wall-time fold (controlled timestamps)', () => {
     })
   }
 
-  it('accrues model, first-token, and decode time from one fully recorded step', () => {
+  it('includes first-token latency in the model time used for output speed', () => {
     expect(fold([
       at(1_000, 'step/start', { turn: 1, step: 1 }),
       messageAt(4_800, [{
@@ -210,8 +210,50 @@ describe('sessionStats wall-time fold (controlled timestamps)', () => {
       }], { inputTokens: 10, outputTokens: 60 }),
       at(4_900, 'step/end', { turn: 1, step: 1 }),
     ])).toEqual(totals({
-      turns: 1, steps: 1, llmMs: 3_800, ttftMs: 800, ttftSteps: 1, decodeMs: 3_000, decodeTokens: 60,
+      turns: 1, steps: 1, llmMs: 3_800, ttftMs: 800, ttftSteps: 1, decodeMs: 3_800, decodeTokens: 60,
     }))
+  })
+
+  it('counts timed output without inventing a first-token sample', () => {
+    expect(fold([
+      at(1_000, 'step/start', { turn: 1, step: 1 }),
+      messageAt(4_000, [], { inputTokens: 10, outputTokens: 60 }),
+      at(9_000, 'step/end', { turn: 1, step: 1 }),
+    ])).toEqual(totals({
+      turns: 1, steps: 1, llmMs: 3_000, decodeMs: 3_000, decodeTokens: 60,
+    }))
+  })
+
+  it.each([999, 1_000, Infinity])('excludes unusable model time ending at %s from both rate totals', (end) => {
+    expect(fold([
+      at(1_000, 'step/start', { turn: 1, step: 1 }),
+      messageAt(end, [], { inputTokens: 10, outputTokens: 60 }),
+      at(1_100, 'step/end', { turn: 1, step: 1 }),
+    ])).toEqual(totals({ turns: 1, steps: 1 }))
+  })
+
+  it('weights timed output by model time and excludes tool waits, missing usage and missing starts', () => {
+    const result = fold([
+      at(1_000, 'step/start', { turn: 1, step: 1 }),
+      messageAt(36_002, [{ time: 36_000, chunk: { type: 'text-delta', index: 0, text: 'answer' } }],
+        { inputTokens: 10, outputTokens: 351 }),
+      at(36_002, 'tool/call', { turn: 1, step: 1, callId: 'a', name: 'read', arguments: '{}' }),
+      at(46_002, 'tool/result', { turn: 1, step: 1, message: { source: { kind: 'tool', callId: 'a' } } }),
+      at(46_002, 'step/end', { turn: 1, step: 1 }),
+      at(46_002, 'step/start', { turn: 1, step: 2 }),
+      at(47_002, 'assistant/message', {
+        turn: 1, step: 2, message, stream: [], usage: { inputTokens: 10, outputTokens: 9 },
+      }),
+      at(47_002, 'step/end', { turn: 1, step: 2 }),
+      at(47_002, 'step/start', { turn: 1, step: 3 }),
+      at(49_002, 'assistant/message', { turn: 1, step: 3, message, stream: [] }),
+      at(49_002, 'step/end', { turn: 1, step: 3 }),
+      messageAt(50_000, [], { inputTokens: 10, outputTokens: 900 }),
+    ])
+    expect(result).toEqual({
+      turns: 1, steps: 3, llmMs: 38_002, toolMs: 10_000, ttftMs: 35_000, ttftSteps: 1,
+      decodeMs: 36_002, decodeTokens: 360,
+    })
   })
 
   it('keeps the first attempt token boundary across an in-step retry', () => {
@@ -234,9 +276,9 @@ describe('sessionStats wall-time fold (controlled timestamps)', () => {
     ])).toEqual(totals({ turns: 1, steps: 1, llmMs: 4_000, ttftMs: 200, ttftSteps: 1 }))
   })
 
-  it('resumes a version 1 checkpoint between attempts with the same totals as full replay', () => {
+  it('resumes a version 2 checkpoint between attempts with the same totals as full replay', () => {
     const unit = sessionStatsProjectionDefinition
-    expect(unit.stateVersion).toBe(1)
+    expect(unit.stateVersion).toBe(2)
     const checkpoint = unit.stateSchema.parse({
       ...totals(),
       lastTurn: null,
@@ -256,7 +298,7 @@ describe('sessionStats wall-time fold (controlled timestamps)', () => {
     const resumed = unit.wire.view(suffix.reduce(unit.apply, checkpoint))
     expect(resumed).toEqual(fold([...prefix, ...suffix]))
     expect(resumed).toEqual(totals({
-      turns: 1, steps: 1, llmMs: 2_200, ttftMs: 200, ttftSteps: 1, decodeMs: 2_000, decodeTokens: 40,
+      turns: 1, steps: 1, llmMs: 2_200, ttftMs: 200, ttftSteps: 1, decodeMs: 2_200, decodeTokens: 40,
     }))
   })
 
@@ -369,7 +411,7 @@ describe('sessionStats wall-time fold (controlled timestamps)', () => {
     ])).toEqual(totals({ turns: 1, steps: 1, toolMs: 500 }))
   })
 
-  it('skips decode for an invalid usage report and ignores a duplicate assembled message', () => {
+  it('excludes invalid usage from throughput and ignores a duplicate assembled message', () => {
     const events = [
       at(1_000, 'step/start', { turn: 1, step: 1 }),
       messageAt(2_000, [{

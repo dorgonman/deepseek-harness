@@ -37,13 +37,13 @@ Global model selection API over the LLM registry and the configured Agent defaul
 ```ts cordis-catalog
 /**
  * Make the default an account model after login when no provider API key is configured.
- * A saved default naming a listed account model is retained with its reasoning effort.
+ * A listed, unrestricted account default retains its effort. Restricted routes cannot become defaults.
  * @returns after saving the first available model or retaining the existing default.
  */
 @Remote async initializeDefaultModel(): Promise<void>
 
 /**
- * Describe every currently routable model for Host-generation selectors.
+ * Describe listed models, including restrictions and placement metadata, for Host-generation selectors.
  * @returns the deployment default, routable provider IDs, models and failures by provider,
  * and active auxiliary tasks when the auxiliary model service is available.
  */

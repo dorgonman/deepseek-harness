@@ -105,6 +105,17 @@ describe('sessions.flush()', () => {
     expect(flushed).toEqual([session])
   })
 
+  it('requires the exact writer when a flush requests acknowledgement', async () => {
+    const ctx = await mount()
+    const session = await fixtureLive(ctx, testId('flush-acknowledgement'))
+    const writer = { id: 1 }
+    ctx.on('session/flush', () => undefined)
+    ctx.on('session/flush', async () => writer)
+
+    await expect(ctx.sessions.flush(session, writer)).resolves.toBe(true)
+    await expect(ctx.sessions.flush(session, { id: 1 })).resolves.toBe(false)
+  })
+
   it('dispatches session/flush with the owning carrier and awaits all listeners', async () => {
     const ctx = await mount()
     const scope = await mintScope(ctx, 'owner')

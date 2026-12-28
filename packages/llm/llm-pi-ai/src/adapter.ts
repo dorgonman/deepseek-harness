@@ -6,6 +6,7 @@
  * @module dsh-llm-pi-ai/adapter
  */
 
+import { createHmac, randomBytes } from 'node:crypto'
 import type {
   Api,
   AuthContext,
@@ -21,6 +22,7 @@ import type {
 import { estimateTextAndImageContentTokens } from '@earendil-works/pi-ai/utils/estimate'
 import {
   attributionHeaders,
+  contentHasFile,
   contentHasImage,
   LlmAdapter,
   LlmError,
@@ -33,10 +35,13 @@ import type {
   ImageAttachmentAccess,
   LlmImageRequestPricing,
   LlmModelInfo,
+  ModelPerformance,
+  ModelRequestProgress,
   LlmProviderInfo,
   LlmResolvedModelInfo,
   PreparedAdapterCall,
   ReasoningEffortId as ReasoningEffortIdType,
+  ResidentTarget,
   ResolvedRetryPolicy,
   StreamChunk,
   ToolSchema,
@@ -47,8 +52,11 @@ import { idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'
 import type { ResolvedPiAiProviderProfile } from './config.ts'
 import { requestImageTarget, toPiContext } from './context.ts'
 import { resolveImageRequestBudget } from './image-policy.ts'
+import { deliveredKinfJob, type KinfResidentTiming, observeKinfResident, prepareKinfResidentChat, readKinfSnapshot } from './kinf-resident-chat.ts'
+import { kinfMeasurements, kinfProgress, kinfRejectedTool, kinfRequestId, kinfTimings } from './kinf-progress.ts'
 import { conversationUpdates, createModels, getSupportedThinkingLevels } from './models.ts'
 import { toStreamChunks } from './stream.ts'
+import { omitOpenAICompletionsReasoningFields } from './reasoning-replay.ts'
 import { bindThinkingToPrefix } from './prefix-binding.ts'
 import type { PrefixDigests } from './prefix-binding.ts'
 import type { PiAiRequestHeaderContext } from './types.ts'
@@ -67,18 +75,35 @@ const ANTHROPIC_TOOL_UPDATE_PLACEHOLDER: ToolSchema = {
 interface PiAiSnapshot {
   /** The resolved profiles this collection was built from, used as its identity. */
   profiles: ReadonlyMap<string, ResolvedPiAiProviderProfile>
-  /** Providers for exactly those profiles; never mutated once published. */
+  /** Providers with executable models in this snapshot. */
   models: Models
 }
 
-/** Constructor options for {@link PiAiAdapter}: the two resolution hooks the plugin owns. */
+interface ActiveKinfRequest {
+  readonly id: string
+  readonly model: string
+  readonly started: number
+  readonly snapshot: PiAiSnapshot
+  readonly sessionId: NonNullable<GenerateOptions['sessionId']>
+  readonly signal: AbortSignal
+  reading?: { time: number; result: Promise<ModelRequestProgress | null> }
+}
+
+function hasKinfOutput(chunk: StreamChunk): boolean {
+  if (chunk.type === 'tool-call-delta') return chunk.argumentsDelta.length > 0
+  return (chunk.type === 'text-delta' || chunk.type === 'reasoning-delta') && chunk.text.length > 0
+}
+
+/** Constructor options for {@link PiAiAdapter}: profile, credential, and request hooks owned by the plugin. */
 export interface PiAiAdapterOptions {
   /** Current validated profiles by provider route; called once per operation. */
   profiles: () => ReadonlyMap<string, ResolvedPiAiProviderProfile>
+  /** Consume one foreground step authorized by the Session owner. */
+  admitManualChat?: (options: GenerateOptions) => boolean
   /**
    * Resolve the credential for one already-resolved profile; called once per
-   * stream call and frozen for that call, and by `listModels`, which offers no
-   * models while it throws `MISSING_CREDENTIAL`. `undefined` defers to the route's own
+   * stream call and frozen for that call, and by `listModels`, which offers only
+   * pending models on `MISSING_CREDENTIAL`. `undefined` defers to the route's own
    * pi-ai auth, which for an installed catalog route is its provider-native
    * ambient discovery; the plugin allows that only for a profile naming no
    * credential at all, because a named reference that misses throws `LlmError`
@@ -122,6 +147,8 @@ export interface PiAiAdapterOptions {
    * conversation report them again.
    */
   onThinkingOmitted?: (detail: { provider: string; model: string; count: number }) => void
+  /** Observe only verified, priced resident compaction calls. */
+  onResidentTiming?: (timing: KinfResidentTiming) => void
 }
 
 /** The two auth injectables a pi-ai collection is built with. */
@@ -266,6 +293,9 @@ function requestHeaders(
  */
 export class PiAiAdapter extends LlmAdapter {
   private snapshot: PiAiSnapshot | undefined
+  private readonly activeKinf = new Map<ActiveKinfRequest['sessionId'], ActiveKinfRequest>()
+  readonly #kinfScopeKey = randomBytes(32)
+  private benchmarks?: { snapshot: PiAiSnapshot; time: number; profiles: Promise<Map<string, ModelPerformance>> }
 
   constructor(private readonly config: PiAiAdapterOptions) {
     super()
@@ -330,6 +360,10 @@ export class PiAiAdapter extends LlmAdapter {
   /** The configured descriptor for one exact route/model pair within one snapshot. */
   private modelOf(snapshot: PiAiSnapshot, provider: string, model: string): Model<Api> {
     const profile = this.profileOf(snapshot, provider)
+    const pending = profile.pendingModels.get(model)
+    if (pending !== undefined) {
+      throw new LlmError(`Model "${provider}/${model}" is pending. ${pending.reason}`, 'MODEL_PENDING')
+    }
     const failure = profile.modelErrors.get(model)
       ?? (profile.piProvider === undefined ? profile.catalogError : undefined)
     if (failure !== undefined) throw new LlmError(failure, 'INVALID_CONFIG')
@@ -344,29 +378,67 @@ export class PiAiAdapter extends LlmAdapter {
     // The configured name, not the route key: `displayName` exists so a
     // deployment can label a route, and a label only the configuration surface
     // reads would leave every selector showing the raw key.
-    return { id: provider, name: this.current().profiles.get(provider)?.displayName ?? provider }
+    const profile = this.current().profiles.get(provider)
+    return {
+      id: provider,
+      name: profile?.displayName ?? provider,
+      ...profile?.picker === undefined ? {} : { picker: structuredClone(profile.picker) },
+    }
   }
 
   override providerRetryPolicy(provider: string): ResolvedRetryPolicy | undefined {
     return this.current().profiles.get(provider)?.retryPolicy
   }
 
+  override modelPendingReason(provider: string, model: string): string | undefined {
+    return this.current().profiles.get(provider)?.pendingModels.get(model)?.reason
+  }
+
+  override modelManualChatOnly(provider: string, model: string): boolean {
+    return this.current().profiles.get(provider)?.manualChatModels?.has(model) === true
+  }
+
+  override modelForegroundTools(provider: string, model: string): boolean {
+    return this.current().profiles.get(provider)?.foregroundToolModels?.has(model) === true
+  }
+
   override listModels(provider: string): Promise<readonly LlmModelInfo[]> {
     return Promise.resolve().then(async () => {
       const snapshot = this.current()
       const profile = this.profileOf(snapshot, provider)
+      const pending: LlmModelInfo[] = Array.from(profile.pendingModels, ([id, entry]) => ({
+        provider, id, name: entry.name, description: entry.reason, badge: { text: 'Pending', tone: 'warning' },
+        ...provider === 'kinf-litellm' ? { automaticPlacement: false } : {},
+      }))
+      if (profile.piProvider === undefined) return pending
       try { await this.config.resolveApiKey(provider, profile) }
       catch (error) {
-        // A route whose named key does not resolve cannot serve a request, so it offers no models until the key is stored.
-        if (error instanceof LlmError && error.code === 'MISSING_CREDENTIAL') return []
+        if (error instanceof LlmError && error.code === 'MISSING_CREDENTIAL') return pending
         throw error
       }
-      return snapshot.models.getModels(provider).map(model => ({
-        provider,
-        id: model.id,
-        name: model.name,
-        inputModalities: [...model.input],
-      }))
+      const measurements = provider === 'kinf-litellm' ? await this.measuredModels(snapshot) : undefined
+      const executable = snapshot.models.getModels(provider).map((model): LlmModelInfo => {
+        const performance = measurements?.get(model.id)
+        return {
+          provider,
+          id: model.id,
+          name: model.name,
+          ...performance && { performance },
+          ...provider === 'kinf-litellm' ? { automaticPlacement: /^auto@[a-z][a-z0-9-]{0,62}$/.test(model.id) } : {},
+          ...profile.foregroundToolModels?.has(model.id) ? {
+            badge: { text: 'Tools', tone: 'info' },
+            description: 'Select to run a foreground turn with Session tools. Automatic use is disabled.',
+          } : {},
+          ...profile.manualChatModels?.has(model.id) ? {
+            badge: { text: 'Manual Chat only', tone: 'warning' },
+            description: 'Select this model in a Chat only session. Tools and automatic use are disabled.',
+          } : {},
+          inputModalities: profile.kinfResidentInstance !== undefined || profile.manualChatModels?.has(model.id)
+            ? ['text']
+            : [...model.input],
+        }
+      })
+      return [...executable, ...pending]
     })
   }
 
@@ -377,6 +449,8 @@ export class PiAiAdapter extends LlmAdapter {
   ): Promise<LlmResolvedModelInfo> {
     return Promise.resolve().then(() => {
       const snapshot = this.current()
+      const pending = this.profileOf(snapshot, provider).pendingModels.get(model)
+      if (pending !== undefined) return { provider, id: model, name: pending.name, description: pending.reason }
       return this.modelInfo(snapshot, provider, model)
     })
   }
@@ -384,19 +458,35 @@ export class PiAiAdapter extends LlmAdapter {
   private modelInfo(snapshot: PiAiSnapshot, provider: string, model: string): LlmResolvedModelInfo {
     const profile = this.profileOf(snapshot, provider)
     const resolvedModel = this.modelOf(snapshot, provider, model)
+    // Only a cap the deployment configured is a request default; the
+    // catalog's `maxTokens` sizes the model and stops there.
+    const configuredMaxTokens = profile.configuredMaxTokens.get(model)
+    if (profile.kinfResidentInstance !== undefined) {
+      const { systemPromptUpdate } = conversationUpdates(resolvedModel)
+      return {
+        provider,
+        id: model,
+        name: resolvedModel.name,
+        context: { contextWindow: resolvedModel.contextWindow },
+        inputModalities: ['text'],
+        nativeTools: false,
+        inputProjectionPolicy: 'reject',
+        ...systemPromptUpdate === undefined ? {} : { systemPromptUpdate },
+        ...configuredMaxTokens === undefined ? {} : { defaultMaxTokens: configuredMaxTokens },
+      }
+    }
     // A configured level this model cannot take describes as no default, so
     // the request path still refuses it instead of running at `off`.
     const defaultLevel = profile.reasoning === undefined
       ? impliedReasoningLevel(resolvedModel)
       : describableReasoningLevel(resolvedModel, profile.reasoning)
-    // Only a cap the deployment configured is a request default; the
-    // catalog's `maxTokens` sizes the model and stops there.
-    const configuredMaxTokens = profile.configuredMaxTokens.get(model)
     return {
       provider,
       id: model,
       name: resolvedModel.name,
-      inputModalities: [...resolvedModel.input],
+      inputModalities: profile.manualChatModels?.has(model) ? ['text'] : [...resolvedModel.input],
+      ...profile.manualChatModels?.has(model) ? { nativeTools: false, inputProjectionPolicy: 'reject' as const } : {},
+      ...profile.foregroundToolModels?.has(model) ? { nativeTools: true, inputProjectionPolicy: 'reject' as const } : {},
       context: { contextWindow: resolvedModel.contextWindow },
       ...configuredMaxTokens === undefined ? {} : { defaultMaxTokens: configuredMaxTokens },
       ...reasoningInfo(resolvedModel, defaultLevel),
@@ -404,16 +494,153 @@ export class PiAiAdapter extends LlmAdapter {
     }
   }
 
+  override async observeResident(provider: string, signal?: AbortSignal): Promise<ResidentTarget | undefined> {
+    const snapshot = this.current()
+    const profile = this.profileOf(snapshot, provider)
+    const { baseURL, kinfResidentInstance: instance } = profile
+    if (!instance || !baseURL) throw new LlmError('resident-only provider required', 'INVALID_CONFIG')
+    const apiKey = await this.config.resolveApiKey(provider, profile)
+    if (!apiKey) throw new LlmError('resident observation requires its scoped credential', 'MISSING_CREDENTIAL')
+    const target = await observeKinfResident({
+      instance, baseURL, apiKey, headers: {}, timeoutMs: profile.timeoutMs ?? Math.ceil(profile.streamIdleTimeoutMs),
+    }, signal)
+    if (!target || profile.pendingModels.has(target.model) || profile.manualChatModels?.has(target.model)
+      || profile.foregroundToolModels?.has(target.model)
+      || !snapshot.models.getModel(provider, target.model)) return undefined
+    const descriptor = this.modelOf(snapshot, provider, target.model)
+    if (!descriptor.input.includes('text') || descriptor.baseUrl !== baseURL) return undefined
+    return {
+      ...target,
+      contextWindow: Math.min(target.contextWindow, descriptor.contextWindow),
+      maxOutput: Math.min(target.maxOutput, descriptor.maxTokens),
+    }
+  }
+
   override prepareCall(provider: string, model: string, _signal?: AbortSignal): Promise<PreparedAdapterCall> {
     const snapshot = this.current()
+    const profile = this.profileOf(snapshot, provider)
+    const instance = profile.kinfResidentInstance
+    const info = this.modelInfo(snapshot, provider, model)
+    if (instance !== undefined) {
+      const descriptor = this.modelOf(snapshot, provider, model)
+      const supportsMidConvoSystemMessages = info.systemPromptUpdate === 'in-history'
+      return Promise.resolve({
+        model: info,
+        stream: () => this.requireKinfPricing(),
+        preparePricedRequest: async (options) => {
+          if (options.provider !== provider || options.model !== model) {
+            throw new LlmError('the request does not match the prepared KINF resident route', 'INVALID_PREPARED_CALL')
+          }
+          options.signal?.throwIfAborted()
+          const apiKey = await this.config.resolveApiKey(provider, profile)
+          options.signal?.throwIfAborted()
+          if (apiKey === undefined) {
+            throw new LlmError('the KINF resident route requires its scoped credential', 'MISSING_CREDENTIAL')
+          }
+          return prepareKinfResidentChat(options, {
+            baseURL: descriptor.baseUrl,
+            instance,
+            apiKey,
+            contextWindow: descriptor.contextWindow,
+            supportsMidConvoSystemMessages,
+            timeoutMs: profile.timeoutMs ?? Math.ceil(profile.streamIdleTimeoutMs),
+            headers: requestHeaders(profile.headers, options, descriptor.baseUrl, this.config.prepareHeaders),
+          }, this.config.onResidentTiming)
+        },
+      })
+    }
     return Promise.resolve({
-      model: this.modelInfo(snapshot, provider, model),
+      model: info,
       stream: options => this.streamWithSnapshot(options, snapshot),
     })
   }
 
+  private requireKinfPricing(): never {
+    throw new LlmError('the KINF resident route requires a prepared input count', 'INVALID_PREPARED_CALL')
+  }
+
   stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     return this.streamWithSnapshot(options, this.current())
+  }
+
+  private async observation(snapshot: PiAiSnapshot, signal?: AbortSignal) {
+    const resident = snapshot.profiles.get('kinf-resident-summary')
+    if (!resident?.kinfResidentInstance || !resident.baseURL || !resident.apiKeyEnv || signal?.aborted) return
+    try {
+      const apiKey = await this.config.resolveApiKey(resident.provider, resident)
+      if (apiKey) return await readKinfSnapshot({
+        baseURL: resident.baseURL, instance: resident.kinfResidentInstance, apiKey,
+      }, signal)
+    } catch (_observationFailed) {
+      // Progress and measurements are optional. Observation failure leaves inference alone.
+      return undefined
+    }
+    return undefined
+  }
+
+  private measuredModels(snapshot: PiAiSnapshot): Promise<Map<string, ModelPerformance>> {
+    const now = Date.now()
+    if (this.benchmarks?.snapshot === snapshot && now - this.benchmarks.time < 30000) return this.benchmarks.profiles
+    const profiles = this.observation(snapshot).then(data => data ? kinfMeasurements(data) : new Map<string, ModelPerformance>())
+    this.benchmarks = { snapshot, time: now, profiles }
+    return profiles
+  }
+
+  override requestProgress(sessionId: ActiveKinfRequest['sessionId'], signal: AbortSignal) {
+    const active = this.activeKinf.get(sessionId)
+    if (!active || active.signal.aborted || signal.aborted) return
+    // Share a read between views of the same Session. Closing a viewer never cancels generation.
+    const now = Date.now()
+    if (!active.reading || now - active.reading.time >= 1000) {
+      const result = this.observation(active.snapshot, active.signal).then((data): ModelRequestProgress | null => {
+        if (active.signal.aborted || this.activeKinf.get(sessionId) !== active) return null
+        return data ? kinfProgress(data, active) : { phase: 'unavailable' }
+      })
+      active.reading = { time: now, result }
+    }
+    return active.reading.result.then(value =>
+      signal.aborted || active.signal.aborted || this.activeKinf.get(sessionId) !== active ? null : value)
+  }
+
+  /** Preserve the selector for replay. A delivered receipt alone can label the actual route. */
+  private async kinfFinish(
+    chunk: Extract<StreamChunk, { type: 'finish' }>,
+    snapshot: PiAiSnapshot,
+    started: number,
+    signal: AbortSignal,
+    requested: string,
+    partial: boolean,
+    active?: ActiveKinfRequest,
+  ): Promise<StreamChunk> {
+    if (chunk.reason.kind === 'error') {
+      const failure = chunk.reason.failure
+      if (!['SERVER', 'PI_AI_ERROR', 'TRANSPORT', 'INVALID_REQUEST'].includes(failure.code)
+        && !(partial && failure.code === 'TIMEOUT')) return chunk
+      // LiteLLM can return the same HTTP status for a broken stream and a
+      // model refusal. Only a fresh native receipt identifies the latter.
+      const data = active && await this.observation(snapshot, signal)
+      signal.throwIfAborted()
+      let code: 'KINF_TOOL_ARGUMENTS_REJECTED' | 'KINF_RESPONSE_INTERRUPTED'
+      if (data && kinfRejectedTool(data, active)) code = 'KINF_TOOL_ARGUMENTS_REJECTED'
+      else if (partial) code = 'KINF_RESPONSE_INTERRUPTED'
+      else return chunk
+      return { ...chunk, reason: { kind: 'error', failure: { ...failure, code } } }
+    }
+    const replay = chunk.replayState
+    if (!replay || typeof replay.response !== 'object' || replay.response === null) return chunk
+    const { responseModel: _alias, kinfTimings: _untrusted, ...response } = replay.response as Record<string, unknown>
+    const id = response.responseId
+    if (typeof id === 'string' && /^kinf-[0-9]{1,20}-[0-9]{1,20}$/.test(id)
+      && (!active || id === active.id) && !signal.aborted) {
+      const data = await this.observation(snapshot, signal)
+      const job = data && deliveredKinfJob(data, id, started)
+      if (job && (requested.startsWith('auto@') || requested === job.model)) {
+        response.responseModel = job.model
+        const timings = kinfTimings(job)
+        if (timings) response.kinfTimings = timings
+      }
+    }
+    return { ...chunk, replayState: { ...replay, response } }
   }
 
   private async * streamWithSnapshot(
@@ -429,7 +656,23 @@ export class PiAiAdapter extends LlmAdapter {
     // mid-request builds a separate snapshot, so this request finishes under
     // the one it started with and the next call picks up the new one.
     const profile = this.profileOf(snapshot, options.provider)
+    if (profile.kinfResidentInstance !== undefined || options.residentBinding !== undefined) this.requireKinfPricing()
     const model = this.modelOf(snapshot, options.provider, options.model)
+    const manual = profile.manualChatModels?.has(options.model)
+    const foreground = profile.foregroundToolModels?.has(options.model)
+    if ((manual || foreground)
+      && options.messages.some(message => contentHasFile(message.content) || contentHasImage(message.content))) {
+      throw new LlmError('An explicit foreground request requires text input.', 'UNSUPPORTED_CONTENT')
+    }
+    if (foreground && (options.sessionId === undefined || (options as GenerateOptions<string>).purpose !== undefined
+      || this.config.admitManualChat?.(options) !== true)) {
+      throw new LlmError('Select this model explicitly for a new owner turn with tools.', 'UNSUPPORTED_OPTION')
+    }
+    if (manual
+      && (options.sessionId === undefined || (options as GenerateOptions<string>).purpose !== undefined || options.tools?.length
+        || this.config.admitManualChat?.(options) !== true)) {
+      throw new LlmError('This model needs an explicit Chat only selection and a new owner message.', 'UNSUPPORTED_OPTION')
+    }
     const updates = conversationUpdates(model)
     // pi-ai collapses Anthropic tool updates without an initially active declaration.
     const tools = options.tools ?? []
@@ -450,8 +693,11 @@ export class PiAiAdapter extends LlmAdapter {
     const upstream = options.signal === undefined
       ? consumer.signal
       : AbortSignal.any([options.signal, consumer.signal])
-    const streamIdleTimeoutMs = profile.streamIdleTimeoutMs
+    const manualTimeout = profile.manualChatTimeouts?.get(options.model)
+    const streamIdleTimeoutMs = manualTimeout ?? profile.streamIdleTimeoutMs
     using watchdog = idleWatchdog(upstream, streamIdleTimeoutMs, 'LLM_STREAM_IDLE_TIMEOUT')
+    let active: ActiveKinfRequest | undefined
+    let partial = false
 
     try {
       const containsImage = options.messages.some(message => contentHasImage(message.content))
@@ -466,7 +712,7 @@ export class PiAiAdapter extends LlmAdapter {
         this.config.onReplayDegrade?.({ provider: options.provider, model: options.model, reason })
       }
       const prefixDigests: PrefixDigests = new Map()
-      const converted = attachments === undefined
+      const convertedHistory = attachments === undefined
         ? toPiContext(request, undefined, onReplayDegrade, updates.systemPromptUpdate === 'in-history', prefixDigests)
         : await toPiContext({ ...request, signal: watchdog.signal }, {
           attachments,
@@ -476,6 +722,13 @@ export class PiAiAdapter extends LlmAdapter {
           imageOffloadCountQuantum: profile.imageOffloadCountQuantum,
           requestImagePolicy: resolveImageRequestBudget(model, profile),
         }, onReplayDegrade, updates.systemPromptUpdate === 'in-history', prefixDigests)
+      // Some non-reasoning Chat Completions endpoints stream reasoning_content
+      // but reject it on input. A route that transports thinking as text
+      // already keeps it out of that field and keeps pi-ai's conversion.
+      const converted = model.api === 'openai-completions' && !model.reasoning
+        && (model as Model<'openai-completions'>).compat?.requiresThinkingAsText !== true
+        ? omitOpenAICompletionsReasoningFields(convertedHistory)
+        : convertedHistory
       const manualThinking = model.reasoning && reasoning !== undefined && reasoning !== 'off'
         && (model as Model<'anthropic-messages'>).compat?.forceAdaptiveThinking !== true
       const { context, digest } = bindThinkingToPrefix(converted, model.api, prefixDigests, manualThinking, (count) => {
@@ -484,15 +737,54 @@ export class PiAiAdapter extends LlmAdapter {
       // The last response decides: pi-ai reports each one, and a call it
       // resends ends on the response to the request it sent last.
       let lastResponse: ProviderResponse | undefined
-      const events = snapshot.models.streamSimple(model, context, {
+      const kinf = options.provider === 'kinf-litellm' && model.api === 'openai-completions'
+        && /^(?:auto@[a-z][a-z0-9-]{0,62}|chat-[a-zA-Z0-9_-]{1,95})$/.test(options.model)
+      const started = Date.now()
+      const streamOptions: SimpleStreamOptions = {
         ...profileOptions(profile, reasoning, apiKey),
+        ...manualTimeout === undefined ? {} : { timeoutMs: manualTimeout },
         onResponse: (response) => { lastResponse = response },
         ...options.temperature === undefined ? {} : { temperature: options.temperature },
         ...options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens },
         ...options.sessionId === undefined ? {} : { sessionId: String(options.sessionId) },
         signal: watchdog.signal,
         headers: requestHeaders(profile.headers, options, model.baseUrl, this.config.prepareHeaders),
-      })
+      }
+      const sessionId = options.sessionId
+      const kinfChat = kinf && sessionId !== undefined
+        && (options as GenerateOptions<string>).purpose === undefined && !options.residentBinding
+      if (kinf && streamOptions.headers?.['x-kinf-prompt-scope'] !== undefined) {
+        throw new LlmError('X-Kinf-Prompt-Scope is reserved for the submitting Session.', 'REQUEST_HEADERS')
+      }
+      if (kinfChat && sessionId
+        && snapshot.profiles.get('kinf-resident-summary')?.kinfResidentInstance
+        && !Object.keys(streamOptions.headers ?? {}).some(key => key.toLowerCase() === 'x-request-id')) {
+        streamOptions.onPayload = (payload) => {
+          if (!payload || typeof payload !== 'object' || Array.isArray(payload) || 'extra_headers' in payload) return
+          active = { sessionId, snapshot, started, model: options.model, signal: watchdog.signal, id: kinfRequestId() }
+          this.activeKinf.set(sessionId, active)
+          // This value correlates adjacent prompts without exposing a Session ID
+          // or enabling durable model affinity. Each attempt still has its own ID.
+          const scope = createHmac('sha256', this.#kinfScopeKey)
+            .update(JSON.stringify([model.baseUrl, options.model, sessionId])).digest('hex')
+          return { ...payload, extra_headers: { 'X-Request-ID': active.id, 'X-Kinf-Prompt-Scope': scope } }
+        }
+      }
+      // pi-ai streamSimple reserves 4096 extra input tokens, forcing one
+      // output token even for an empty 2K context. Use the protocol stream
+      // for those tiny manual chats and capped foreground tools. Preserve
+      // smaller caller limits and the native owner's real window check.
+      const manualCap = foreground || (options.provider === 'kinf-litellm' && model.api === 'openai-completions'
+        && !model.reasoning && model.input.length === 1 && model.input[0] === 'text'
+        && model.contextWindow <= 4096 && manual)
+        ? profile.configuredMaxTokens.get(options.model)
+        : undefined
+      const events = manualCap === undefined
+        ? snapshot.models.streamSimple(model, context, streamOptions)
+        : snapshot.models.stream(model, context, {
+          ...streamOptions,
+          maxTokens: Math.min(manualCap, options.maxTokens ?? manualCap),
+        })
       const chunks = toStreamChunks(events, model.contextWindow, options.signal, model.id, digest, () => lastResponse)
       const iterator = chunks[Symbol.asyncIterator]()
       let exhausted = false
@@ -503,7 +795,13 @@ export class PiAiAdapter extends LlmAdapter {
             exhausted = true
             return
           }
-          yield result.value
+          const chunk = result.value
+          if (kinf && chunk.type === 'finish' && (active || options.model.startsWith('auto@') || (partial && chunk.reason.kind === 'error'))) {
+            yield await this.kinfFinish(chunk, snapshot, started, watchdog.signal, options.model, partial, active)
+          } else {
+            if (kinfChat && hasKinfOutput(chunk)) partial = true
+            yield chunk
+          }
         }
       } finally {
         if (!exhausted) {
@@ -516,13 +814,19 @@ export class PiAiAdapter extends LlmAdapter {
       }
     } catch (error: unknown) {
       if (timeoutOf(watchdog.signal, 'LLM_STREAM_IDLE_TIMEOUT') !== undefined) {
-        throw new LlmError(`pi-ai stream idle timeout after ${streamIdleTimeoutMs}ms`, 'TIMEOUT', { cause: error })
+        const message = `pi-ai stream idle timeout after ${streamIdleTimeoutMs}ms`
+        if (partial) throw new LlmError(message, 'KINF_RESPONSE_INTERRUPTED', { cause: error })
+        throw new LlmError(message, 'TIMEOUT', { cause: error })
       }
       if (options.signal?.aborted) {
         throw new LlmError('pi-ai request aborted by caller', 'ABORTED', { cause: error })
       }
+      if (partial && error instanceof LlmError && error.code === 'STREAM_CLOSED') {
+        throw LlmError.fromFailure({ ...error.failure, code: 'KINF_RESPONSE_INTERRUPTED' }, { cause: error })
+      }
       throw error
     } finally {
+      if (active && this.activeKinf.get(active.sessionId) === active) this.activeKinf.delete(active.sessionId)
       consumer.abort('pi-ai stream consumer stopped')
     }
   }

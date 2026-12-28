@@ -95,18 +95,17 @@ export interface ImageBlock {
   attachment: ImageAttachmentRef
   /**
    * Derived from a durable image-offload decision or preserved by a message
-   * rewrite. Every route sends placeholder text naming the image and its
-   * available read-only path instead of image bytes.
+   * rewrite. Routes that allow projection send placeholder text naming
+   * the image and its available read-only path instead of image bytes.
    */
   offloaded?: true
 }
 
 /**
- * A durable verbatim file reference, valid in user content. Files never reach
- * a provider natively: request assembly projects every occurrence to
- * deterministic handle text (name, byte size, and the read-only saved path),
- * so adapters and providers see text in its place while the durable log keeps
- * the structured reference for presentation and authorization.
+ * A durable verbatim file reference, valid in user content. Request assembly
+ * rejects files on routes that forbid projection. Otherwise it sends handle
+ * text with the name, byte size and read-only saved path. The log keeps the
+ * structured reference for presentation and authorization.
  */
 export interface FileBlock {
   type: 'file'
@@ -205,6 +204,22 @@ export interface TokenUsage {
   reasoningTokens?: number
 }
 
+/** Adapter evidence for one counted or conservatively bounded wire payload. */
+export interface LlmRequestPrice {
+  readonly assurance: 'exact' | 'upper-bound'
+  /** Non-secret, versioned tokenizer and template identifier. */
+  readonly pricingIdentity: string
+  /** Non-secret generation identifier of the captured adapter or serving route. */
+  readonly generation: string
+  /** SHA-256 identity of the projected wire request, without its contents. */
+  readonly projectionId: string
+  readonly inputTokens: number
+  /** Effective wire output cap. */
+  readonly completionTokens: number
+  /** Any additional reservation not included in the two counts. */
+  readonly marginTokens: number
+}
+
 /**
  * Request price of one ordered image occurrence under one exact model route's
  * request projection. The adapter estimates the visual tokens for a retained
@@ -242,6 +257,11 @@ export interface LlmProviderInfo {
   id: string
   /** Human-readable provider name for selectors and diagnostics. */
   name: string
+  /** Presentation only. Shortcuts refer to canonical IDs in this provider's complete catalog. */
+  picker?: {
+    catalogLabel: string
+    groups: { label: string; models: string[] }[]
+  }
 }
 
 /** Merge-extensible provider model modality vocabulary. */
@@ -375,6 +395,56 @@ export interface LlmModelBadge {
   tone: LlmModelBadgeTone
 }
 
+/** Native decode and the observed output span have different denominators. */
+export interface ModelLatencySample {
+  readonly firstMs: number
+  readonly wallMs: number
+  readonly queueMs: number
+  readonly prefillTps?: number
+  readonly decodeTps?: number
+  readonly outputSpanTps?: number
+}
+
+/** Conditions shared by comparable deployment measurements. */
+export interface ModelWorkload {
+  readonly date: string
+  readonly samples: number
+  readonly inputTokens: number
+  readonly outputTokens: number
+}
+
+/** Reference measurements for a registered node and one exact deployment. */
+export interface ModelPerformance {
+  readonly node: string
+  readonly runtime: string
+  readonly short?: ModelWorkload & {
+    readonly cold: ModelLatencySample
+    readonly warm: ModelLatencySample
+  }
+  readonly agent?: ModelWorkload & {
+    readonly queueMs: number
+    readonly prefillTps: number
+    readonly decodeTps: number
+    readonly turnMs: number
+  }
+}
+
+/** The Session resource used to look up an active provider request. */
+export type LlmProgressSessionId = Branded<'SessionId'>
+
+/** Ephemeral display data for the caller's generation. No peer identities or transcript entries. */
+export type ModelRequestProgress =
+  | { readonly phase: 'assigning' | 'unavailable' }
+  | {
+    readonly phase: 'queued' | 'waiting_for_tools' | 'handover' | 'loading' | 'processing' | 'generating'
+    readonly node: string
+    readonly model: string
+    readonly requestsAhead?: number
+    readonly active?: number
+    readonly estimatedWaitMs?: number
+    readonly performance?: ModelPerformance
+  }
+
 /** One adapter-discovered model; catalog membership is advisory, not request validation. */
 export interface LlmModelInfo {
   /** Provider route that owns this model entry. */
@@ -392,6 +462,10 @@ export interface LlmModelInfo {
    * omits it, and no model request or Session event carries it.
    */
   badge?: LlmModelBadge
+  /** Optional deployment comparisons for the model selector only. */
+  performance?: ModelPerformance
+  /** Placement will be resolved by the provider after submission. */
+  automaticPlacement?: boolean
 }
 
 /** Provider-owned context capacity for one exact provider/model route. */
@@ -462,10 +536,26 @@ export type ToolUpdate = 'in-history' | 'addition-only'
 
 /** Exact-route model metadata resolved by its owning adapter. */
 export interface LlmResolvedModelInfo extends LlmModelInfo {
+  /** Whether requests may declare native tools; omission preserves normal tool admission. */
+  nativeTools?: boolean
+  /** Reject non-text input before projecting files or images; omission preserves normal projection. */
+  inputProjectionPolicy?: 'reject'
+  /**
+   * Adapter-owned request protocol when the route is not ordinary chat.
+   * Callers that need generated text, such as compaction summarization, must
+   * reject a non-chat protocol instead of accepting its structured readout.
+   */
+  requestProtocol?: 'kinf-decision-v1'
   /** Provider-owned context capacity when known. */
   context?: LlmModelContext
   /** Adapter-configured per-request output cap materialized when callers omit one. */
   defaultMaxTokens?: number
+  /**
+   * Output cap the adapter's transport applies when the request omits one.
+   * Callers can reserve this allowance separately from a deployment's
+   * configured default. It does not materialize a request control.
+   */
+  transportMaxTokens?: number
   /** Adapter-owned selectable reasoning levels when exposed. */
   reasoning?: LlmModelReasoningInfo
   /** Declared mid-conversation system prompt handling; absent means only a leading system message is read. */
@@ -575,6 +665,43 @@ export interface LlmRequestPurposeMap {}
 export type LlmRequestPurpose = Extract<keyof LlmRequestPurposeMap, string>
 
 /**
+ * Immutable resident dispatch identity bound to one prepared call. A transport
+ * that cannot enforce this identity must refuse the call instead of dispatching
+ * it under a merely resolved alias.
+ */
+export interface ResidentCallBinding {
+  /** Resident-only precondition schema declared by the selected deployment. */
+  readonly schema: string
+  /** Runtime instance that owns the loaded deployment. */
+  readonly instance: string
+  /** Host generation that must still be serving the deployment. */
+  readonly hostGeneration: string
+  /** Serving variant and revision the caller measured. */
+  readonly servingVariantId: string
+  /** Exact variant revision. */
+  readonly servingVariantRevision: string
+  /** Loaded model artifact identity. */
+  readonly modelArtifact: string
+  /** Artifact revision. */
+  readonly artifactRevision: string
+  /** Target configuration revision the deployment was validated against. */
+  readonly targetConfigRevision: string
+  /** Resident generation that must not rotate before acceptance. */
+  readonly residentGeneration: string
+  /** Physical node and endpoint that produced this observation. */
+  readonly nodeId: string
+  readonly observedOrigin: string
+}
+
+/** Passive, text-only deployment observation. Each request still needs its own price. */
+export interface ResidentTarget {
+  readonly model: string
+  readonly contextWindow: number
+  readonly maxOutput: number
+  readonly binding: ResidentCallBinding
+}
+
+/**
  * A single model request, fully assembled.
  * @typeParam Purpose - declared purpose keys for callers; forwarding adapters may accept `string`.
  */
@@ -602,6 +729,11 @@ export interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {
   toolHistory?: ToolHistory
   temperature?: number
   maxTokens?: number
+  /**
+   * Immutable resident dispatch identity when the caller selected a loaded
+   * resident deployment. A transport without resident support must refuse it.
+   */
+  residentBinding?: ResidentCallBinding
   /**
    * Stop sequences: generation halts as soon as the model produces any one of
    * these strings (adapters map to the provider's stop field, e.g. OpenAI

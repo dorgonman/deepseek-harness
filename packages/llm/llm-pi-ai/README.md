@@ -35,6 +35,12 @@ Choose this adapter when the same composition serves several providers, when a r
 
 ### Configure provider routes
 
+Set `pendingReason` to a nonblank explanation to keep a model visible with a warning badge even when a named credential is missing. A route with only pending models needs no endpoint, protocol or key. The adapter reports no capacity for these entries and rejects inference with `MODEL_PENDING` before credential lookup. Remove the reason to enable the configured model on the next request.
+
+Set `manualChatOnly: true` for a model the owner must select in a Chat only Session. Each step requires permission for this Session and turn. The adapter refuses tools, files, images and auxiliary calls. A pending reason still prevents dispatch. The optional `manualChatTimeoutMs` sets both SDK and stream idle timeouts for this active model in whole milliseconds from 1 through 2,147,483,647. Other models keep their own budgets.
+
+Set `foregroundTools: true` for an owner-selected OpenAI completions model that uses Session tools. Specify text input, disabled reasoning, `contextWindow`, `maxTokens`, and `manualChatTimeoutMs`. A fresh owner message starts the turn. Each tool continuation needs its own step on that turn. Normal tool permissions still apply. A restored Session needs a new selection. Pending rows, automatic requests, defaults and resident compaction cannot use this route.
+
 Each profile may set a `retryPolicy`; omission uses normal mode with five retries. `apiKeyEnv` is a credential reference resolved per request through the harness credential seam, so no secret enters the configuration file; a reference that resolves to nothing fails the request with `MISSING_CREDENTIAL`. Omitting it leaves the route configured-but-keyless, which for an installed catalog route defers to pi-ai's provider-native ambient discovery.
 
 ```yaml
@@ -80,8 +86,10 @@ Each profile may set a `retryPolicy`; omission uses normal mode with five retrie
 |---|---|---|
 | `apiKeyEnv` | absent | Credential reference resolved per request; omission defers to pi-ai ambient discovery |
 | `displayName` | provider name | Label shown by selector surfaces |
+| `picker` | absent | Ordered `groups` of `{ label, models }` shortcuts and a `catalogLabel` for the full list. Model IDs resolve within this provider. |
 | `api` | catalog protocol | Wire protocol; only needed for routes the catalog does not supply |
 | `baseURL` | catalog endpoint | Endpoint of every model on the route |
+| `kinfResidentInstance` | absent | Exact KINF managed instance for authenticated count and priced compaction |
 | `models` | installed catalog | Replaces the route's catalog wholesale; each entry defaults from the installed model |
 | `modelOverrides` | none | Reshapes individual installed-catalog models without replacing the rest |
 | `compat` | catalog detection | Wire-compatibility switches for unrecognized endpoints |
@@ -101,6 +109,12 @@ The adapter reads `inputLimits.images.resize` from the selected provider and mod
 The catalog also supplies the per-image base64 byte limit. `requestImageMaxBytes` overrides the per-image cap in raw encoded bytes. The effective hard limit is `min(3 × floor(maxRequestImageBytes / (4 × requestImageBudgetCount)), requestImageMaxBytes or catalog cap or 1 MiB)`, with the catalog cap converted using `3 × floor(catalogBytes / 4)`. Configuration must allow at least four aggregate base64 bytes per budget share. Defaults allocate 0.75 MiB per image, so 20 images at that limit use at most 20 MiB of base64 payload. Budget shares stay fixed as history grows. `maxRequestImages` separately controls retained occurrences.
 
 pi exposes no separate soft-byte target: the shared encoder's `imageTargetBytes` equals its effective `maxImageBytes`. After the quality ladder, images that still exceed the limit are resized and re-encoded until they fit; an impossible limit fails explicitly. Stored attachments stay unchanged. Image descriptors and screenshot coordinates use the final encoded dimensions. Increase `requestImageBudgetCount` for smaller per-image allocations, or decrease it for larger ones; the aggregate cap still applies to actual payloads.
+
+Resident compaction is off by default. To enable it, set `kinfResidentInstance`, `api: openai-completions`, a direct `http://127.0.0.1:<port>/v1` base URL and an `apiKeyEnv` reference with the host's `resident_input_count` scope. The adapter checks the loaded deployment, sends the final text and output cap to its input-count endpoint, then sends the same request and receipt to its priced endpoint after admission. Each HTTP exchange has a deadline of `timeoutMs` or the rounded-up idle timeout (100–999,999 ms). Observation and count each allow at most 10 seconds per exchange. Only an explicit pre-admission busy count permits one count retry. An unavailable count or ambiguous generation fails the request. Remove the resident route to disable these calls. Ordinary Chat routes remain available.
+
+Set a Host log exporter's level for this plugin to `debug` (3) to see `llm-pi-ai: resident compaction timing` for each verified KINF resident compaction response with a runtime request UUID, including a response that reached the output cap. The default `info` level (2) omits these records. Restoring it does not change pricing, dispatch or Session history.
+
+The record contains only the generation's `requestId` and durations in milliseconds. Match the generation ID to `request/admission`. The count has a separate ID. `observationMs`, `countMs` (including any busy retry) and `pricedMs` measure local elapsed time. KINF's optional `queueMs` measures the wait before dispatch and is already included in `pricedMs`. Missing or invalid queue data stays absent. These fields do not measure prefill, decoding or cache reuse.
 
 The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-llm-pi-ai) is the exhaustive source for every accepted field and its JSDoc.
 
@@ -157,7 +171,7 @@ The plugin answers "which models can this provider serve?" for a route a configu
 
 ### Failures and recovery
 
-A route pi-ai does not ship needs `api`, `baseURL`, and a non-empty `models` list; an unserviceable profile is refused where it is written, naming the route and model. Failures carry stable codes: a credential that cannot be used fails with `INVALID_CREDENTIAL` naming the route and reference, a route whose `apiKeyEnv` reference resolves to nothing fails with `MISSING_CREDENTIAL`, an unconfigured model fails with `UNKNOWN_MODEL`, and terminal provider failures distinguish `QUOTA` from transient `RATE_LIMIT`. `GenerateOptions.stop` is rejected with `UNSUPPORTED_OPTION` because pi-ai's common streaming UI cannot guarantee it across providers.
+An executable route outside the pi-ai catalog needs `api`, `baseURL`, and a non-empty `models` list; an unserviceable profile is refused where it is written, naming the route and model. Failures carry stable codes: a credential that cannot be used fails with `INVALID_CREDENTIAL` naming the route and reference, a route whose `apiKeyEnv` reference resolves to nothing fails with `MISSING_CREDENTIAL`, an unconfigured model fails with `UNKNOWN_MODEL`, and terminal provider failures distinguish `QUOTA` from transient `RATE_LIMIT`. `GenerateOptions.stop` is rejected with `UNSUPPORTED_OPTION` because pi-ai's common streaming UI cannot guarantee it across providers.
 
 Config updates strictly validate changed providers. Initial loading retains stored catalog failures as editable provider diagnostics; unchanged failed providers do not block edits elsewhere. Serviceable models remain selectable, and unresolved models fail before network I/O. Repairing or deleting the offending configuration clears its diagnostic.
 
@@ -184,6 +198,16 @@ Initial prompt text and active tools use pi-ai's `Context.systemPrompt` and `Con
 <a id="request-headers"></a>
 ### Request headers
 
+KINF progress is on by default when the deployment pairs the `kinf-litellm` Chat Completions route with the `kinf-resident-summary` loopback observer. For ordinary Session requests to a KINF Auto selector or chat recipe, the adapter sends a random 128-bit identifier in `extra_headers.X-Request-ID` to the configured LiteLLM endpoint for forwarding to KINF. It generates a fresh ID for each submission independently of the Session ID. An existing request ID or `extra_headers` takes precedence.
+
+These submissions also carry `extra_headers.X-Kinf-Prompt-Scope`. Deploy a Gateway that accepts the header before upgrading the adapter. The proxy can correlate calls to the same endpoint and model in one Session during the adapter’s lifetime. The adapter computes the value with an ephemeral HMAC key and keeps no Session map for it. A static header with this name fails before submission. Resident compaction omits it.
+
+The Host reads `/v1/observations` from the configured loopback gateway with the observer’s own credential. The catalog can reuse a measurement lookup for 30 seconds. While a visible Chat waits, its owner can read the matched phase and aggregate counts. The in-flight mapping ends with the request. A verified delivery can retain the serving identity and phase timings with the assistant reply in local Session history. Deleting that history also removes those saved fields. Live ranks stay out of the transcript.
+
+On a failed KINF Chat request, the adapter can make one final observation. A fresh, delivered failure for the same request, host, and model identifies rejected tool arguments (`KINF_TOOL_ARGUMENTS_REJECTED`). If the stream breaks after nonempty text, reasoning, or tool argument deltas, the Session reports `KINF_RESPONSE_INTERRUPTED` unless the receipt confirms a rejection. The default policy stops on either code. Check the original attempt before resubmitting.
+
+To disable progress and prompt correlation, omit `kinf-resident-summary` or use a different Chat provider ID. Changing the Chat provider ID leaves a separately configured resident route available. Reading progress neither starts nor retries generation.
+
 Plugins can contribute model-hidden transport metadata through the synchronous `llm-pi-ai/request-headers` waterfall. Each inference call supplies immutable routing metadata (`PiAiRequestHeaderContext`) and a fresh `Headers` copy of its profile headers; when configured names differ only in capitalization, the last entry wins. The endpoint belongs to the prepared model, so concurrent calls and configuration changes cannot exchange header state. Listeners edit that copy, call `next()`, and release their references on return; `ctx.on()` removes their registration when the owning plugin unloads. Harness attribution is applied after all contributors, and pi-ai receives a detached header record.
 
 This event covers inference calls with or without a Session id, including auxiliary calls, but excludes model discovery. A contributor exception or invalid HTTP header fails the call with `REQUEST_HEADERS` before inference dispatch; no partially prepared request is sent. The failure identifies the provider and includes the contributor's top-level error message, which must exclude credentials and header values. Native header validation can echo values in a `TypeError`, so TypeError details and non-Error throws receive safe guidance instead; nested causes remain attached to the thrown error but are not copied into the public failure. Contributions do not change messages, tool schemas, or the Session log. Direct `PiAiAdapter` consumers can supply the equivalent `prepareHeaders` callback.
@@ -205,6 +229,9 @@ This event covers inference calls with or without a Session id, including auxili
 | [`src/context.ts`](src/context.ts) | Harness-to-pi-ai context conversion, image handling, replay restore |
 | [`src/stream.ts`](src/stream.ts) | pi-ai event conversion into harness `StreamChunk` values |
 | [`src/replay.ts`](src/replay.ts) | Versioned `ReplayEnvelope` storage and validation |
+| [`src/kinf-progress.ts`](src/kinf-progress.ts) | Session progress, delivery checks and measured model performance |
+| [`src/kinf-resident-chat.ts`](src/kinf-resident-chat.ts) | Loopback observation, exact input counts and priced text compaction |
+| [`src/reasoning-replay.ts`](src/reasoning-replay.ts) | Request-local omission of replayed OpenAI Completions reasoning fields |
 | [`src/prefix-binding.ts`](src/prefix-binding.ts) | Anthropic thinking omission after a request-prefix change |
 | [`src/discovery.ts`](src/discovery.ts) | Endpoint interrogation for configuration surfaces |
 
@@ -233,7 +260,7 @@ The `pre-commit` hook runs `node_modules/.bin/tsx packages/llm/llm-pi-ai/scripts
 
 ### Replay and vocabulary
 
-Successful assistant responses store a versioned, lossless-JSON replay state beside the provider and model that produced them — response-level facts plus one per-block entry per streamed block. At request time, `LlmRuntime` passes replay state only when the same adapter instance owns both routes; the adapter validates it and restores native response ids, provider signatures, and optional `providerThinkingLevel` effort metadata, keeping absent effort metadata absent. Replay validates the requested model identity against the assistant source and uses it to retain same-model signatures; provider-reported response models remain diagnostic metadata. Absent or unusable replay state degrades to provider-neutral content while preserving the assistant source’s required provider and model. pi-ai tool-call arguments are parsed objects, so the adapter parses input and re-stringifies output to the harness raw-JSON convention; pi-ai in-stream error events map to terminal `finish` chunks. Protocol conversion operates on request-local copies. Switching from A to B and back to A preserves the stored content, including empty text blocks, tool ids, original block order, and native replay metadata; requests to a different provider, API, or model omit unsupported signatures and reasoning blocks. Degraded replay without native metadata also omits reasoning. Valid native replay retains the stored reasoning when the original model resumes.
+Successful assistant responses store a versioned, lossless-JSON replay state beside the provider and model that produced them — response-level facts plus one per-block entry per streamed block. At request time, `LlmRuntime` passes replay state only when the same adapter instance owns both routes; the adapter validates it and restores native response ids, provider signatures, and optional `providerThinkingLevel` effort metadata, keeping absent effort metadata absent. Replay validates the requested model identity against the assistant source and uses it to retain same-model signatures; provider-reported response models remain diagnostic metadata. Absent or unusable replay state degrades to provider-neutral content while preserving the assistant source’s required provider and model. pi-ai tool-call arguments are parsed objects, so the adapter parses input and re-stringifies output to the harness raw-JSON convention; pi-ai in-stream error events map to terminal `finish` chunks. Protocol conversion operates on request-local copies. Switching from A to B and back to A preserves the stored content, including empty text blocks, tool ids, original block order, and native replay metadata; requests to a different provider, API, or model omit unsupported signatures and reasoning blocks. Degraded replay without native metadata also omits reasoning. Valid native replay retains the stored reasoning when the original model resumes. On a non-reasoning `openai-completions` model without `requiresThinkingAsText`, replayed plain reasoning fields (`reasoning_content`, `reasoning`, `reasoning_text`) are omitted from assistant history for that request; structured `reasoning_details`, opaque reasoning, and tool-call signatures remain.
 
 Anthropic can bind each signed thinking block to the request prefix it was generated under: system prompt, tools, and earlier messages. Accounts and requests that enforce this check reject a request that replays a stale block. Anthropic Messages responses therefore record a SHA-256 digest of their request context as `prefixDigest`. A later Anthropic Messages request recomputes the digest of the reconstructed prefix before each replayed response and omits that response's signed and redacted thinking when the digests differ, as after compaction, tool-result pruning, image offload, or a system-prompt or tool change. Replay state without `prefixDigest`, written before this check existed, is treated the same way, which repairs conversations that already fail. Text, tool calls, and unsigned thinking remain; a response that held only signed thinking is no longer sent. Omitted thinking stays omitted on later requests. Manual thinking requires the final assistant turn of a tool round to start with a thinking block, so when a request enables thinking and the model's compat does not set `forceAdaptiveThinking`, the assistant message whose tool round the request continues with tool results keeps its thinking.
 
@@ -283,7 +310,7 @@ Generated content affects later inputs only after the loop records it. pi-ai fol
 
 #### KV Cache effect
 
-Recorded response content appends to the next request and does not invalidate its earlier reusable prefix. Unrecorded transport metadata and usage accounting do not affect cache identity.
+Recorded response content appends to the next request. The KINF prompt scope lets the gateway correlate prefixes across tool results and subsequent turns. It does not bind model placement or guarantee reuse. Replacing the adapter rotates the scope. Usage accounting does not affect the prefix.
 
 ## Known Limitations and Deferred Work
 

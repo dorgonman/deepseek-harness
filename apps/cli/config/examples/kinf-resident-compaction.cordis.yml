@@ -1,0 +1,63 @@
+# Opt-in Web preset for a registered local KINF managed listener.
+# From the repository root, run:
+# pnpm dsh --profile web --patch apps/cli/config/examples/kinf-resident-compaction.cordis.yml --dump-config
+# Remove --dump-config to launch, then select the kinf-resident preset for a new session.
+# On a customized profile, merge the provider entry into existing llm-pi-ai config.
+# Replace the example endpoint, node, instance, model aliases, variant IDs and budgets with registered values.
+- id: llm-pi-ai
+  config:
+    providers:
+      kinf-resident-summary:
+        api: openai-completions
+        baseURL: &kinf-base http://127.0.0.1:8000/v1
+        models:
+          - id: example-chat-large@local
+            requestModel: &kinf-27b example-chat-large
+            contextWindow: 16380
+            maxTokens: 2048
+            input: [text]
+            residentTransport: true
+          - id: example-chat-small@local
+            requestModel: &kinf-flash example-chat-small
+            contextWindow: 262144
+            maxTokens: 32768
+            input: [text]
+            residentTransport: true
+
+- insert:
+    - id: preset-kinf-resident
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: kinf-resident
+        plugins:
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic/hybrid'
+                config:
+                  auto: true
+                  maxTokens: 1024
+                  summarizationMode: resident-preferred
+                  residentGatewayId: local-kinf
+                  residentPinnedNodeId: example-node
+                  residentProvider: kinf-resident-summary
+                  residentPreferredVariantIds: [example-large-variant, example-small-variant]
+                  residentObservationRoutes:
+                    - id: local-27b
+                      nodeId: example-node
+                      nodeName: local
+                      instance: default
+                      logicalModel: *kinf-27b
+                      baseUrl: *kinf-base
+                    - id: local-flash
+                      nodeId: example-node
+                      nodeName: local
+                      instance: default
+                      logicalModel: *kinf-flash
+                      baseUrl: *kinf-base
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'

@@ -131,6 +131,51 @@ describe('mandatory V4 compaction restoration', () => {
     expect(() => reopen(ctx, compact().slice(0, 5))).not.toThrow()
   })
 
+  it('retains historical Hybrid summary receipts and the reconstructed checkpoint', () => {
+    const residentSelection = {
+      alias: 'fixture-model@local',
+      gatewayId: 'test-gateway',
+      routeId: 'test-route',
+      nodeId: 'node-a',
+      nodeName: 'local',
+      instance: 'managed',
+      servingVariantId: 'fixture-model-mtp',
+      servingVariantRevision: 'chat-v1',
+      modelArtifact: 'fixture-model-weights',
+      artifactRevision: 'weights-v1',
+      targetConfigRevision: 'config-1',
+      hostGeneration: 'host-1',
+      residentGeneration: 'resident-1',
+      reason: 'configured-preference',
+      projectionIds: ['a'.repeat(64)],
+    }
+    const chunk = {
+      groups: [{ eventSeqs: [1], toolBodiesOmitted: false }],
+      estimatedInputTokens: 100,
+      contextWindow: 256,
+      rawOutput: [{ type: 'text', text: 'summary' }],
+    }
+    const summary = { model: residentSelection.alias, maxTokens: 32, chunkCalls: [chunk], residentSelection }
+    const restored = reopen(ctx, change(compact(), 3, summary))
+    expect(restored.artifact.events[3]?.data).toMatchObject(summary)
+    expect(restored.messages).toEqual(reopen(ctx, compact()).messages)
+    expect(() => reopen(ctx, change(compact(), 3, { residentSelection }))).toThrow(/requires chunk calls/)
+    for (const invalid of [
+      { chunkCalls: [] },
+      { llmStreamCall: true, rawOutput: [{ type: 'text', text: 'summary' }] },
+      { requestProjection: 'text-transcript-v1' },
+      { chunkCalls: [{ ...chunk, estimatedInputTokens: 225 }] },
+      { chunkCalls: [{ ...chunk, usage: { inputTokens: 100, outputTokens: 33 } }] },
+      { chunkCalls: [{ ...chunk, rawOutput: [{ type: 'reasoning', text: 'draft' }] }] },
+      { chunkCalls: [{ ...chunk, groups: [{ eventSeqs: [1, 1], toolBodiesOmitted: false }] }] },
+      { chunkCalls: [{ ...chunk, groups: [{ eventSeqs: [1], toolBodiesOmitted: true }] }] },
+      { residentSelection: { ...residentSelection, nodeName: 'other' } },
+      { residentSelection: { ...residentSelection, projectionIds: [] } },
+    ]) {
+      expect(() => reopen(ctx, change(compact(), 3, { ...summary, ...invalid }))).toThrow(/compaction (?:chunk|resident selection)/)
+    }
+  })
+
   it.each([
     ['checkpoint identity', change(compact(), 4, { source: { kind: 'compact-checkpoint', compactionId: 'WRONG', sourceCommandId: 'cmd' } })],
     ['checkpoint command', change(compact(), 4, { source: { kind: 'compact-checkpoint', compactionId: 'c', sourceCommandId: 'WRONG' } })],

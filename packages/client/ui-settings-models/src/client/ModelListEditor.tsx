@@ -1,7 +1,7 @@
 /**
- * Discovers models using the current draft, including unsaved credentials. Preserve configured rows absent
- * from discovery and reject an empty picker confirmation because an empty list restores the built-in
- * catalog. Manual entry remains available after failure.
+ * Discover models using the current draft, including unsaved credentials. Keep restricted and unlisted
+ * rows checked. Reject an empty confirmation because an empty list restores the built-in catalog.
+ * Manual entry remains available after failure.
  * @see [Editing a provider](../../README.md#editing-a-provider)
  */
 
@@ -31,6 +31,11 @@ export type ModelDraft = DeepSeekModelDraft
 function textOf(model: ModelDraft, key: string): string {
   const value = model[key]
   return typeof value === 'string' ? value : ''
+}
+
+/** Editing or removing a restricted row can make its original id look unrestricted on the next fetch. */
+function restricted(model: ModelDraft): boolean {
+  return model['manualChatOnly'] === true || model['foregroundTools'] === true || textOf(model, 'pendingReason').length > 0
 }
 
 /** A row's numeric field, or `undefined` when unset or not a number. */
@@ -141,6 +146,41 @@ function adopt(candidate: LlmDiscoveredModel): ModelDraft {
     ...candidate.maxTokens === undefined ? {} : { maxTokens: candidate.maxTokens },
     ...candidate.inputModalities === undefined ? {} : { input: [...candidate.inputModalities] },
   }
+}
+
+/** Show each discovered or configured ID once. Only unrestricted, advertised rows can change. */
+function discoveryChoices(
+  candidates: readonly LlmDiscoveredModel[] | undefined, models: readonly ModelDraft[], t: ModelListEditorProps['t'],
+) {
+  if (!candidates) return { choices: [], editable: new Set<string>() }
+  const listed = new Map(candidates.map(candidate => [candidate.id, candidate.name]))
+  const names = new Map<string, string>()
+  const pending = new Map<string, string>()
+  const manual = new Set<string>()
+  const foreground = new Set<string>()
+  for (const model of models) {
+    const id = textOf(model, 'id')
+    if (!id) continue
+    names.set(id, textOf(model, 'name'))
+    if (model['manualChatOnly'] === true) manual.add(id)
+    if (model['foregroundTools'] === true) foreground.add(id)
+    const reason = textOf(model, 'pendingReason')
+    if (reason) pending.set(id, reason)
+  }
+  const editable = new Set<string>()
+  const choices = [...new Set([...listed.keys(), ...names.keys()])].map((id) => {
+    const reason = pending.get(id)
+    const labels: string[] = []
+    if (!listed.has(id)) labels.push(t('fetchUnlisted'))
+    if (reason !== undefined) labels.push(t('fetchPending'))
+    else if (manual.has(id)) labels.push(t('fetchManual'))
+    else if (foreground.has(id)) labels.push(t('fetchTools'))
+    if (labels.length === 0) editable.add(id)
+    const status = labels.join(' · ')
+    const title = [...new Set([id, names.get(id), listed.get(id), reason].filter(Boolean))].join('\n')
+    return { id, status, reason, title, configuredName: names.get(id), advertisedName: listed.get(id) }
+  })
+  return { choices, editable }
 }
 
 /** One drafted row of the list, with its edits bound to that row's position. */
@@ -291,10 +331,6 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
       }
       const found = answer.models
       if (catalogProvider !== undefined) setInheritedCatalog({ provider: catalogProvider, models: found })
-      if (found.length === 0) {
-        setFailure(t('fetchEmpty'))
-        return
-      }
       setCandidateQuery('')
       setFlipped(new Set())
       // A listing may repeat an id; the picker and the list hold each model once.
@@ -302,7 +338,7 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
     } finally {
       setBusy(false)
     }
-  }, [catalogProvider, operations, probe, t])
+  }, [catalogProvider, operations, probe])
 
   const onFetch = useCallback((): void => { void fetchModels() }, [fetchModels])
 
@@ -316,21 +352,27 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
   // removed in one place. A list with no identified model serves the whole
   // catalog or nothing yet, so every candidate starts checked.
   const configuredIds = new Set(models.map(model => textOf(model, 'id')).filter(id => id.length > 0))
+  // A row can be drafted or removed while discovery is in flight. Check the latest IDs on settlement.
+  if (candidates?.length === 0 && configuredIds.size === 0) {
+    setCandidates(undefined)
+    setFailure(t('fetchEmpty'))
+  }
   const pickedByDefault = (id: string): boolean => configuredIds.size === 0 || configuredIds.has(id)
   const isPicked = (id: string): boolean => pickedByDefault(id) !== flipped.has(id)
 
   const activeCandidates = candidates ?? []
-  const candidateIndex = useMemo(
-    () => new TextSearchIndex(candidates ?? [], candidate => ({ fuzzy: [candidate.id, candidate.name] })),
-    [candidates],
-  )
-  const listed = new Set(activeCandidates.map(candidate => candidate.id))
-  // An unchecked candidate leaves the list. A row the listing does not name,
-  // including a half-typed row without an id, is outside the picker and stays.
+  const { candidateIndex, editable } = useMemo(() => {
+    const { choices, editable } = discoveryChoices(candidates, models, t)
+    const candidateIndex = new TextSearchIndex(choices, choice => ({
+      fuzzy: [choice.id, choice.advertisedName, choice.configuredName, choice.status],
+      substring: [choice.reason],
+    }))
+    return { candidateIndex, editable }
+  }, [candidates, models, t])
   const removedRows = new Set<number>()
   models.forEach((model, at) => {
     const id = textOf(model, 'id')
-    if (listed.has(id) && !isPicked(id)) removedRows.add(at)
+    if (editable.has(id) && !isPicked(id)) removedRows.add(at)
   })
   // A kept row the user already tuned wins over the provider's own numbers.
   const keptRows = models.filter((_model, at) => !removedRows.has(at))
@@ -357,8 +399,9 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
   }
 
   const visibleCandidates = candidateIndex.search(candidateQuery)
-  const allVisibleCandidatesPicked = visibleCandidates.length > 0
-    && visibleCandidates.every(candidate => isPicked(candidate.id))
+  const selectable = visibleCandidates.filter(candidate => editable.has(candidate.id))
+  const allVisibleCandidatesPicked = selectable.length > 0
+    && selectable.every(candidate => isPicked(candidate.id))
 
   const toggleVisibleCandidates = useCallback((): void => {
     // Only visible candidates change: a hidden checked one may be a configured
@@ -366,13 +409,13 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
     const target = !allVisibleCandidatesPicked
     setFlipped((current) => {
       const next = new Set(current)
-      for (const candidate of visibleCandidates) {
+      for (const candidate of selectable) {
         if (pickedByDefault(candidate.id) === target) next.delete(candidate.id)
         else next.add(candidate.id)
       }
       return next
     })
-  }, [allVisibleCandidatesPicked, pickedByDefault, visibleCandidates])
+  }, [allVisibleCandidatesPicked, pickedByDefault, selectable])
 
   // A route the adapter already describes answers without an endpoint; only a
   // draft with neither has nothing to ask about.
@@ -390,7 +433,7 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
             <button
               type="button"
               className={styles['textAction']}
-              disabled={disabled}
+              disabled={disabled || models.some(restricted)}
               onClick={() => { rowState.reset(); props.onReset?.() }}
             >
               {t('resetModels')}
@@ -438,7 +481,7 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
             inputLoading={catalogProvider !== undefined && catalog === undefined}
             reasoningLevels={props.reasoningLevels}
             reasoningLevelsOnly={props.reasoningLevelsOnly}
-            disabled={disabled}
+            disabled={disabled || restricted(model)}
             t={t}
             models={models}
             onChange={onChange}
@@ -468,7 +511,7 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
             <Button variant="outline" onClick={closePicker}>{t('cancel')}</Button>
             <Button
               variant="outline"
-              disabled={emptiesList}
+              disabled={emptiesList || editable.size === 0}
               title={emptiesList ? t('fetchKeepOne') : undefined}
               onClick={adoptPicked}
             >
@@ -489,7 +532,7 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
           <Button
             variant="ghost"
             size="sm"
-            disabled={visibleCandidates.length === 0}
+            disabled={selectable.length === 0}
             onClick={toggleVisibleCandidates}
           >
             {t(allVisibleCandidatesPicked ? 'fetchDeselectAll' : 'fetchSelectAll')}
@@ -501,14 +544,23 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
             <ul className={styles['candidateList']}>
               {visibleCandidates.map(candidate => (
                 <li key={candidate.id} className={styles['candidate']}>
-                  <label className={styles['candidateLabel']}>
+                  <label
+                    className={styles['candidateLabel']}
+                    title={candidate.title}
+                    data-readonly={!editable.has(candidate.id) || undefined}
+                  >
                     <input
                       type="checkbox"
-                      checked={isPicked(candidate.id)}
+                      aria-label={candidate.id}
+                      aria-description={[candidate.status, candidate.reason].filter(Boolean).join(' · ') || undefined}
+                      checked={!editable.has(candidate.id) || isPicked(candidate.id)}
+                      disabled={!editable.has(candidate.id)}
                       onChange={() => { toggle(candidate.id) }}
                     />
-                    <span className={styles['candidateId']} title={candidate.name ?? candidate.id}>
-                      {candidate.id}
+                    <span className={styles['candidateInfo']}>
+                      <span className={styles['candidateId']}>{candidate.id}</span>
+                      {candidate.status && <span className={styles['candidateStatus']}>{candidate.status}</span>}
+                      {candidate.reason && <span className={styles['candidateStatus']}>{candidate.reason}</span>}
                     </span>
                   </label>
                 </li>

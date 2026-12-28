@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "External ACP agent",
+    "description": "Bind a session to an external ACP agent and run its turns on that agent."
+  }
+}

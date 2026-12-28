@@ -70,6 +70,8 @@ await ctx.agentDefaultModel.saveSelection({ provider, model, reasoningEffort: 'h
 
 此服务保留已验证的 Config 引用，并在 `currentSelection()` 中读取。`saveSelection()` 捕获提交值，并按提交顺序串行写入 profile，包括调用重叠的情况。每个调用方收到各自的写入失败；一次写入被拒绝不会阻止后续保存。消费者优先使用会话级选择。
 
+当已启用的适配器将模型标记为仅限手动聊天或前台工具调用时，profile 会拒绝将其设为部署默认模型。无论直接写入设置还是通过选择器修改，都会保留原有默认值。
+
 ### 源码地图
 
 | 文件 | 职责 |

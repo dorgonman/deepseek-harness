@@ -90,7 +90,7 @@ function reading(first: string, second: string | null): Pick<PillContent, 'label
   }
 }
 
-function decodeSpeed(stats: SessionStatsProjection, t: Translate): string {
+function outputSpeed(stats: SessionStatsProjection, t: Translate): string {
   return t('message.tokensPerSecond', {
     tps: formatTokensPerSecond(stats.decodeTokens / (stats.decodeMs / 1_000)),
   })
@@ -173,7 +173,7 @@ export const ActivityPill = memo(function ActivityPill({ useProjection, usePerfo
   const mode = usePerformanceUsage(value => value)
   const stats = useProjection('sessionStats')
   if (stats === undefined || stats.steps === 0) return null
-  const speed = stats.decodeMs > 0 ? decodeSpeed(stats, t) : null
+  const speed = stats.decodeMs > 0 ? outputSpeed(stats, t) : null
   const icon = <IconGaugeOutlineRegular />
   if (mode === 'compact') {
     if (speed === null) return null

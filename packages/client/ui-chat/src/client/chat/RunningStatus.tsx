@@ -1,7 +1,8 @@
 /** Running Turn clock isolated from the transcript's render cycle. */
 import { memo, useEffect, useState } from 'react'
 import { TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import type { ChatViewSlotProps } from '../contract/slots.ts'
+import type { ChatFlowDataInjected, ChatViewSlotProps } from '../contract/slots.ts'
+import { RequestProgress } from './RequestProgress.tsx'
 import { formatRunDuration, LIVE_RUN_CLOCK_INTERVAL_MS } from './message-chrome.ts'
 import { RunningWhaleTail } from './RunningWhaleTail.tsx'
 import a11yCss from './accessibility.module.css'
@@ -13,6 +14,8 @@ interface RunningStatusProps {
   readonly paused: boolean
   /** Keep the slot without showing or announcing the status: the Session stopped before its Turn closed. */
   readonly holding?: boolean
+  /** Present while the selected provider can report the Session's queue and generation state. */
+  readonly readProgress?: ChatFlowDataInjected['readRequestProgress']
   readonly t: ChatViewSlotProps['t']
 }
 
@@ -22,7 +25,7 @@ interface RunningStatusProps {
  * @returns the blue running indicator; mount while the Session is running, or holding its slot hidden until the
  * Turn's actions row replaces it.
  */
-export const RunningStatus = memo(function RunningStatus({ startTime, paused, holding = false, t }: RunningStatusProps) {
+export const RunningStatus = memo(function RunningStatus({ startTime, paused, holding = false, t, readProgress }: RunningStatusProps) {
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
     if (startTime === undefined || paused || holding) return
@@ -43,6 +46,7 @@ export const RunningStatus = memo(function RunningStatus({ startTime, paused, ho
         <RunningWhaleTail />
         <TextShimmer active={!holding} className={css.runningText}>{label}</TextShimmer>
       </span>
+      {!paused && !holding && readProgress && <RequestProgress key={startTime} read={readProgress} t={t} />}
     </div>
   )
 })

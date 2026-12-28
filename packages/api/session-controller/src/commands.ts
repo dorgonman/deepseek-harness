@@ -17,7 +17,7 @@ import type {} from '@deepseek-ai/dsh-client-file-upload'
 import {
   type ReasoningEffortId, createUserMessage, freezeMessage,
 } from '@deepseek-ai/dsh-llm'
-import type { MessageId, MessageSource } from '@deepseek-ai/dsh-llm'
+import type { GenerateOptions, MessageId, MessageSource } from '@deepseek-ai/dsh-llm'
 import { SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { Session, SessionEvent, SessionHeader, SessionId, UserMessage } from '@deepseek-ai/dsh-session'
 import type { SessionForkMeta } from '@deepseek-ai/dsh-session-data'
@@ -92,8 +92,27 @@ export interface ForkPlan {
  */
 export type ForkPlanner = (source: SessionObservation) => ForkPlan | Promise<ForkPlan>
 
+/** Only the original owner RPC may spend the grant for a pending inbox occurrence. */
+function ownerInput(pending: ReadonlyMap<MessageId, SessionRequestId>, message: UserMessage): boolean {
+  const { source } = message
+  const requestId = pending.get(message.id)
+  return requestId !== undefined && source.kind === 'user' && 'rpcId' in source
+    && source.principal === undefined && source.rpcId === requestId
+}
+
 /** Implements Session business commands delegated by the Session Controller Remote service. */
 export class SessionCommandController {
+  /** Never inherit consent from a default, a fork, a replayed selection or a previous Host. */
+  private readonly manual = new WeakMap<Agent, {
+    provider: string
+    model: string
+    pending: Map<MessageId, SessionRequestId>
+    foregroundTools: boolean
+    turn?: number
+    signal?: AbortSignal
+    dispatch?: AbortSignal
+  }>()
+
   /** First-insertion facts cached per exact Session; the log remains the recovery source. */
   private readonly promptReceipts = new WeakMap<Session, {
     offset: SessionLogOffset
@@ -104,9 +123,68 @@ export class SessionCommandController {
   private continuation!: ProjectionHandle<ContinuationState>
   private readonly lifetime = new AbortController()
 
-  /** Register complete-history empty-prompt eligibility. @returns when command admission is ready. */
+  /** Register prompt continuation and per-dispatch admission checks. @returns when command admission is ready. */
   async initialize(): Promise<void> {
     this.continuation = await this.ctx.sessionProjections.register(continuationProjectionDefinition)
+    this.ctx.on('session/event', (session, event) => {
+      if (event.type !== 'turn/end') return
+      const agent = this.ctx.agents.get(session.id)
+      if (agent?.session !== session) return
+      const permission = this.manual.get(agent)
+      if (permission?.turn !== event.data.turn) return
+      delete permission.turn
+      delete permission.signal
+      delete permission.dispatch
+    })
+    this.ctx.on('agent/inbox/discarded', ({ agent, message }) => {
+      this.manual.get(agent)?.pending.delete(message.id)
+    })
+    this.ctx.on('agent/pre-step', ({ agent, messages, modelSelection, signal, turn, step }, next) => {
+      const { provider, model } = modelSelection
+      const foregroundTools = this.ctx.llm.modelForegroundTools(provider, model)
+      if (!foregroundTools && !this.ctx.llm.modelManualChatOnly(provider, model)) return next()
+      const permission = this.manual.get(agent)
+      if (permission === undefined || permission.provider !== provider || permission.model !== model
+        || permission.foregroundTools !== foregroundTools || signal.aborted
+        || (!foregroundTools && !this.toolFreeChat(agent))) return Promise.resolve({ kind: 'reject' as const })
+      // A step claims all steering messages together. Never let one owner input authorize a different message.
+      const approved = messages.every(message => ownerInput(permission.pending, message))
+      for (const message of messages) permission.pending.delete(message.id)
+      if (!approved) return Promise.resolve({ kind: 'reject' as const })
+      if (step === 1) {
+        if (messages.length === 0 || (!foregroundTools && messages.length !== 1)) return Promise.resolve({ kind: 'reject' as const })
+        permission.turn = turn
+        permission.signal = signal
+      } else if (!foregroundTools || permission.turn !== turn || permission.signal !== signal || permission.dispatch !== undefined) {
+        return Promise.resolve({ kind: 'reject' as const })
+      }
+      // A linked tool result or a steering batch authorizes just one dispatch on the original turn.
+      permission.dispatch = signal
+      return next()
+    })
+    this.ctx.on('llm/manual-chat', ({ sessionId, provider, model, signal, purpose }: GenerateOptions<string>) => {
+      if (purpose !== undefined || sessionId === undefined || signal === undefined || signal.aborted) return false
+      const agent = this.ctx.agents.get(sessionId)
+      if (agent === undefined) return false
+      const permission = this.manual.get(agent)
+      if (permission === undefined || permission.provider !== provider || permission.model !== model
+        || permission.dispatch !== signal || permission.foregroundTools !== this.ctx.llm.modelForegroundTools(provider, model)
+        || (!permission.foregroundTools && !this.toolFreeChat(agent))) return false
+      delete permission.dispatch
+      return true
+    })
+  }
+
+  /** A newly selected foreground model cannot take input on a turn opened by a different selection. */
+  private canSteer(agent: Agent, message: UserMessage): boolean {
+    const permission = this.manual.get(agent)
+    if (permission === undefined) return true
+    return permission.foregroundTools && agent.status === 'running' && permission.signal?.aborted === false
+      && ownerInput(permission.pending, message)
+  }
+
+  private toolFreeChat(agent: Agent): boolean {
+    return this.agents.presetForSession(agent.session) === 'chat-only' && this.ctx.get('tools')?.getAll(agent).length === 0
   }
 
   /**
@@ -171,11 +249,12 @@ export class SessionCommandController {
   }
 
   /**
-   * Validate and record one Session model selection; save the default in the background.
-   * @param request - Session identity and requested model selection.
+   * Record one Session selection. Save an unrestricted choice in the background unless explicitly disabled.
+   * @param request - Session identity, requested model selection, and optional default-persistence choice.
+   * @param owner - authenticated Host owner selected this exact model through the Session Remote.
    * @returns the normalized selection recorded for the Session, without waiting for default persistence.
    */
-  async selectModel(request: SessionSelectModelRequest): Promise<SessionSelectModelValue> {
+  async selectModel(request: SessionSelectModelRequest, owner = false): Promise<SessionSelectModelValue> {
     const agent = await this.resolveAgent(request.sessionId)
     return this.agents.serializeImageAdmission(agent, async () => {
       try {
@@ -188,12 +267,33 @@ export class SessionCommandController {
             : { reasoningEffort: brandString<ReasoningEffortId>(request.reasoningEffort) }),
         }
         await this.ctx.llm.resolveCallConfig(selected)
+        const foregroundTools = this.ctx.llm.modelForegroundTools(selected.provider, selected.model)
+        const manual = foregroundTools || this.ctx.llm.modelManualChatOnly(selected.provider, selected.model)
+        const pending = this.ctx.llm.modelPendingReason(selected.provider, selected.model) !== undefined
+        const existing = this.manual.get(agent)
+        const current = existing?.foregroundTools ? agent.model.current() : undefined
+        // Keep in-flight and queued grants only when the owner reselects the same live foreground route.
+        const sameForeground = owner && !pending && foregroundTools
+          && existing?.provider === selected.provider && existing.model === selected.model
+          && current?.provider === selected.provider && current.model === selected.model
+          && current.reasoningEffort === selected.reasoningEffort
+        if (existing?.foregroundTools && existing.pending.size > 0 && !sameForeground) {
+          throw new RemoteError('session/agent-busy', 'Wait for pending messages or remove them before switching models.',
+            { reason: 'PENDING_FOREGROUND_INPUT' })
+        }
         agent.model.select(selected)
-        void this.ctx.agentDefaultModel.saveSelection(selected).catch((error: unknown) => {
-          this.ctx.logger.warn(
-            `session-controller: model selection changed for the Session but the default was not saved: ${String(error)}`,
-          )
-        })
+        if (!manual || !owner || pending) {
+          this.manual.delete(agent)
+        } else if (!sameForeground) {
+          this.manual.set(agent, { provider: selected.provider, model: selected.model, foregroundTools, pending: new Map() })
+        }
+        if (request.persistDefault !== false && !manual && !pending) {
+          void this.ctx.agentDefaultModel.saveSelection(selected).catch((error: unknown) => {
+            this.ctx.logger.warn(
+              `session-controller: model selection changed for the Session but the default was not saved: ${String(error)}`,
+            )
+          })
+        }
         return { selected: { ...selected } }
       } catch (error) {
         if (remoteErrorOf(error) !== undefined) throw error
@@ -348,14 +448,17 @@ export class SessionCommandController {
    * has already validated the content and built the durable message source.
    * @param request - Session identity, prompt content, and delivery mode.
    * @param source - caller metadata recorded on the accepted ordinary or retry user message.
+   * @param owner - authenticated Host owner submitted the prompt through the Session Remote.
    * @returns acknowledgement that the Agent accepted the prompt.
    */
-  async prompt(request: SessionPromptRequest, source: MessageSource): Promise<SessionPromptValue> {
+  async prompt(request: SessionPromptRequest, source: MessageSource, owner = false): Promise<SessionPromptValue> {
     const agent = await this.resolveAgent(request.sessionId)
     if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
+    this.requireExecutableSelection(agent, request, source, owner)
     if (request.content.length === 0) {
       try {
         return await agent.runMaintenance(() => {
+          this.requireExecutableSelection(agent, request, source, owner)
           const inbox = agent.inbox
           if (request.mode !== 'queue' || this.continuation.stateOf(agent.session).ending === null
             || inbox.nextTurn.length > 0 || inbox.nextStep.some(message => message.source.kind === 'user')) {
@@ -394,6 +497,7 @@ export class SessionCommandController {
         }
         const content = await this.ctx.attachments.admitPromptContent(admission.content)
         if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
+        const pending = this.requireExecutableSelection(agent, request, source, owner)
         const message: UserMessage = createUserMessage({ content, source })
         if (this.ctx.agents.get(agent.id) !== agent) {
           throw new RemoteError(
@@ -403,9 +507,16 @@ export class SessionCommandController {
           )
         }
         using binding = this.ctx.fileUploads.bindPrompt(agent, admission.receiptIds, request.requestId)
-        if (request.mode === 'steer') agent.steer(message)
-        else agent.followup(message)
-        binding.commit()
+        pending?.set(message.id, request.requestId)
+        try {
+          // If steering closed during admission, keep the same owner input for a new turn.
+          if (request.mode === 'steer' && this.canSteer(agent, message)) agent.steer(message)
+          else agent.followup(message)
+          binding.commit()
+        } catch (error) {
+          if (!this.hasPromptRequest(agent.session, request.requestId)) pending?.delete(message.id)
+          throw error
+        }
       } catch (error) {
         if (this.hasPromptRequest(agent.session, request.requestId)) return { accepted: true }
         if (remoteErrorOf(error) !== undefined) throw error
@@ -453,6 +564,41 @@ export class SessionCommandController {
     }
   }
 
+  /** Recheck the selection after attachment admission and return the live grant store for restricted input. */
+  private requireExecutableSelection(
+    agent: Agent, request: SessionPromptRequest, source: MessageSource, owner: boolean,
+  ): Map<MessageId, SessionRequestId> | undefined {
+    const selected = agent.model.current()
+    if (selected === undefined) return
+    const { provider, model } = selected
+    const reason = this.ctx.llm.modelPendingReason(provider, model)
+    if (reason !== undefined) {
+      throw new RemoteError('session/model-pending', `Model "${provider}/${model}" is pending. ${reason}`,
+        { provider, model, reason })
+    }
+    const foregroundTools = this.ctx.llm.modelForegroundTools(provider, model)
+    if (!foregroundTools && !this.ctx.llm.modelManualChatOnly(provider, model)) return
+    const permission = this.manual.get(agent)
+    if (owner && source.kind === 'user' && 'rpcId' in source && source.principal === undefined
+      && source.rpcId === request.requestId && request.content.length > 0 && request.content.every(part => part.type === 'text')
+      && permission?.provider === provider && permission.model === model && permission.foregroundTools === foregroundTools) {
+      const { nextTurn, nextStep } = agent.inbox
+      if (foregroundTools) {
+        const admitted = (message: UserMessage) => ownerInput(permission.pending, message)
+        if (nextTurn.every(admitted) && nextStep.every(admitted)) return permission.pending
+      } else if (request.mode === 'queue' && agent.status === 'idle' && nextTurn.length === 0 && nextStep.length === 0
+        && this.toolFreeChat(agent)) return permission.pending
+    }
+    if (foregroundTools) {
+      throw new RemoteError('session/foreground-selection-required',
+        `Select "${provider}/${model}" in this Session and send a text message as the owner. Automatic use is disabled.`,
+        { provider, model })
+    }
+    throw new RemoteError('session/manual-chat-required',
+      `Select "${provider}/${model}" in an idle Chat only session and send a new text message. Automatic use and tools are disabled.`,
+      { provider, model })
+  }
+
   /**
    * Read one durable image using the supplied reference without consulting Session history.
    * @param request - image reference and gateway permission scope; Session existence is not checked.
@@ -476,9 +622,10 @@ export class SessionCommandController {
   /**
    * Mutate one pending Inbox occurrence, restoring an ordinary cold Agent when needed.
    * @param request - Session, queue item, and requested mutation.
+   * @param owner - the authenticated Host owner may edit or steer a pending restricted prompt.
    * @returns acknowledgement that the queue mutation was applied.
    */
-  async updateQueue(request: SessionUpdateQueueRequest): Promise<SessionUpdateQueueValue> {
+  async updateQueue(request: SessionUpdateQueueRequest, owner = false): Promise<SessionUpdateQueueValue> {
     if (request.action.kind === 'edit') {
       // oxlint-disable-next-line typescript/no-unnecessary-condition -- Remote callers can submit untyped JSON.
       if (request.action.content.some(block => block.type !== 'text')) {
@@ -515,7 +662,14 @@ export class SessionCommandController {
       throw new RemoteError('session/queue-item-not-found', 'queued item is no longer pending', { itemId: request.itemId })
     }
     const { target, message } = located
-    if (request.action.kind === 'steer' && (target !== 'next-turn' || agent.status !== 'running')) {
+    const pending = this.manual.get(agent)?.pending
+    const grant = pending?.get(message.id)
+    if (grant !== undefined && !owner) {
+      throw new RemoteError('remote-access/denied', 'Only the owner can change this pending message.',
+        { action: 'session/updateQueue', reason: 'no-allow' })
+    }
+    if (request.action.kind === 'steer'
+      && (target !== 'next-turn' || agent.status !== 'running' || !this.canSteer(agent, message))) {
       throw new RemoteError('session/steer-unavailable', 'current turn no longer accepts steering', { itemId: request.itemId })
     }
     switch (request.action.kind) {
@@ -541,6 +695,8 @@ export class SessionCommandController {
       default:
         assertNever(request.action, 'queue action')
     }
+    // Both replace and promotion discard the old occurrence. Carry its grant only across a committed owner mutation.
+    if (grant !== undefined && request.action.kind !== 'remove') pending?.set(message.id, grant)
     return { accepted: true }
   }
 

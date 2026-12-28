@@ -248,7 +248,15 @@ export function apply(ctx: Context): void {
     inject: (sessionId: SessionId): ChatFlowDataInjected => {
       const binding = ctx.sessions.binding(sessionId)
       if (binding === undefined) throw new Error(`ui-chat: unknown session "${sessionId}"`)
-      return { ...nodeSources(binding), hooks: { presentation, connectionState } }
+      return {
+        ...nodeSources(binding), hooks: { presentation, connectionState },
+        async readRequestProgress(signal) {
+          const llm = ctx.get('remote:llm')
+          if (llm === undefined) return null
+          const result = await llm.requestProgress(sessionId, signal)
+          return result.ok ? result.value : null
+        },
+      }
     },
   }, ChatFlow))
 

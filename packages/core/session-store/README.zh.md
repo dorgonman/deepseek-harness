@@ -159,7 +159,9 @@ session.deriveMessages()         // the derived model history
 
 ### 刷新持久状态
 
-`ctx.sessions.flush(session)` 分发需等待完成的持久性检查点：每个持久化监听器都会刷新，调用在所有监听器结算后完成。需要立即持久性屏障的生产方应等待它，而不是假定延后写入已经排空。
+对于活跃的 Session，当适配器为请求计价并报告准入决定时，存储会追加 `request/admission`。记录包含可用的请求和尝试标识、路由、用途、令牌预算、计价结果和准入结论，不会向日志添加消息正文，也不会改变模型历史。未经验证的请求不会生成准入记录。所配置的 Session 后端会随 Session 保存这些记录。
+
+`ctx.sessions.flush(session, expectedWriter?)` 等待所有持久化监听器，并报告预期的写句柄是否确认了刷新。省略预期句柄时，它报告是否运行了任一监听器。监听器失败时，调用在所有监听器结束后拒绝。
 
 -----
 

@@ -60,7 +60,7 @@ it('retains a published event when its first lease fails', async () => {
   session.append('turn/start', { turn: 1 })
   await reported.promise
   expect(acquire).toHaveBeenCalledOnce()
-  await expect(ctx.sessions.flush(session)).resolves.toBe(true)
+  await expect(ctx.sessions.flush(session, writer)).resolves.toBe(true)
   await writer.close()
   const reader = await ctx.sessionPersistence.open(session.id, 'read')
   try { expect((await reader.read()).events.map(event => event.seq)).toEqual([0]) }

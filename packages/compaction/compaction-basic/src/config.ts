@@ -4,12 +4,14 @@
  * @module @deepseek-ai/dsh-compaction-basic/config
  */
 
+import { HarnessError } from '@deepseek-ai/dsh-llm'
 import type { LlmCallConfig } from '@deepseek-ai/dsh-llm'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 import { fittedOutputCap } from './output-cap.ts'
 import type {
   BasicCompactionConfig,
   CompactionPolicyConfig,
+  ResidentRoute,
   ModelCompactPolicyConfig,
   ResolvedCompactSpec,
   ResolvedConfig,
@@ -61,6 +63,9 @@ const POLICY_CONFIG_KEYS = [
   'includeFailedToolCalls',
   'summarizationProvider',
   'summarizationModel',
+  'summarizationFallback',
+  'summarizerInputPriceFactor',
+  'summarizerContextSafetyTokens',
   'maxTokens',
   'minSummaryTokens',
   'maxSummaryOmissions',
@@ -73,6 +78,12 @@ const POLICY_CONFIG_KEYS = [
 const BASIC_COMPACT_CONFIG_KEYS: ReadonlySet<string> = new Set([
   ...POLICY_CONFIG_KEYS,
   'modelPolicies',
+  'summarizationMode',
+  'residentRoutes',
+  'residentFallback',
+  'pressureBackoffSteps',
+  'maxTruncationSplits',
+  'toolRecall',
   'auto',
 ])
 
@@ -94,23 +105,89 @@ export class TargetPressureConfigError extends Error {
   }
 }
 
+function invalidConfig(message: string): never {
+  const detail = message.startsWith('BasicCompactionConfig') ? message : `BasicCompactionConfig: ${message}`
+  throw new HarnessError(detail, 'COMPACTION_INVALID_CONFIG')
+}
+
+/** A no-fallback scope cannot inherit or override its way to an empty pair. */
+function requireFixedRoute(config: BasicCompactionConfig, override?: ModelCompactPolicyConfig, index?: number): void {
+  if ((override?.summarizationFallback ?? config.summarizationFallback) !== 'error') return
+  const provider = override?.summarizationProvider ?? config.summarizationProvider
+  const name = index === undefined ? '' : `modelPolicies[${index}]: `
+  const model = override?.summarizationModel ?? config.summarizationModel
+  if (!provider || !model) {
+    invalidConfig(`${name}summarizationFallback "error" requires a fixed summary route`)
+  }
+  if (config.residentFallback === 'conversation') {
+    invalidConfig(`${name}summarizationFallback "error" conflicts with residentFallback "conversation"`)
+  }
+}
+
+function residentRoutes(config: BasicCompactionConfig): ResidentRoute[] | undefined {
+  // The loader may supply untyped YAML, including unsupported route modes.
+  const mode: unknown = config.summarizationMode
+  const fallback: unknown = config.residentFallback
+  const routes = config.residentRoutes
+  if (mode !== undefined && mode !== 'fixed' && mode !== 'resident-only') {
+    invalidConfig('summarizationMode must be "fixed" or "resident-only"')
+  }
+  if (fallback !== undefined && fallback !== 'error' && fallback !== 'conversation') {
+    invalidConfig('residentFallback must be "error" or "conversation"')
+  }
+  if (mode !== 'resident-only') {
+    if (fallback === 'conversation') invalidConfig('residentFallback "conversation" requires summarizationMode "resident-only"')
+    if (routes !== undefined && (!Array.isArray(routes) || routes.length > 0)) {
+      invalidConfig('residentRoutes requires summarizationMode resident-only')
+    }
+    return undefined
+  }
+
+  if (!Array.isArray(routes) || routes.length === 0 || routes.length > 32) {
+    invalidConfig('resident-only requires 1 to 32 providers in residentRoutes')
+  }
+  const valid = (field: unknown) => typeof field === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(field)
+  const result: ResidentRoute[] = []
+  for (const route of routes) {
+    if (!isUnknownRecord(route) || Object.keys(route).length !== 3
+      || !['provider', 'node', 'nodeId'].every(key => Object.hasOwn(route, key))
+      || !valid(route.provider) || !valid(route.node) || route.node === 'auto' || !valid(route.nodeId)
+      || result.some(other => other.provider === route.provider || (other.node === route.node) !== (other.nodeId === route.nodeId))) {
+      invalidConfig('resident-only requires distinct providers and explicit registered nodes in residentRoutes')
+    }
+    result.push({ provider: route.provider, node: route.node, nodeId: route.nodeId })
+  }
+  return result
+}
+
 /**
  * Resolve and validate service defaults plus exact-target partial overrides.
- * @param config - untrusted plugin configuration after Loader normalization.
+ * @param input - untrusted plugin configuration after Loader normalization.
  * @returns detached immutable defaults and validated exact-target overrides.
  */
-export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfig {
+export function resolveConfig(input: BasicCompactionConfig = {}): ResolvedConfig {
+  const config = { ...input }
   validateKeys(config, BASIC_COMPACT_CONFIG_KEYS, 'BasicCompactionConfig')
   validatePolicy(config, 'BasicCompactionConfig')
   if (config.auto !== undefined && typeof config.auto !== 'boolean') {
     throw new Error('BasicCompactionConfig: auto must be a boolean')
   }
 
+  if (config.toolRecall !== undefined) assertBoolean('BasicCompactionConfig.toolRecall', config.toolRecall)
+  for (const key of ['pressureBackoffSteps', 'maxTruncationSplits'] as const) {
+    const value = config[key]
+    if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) {
+      invalidConfig(`${key} must be a non-negative safe integer`)
+    }
+  }
+  const routes = residentRoutes(config)
+  requireFixedRoute(config)
   const headroomTokens = config.headroomTokens ?? DEFAULT_HEADROOM_TOKENS
   const maxTokens = config.maxTokens ?? config.headroomTokens ?? DEFAULT_SUMMARY_TOKENS
   assertPositiveInteger('BasicCompactionConfig.maxTokens (explicit or from headroomTokens)', maxTokens)
   const thresholdRatio = config.thresholdRatio ?? DEFAULT_THRESHOLD_RATIO
-  const retainTail = config.retainTail ?? false
+  const reserveCompletion = config.summarizationFallback === 'error'
+  const retainTail = config.retainTail ?? reserveCompletion
   const retention = resolveRetention(config, { retainRatio: DEFAULT_RETAIN_RATIO })
   if (retainTail) validateRatioRetention(thresholdRatio, retention, 'BasicCompactionConfig')
   const summaryToolResultLimits = mergeToolResultLimits(
@@ -120,6 +197,7 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
   assertToolResultLimitsFit('BasicCompactionConfig', summaryToolResultLimits)
   const modelPolicies = resolveModelPolicies(config.modelPolicies)
   for (const [index, policy] of modelPolicies.entries()) {
+    requireFixedRoute(config, policy, index)
     if (policy.maxTokens === undefined && config.maxTokens === undefined
       && policy.headroomTokens !== undefined) {
       policy.maxTokens = policy.headroomTokens
@@ -149,6 +227,7 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
   return deepFreeze({
     thresholdRatio,
     headroomTokens,
+    ...reserveCompletion ? { reserveCompletion: true as const } : {},
     retainTail,
     ...retention,
     quoteRatio: config.quoteRatio ?? DEFAULT_QUOTE_RATIO,
@@ -158,6 +237,13 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
     summarizationProvider: config.summarizationProvider ?? '',
     summarizationModel: config.summarizationModel ?? '',
     maxTokens,
+    summarizerInputPriceFactor: config.summarizerInputPriceFactor ?? 1,
+    summarizerContextSafetyTokens: config.summarizerContextSafetyTokens ?? 0,
+    pressureBackoffSteps: config.pressureBackoffSteps ?? 0,
+    maxTruncationSplits: config.maxTruncationSplits ?? 1,
+    ...config.toolRecall ? { toolRecall: true as const } : {},
+    ...routes === undefined ? {} : { residentRoutes: routes },
+    ...config.residentFallback === 'conversation' ? { residentFallback: 'conversation' as const } : {},
     minSummaryTokens: resolveMinSummaryTokens('BasicCompactionConfig', config.minSummaryTokens, maxTokens),
     maxSummaryOmissions: config.maxSummaryOmissions ?? 3,
     summaryToolResultLimits,
@@ -172,22 +258,32 @@ export function resolveConfig(config: BasicCompactionConfig = {}): ResolvedConfi
  * Merge the exact provider/model override over the validated default policy.
  * @param config - validated service defaults and override table.
  * @param target - exact durable provider/model route to match.
+ * @param foreground - capacity and reserved output of a foreground tool route, when pricing pressure.
  * @returns detached immutable policy before model-capacity scaling.
  */
 export function resolveTargetPolicy(
   config: ResolvedConfig,
   target: Pick<LlmCallConfig, 'provider' | 'model'>,
+  foreground?: { contextWindow: number; reservedCompletionTokens: number },
 ): ResolvedTargetPolicy {
   const override = config.modelPolicies.find(policy => (
     policy.provider === target.provider && policy.model === target.model
   ))
+  const inheritedHeadroom = foreground !== undefined
+    && config.headroomTokens >= foreground.contextWindow - foreground.reservedCompletionTokens
+    ? Math.floor(foreground.contextWindow / 4)
+    : config.headroomTokens
   const inheritedRetention: ResolvedRetention = config.retainTokens === undefined
     ? { retainRatio: config.retainRatio }
     : { retainTokens: config.retainTokens }
   return deepFreeze({
     target: { provider: target.provider, model: target.model },
     thresholdRatio: override?.thresholdRatio ?? config.thresholdRatio,
-    headroomTokens: override?.headroomTokens ?? config.headroomTokens,
+    ...foreground === undefined ? {} : { foregroundTools: true as const },
+    ...config.reserveCompletion || override?.summarizationFallback === 'error' ? { reserveCompletion: true as const } : {},
+    headroomTokens: override?.headroomTokens ?? inheritedHeadroom,
+    summarizerInputPriceFactor: override?.summarizerInputPriceFactor ?? config.summarizerInputPriceFactor,
+    summarizerContextSafetyTokens: override?.summarizerContextSafetyTokens ?? config.summarizerContextSafetyTokens,
     retainTail: override?.retainTail ?? config.retainTail,
     ...resolveRetention(override ?? {}, inheritedRetention),
     quoteRatio: override?.quoteRatio ?? config.quoteRatio,
@@ -209,7 +305,7 @@ export function resolveTargetPolicy(
  * Scale one routed policy into concrete token budgets for its model capacity.
  *
  * Pressure is capped by both the window fraction and the window less
- * compaction headroom; the routed output reservation is not deducted. Unless a
+ * compaction headroom and, for foreground tools, reserved output. Unless a
  * summarization model is configured, the room above that trigger must give a
  * summary request `minSummaryTokens` of output. With `retainTail` a retention
  * ratio scales the window less the output reservation; without it the
@@ -217,13 +313,15 @@ export function resolveTargetPolicy(
  *
  * @param policy - merged policy for the exact routed target.
  * @param contextWindow - positive adapter-owned capacity for that target.
- * @param reservedCompletionTokens - output tokens one routed request reserves; read only for a retention ratio with `retainTail`.
+ * @param reservedCompletionTokens - output reserved for guarded routes, foreground tools, and ratio-based tail retention.
+ * @param chunked - Hybrid fits chunks independently of the conversation window's one-shot output floor.
  * @returns detached immutable pressure, retention, and recent-dialogue budgets.
  */
 export function resolveCompactSpec(
   policy: ResolvedTargetPolicy,
   contextWindow: number,
   reservedCompletionTokens: number,
+  chunked = false,
 ): ResolvedCompactSpec {
   const targetKey = `${policy.target.provider}/${policy.target.model}`
   if (!Number.isInteger(contextWindow) || contextWindow <= 0) {
@@ -239,11 +337,13 @@ export function resolveCompactSpec(
       + 'must be a non-negative integer',
     )
   }
-  const pressureBudgetTokens = contextWindow - policy.headroomTokens
+  const reserved = policy.foregroundTools || policy.reserveCompletion ? reservedCompletionTokens : 0
+  const pressureBudgetTokens = contextWindow - reserved - policy.headroomTokens
   if (pressureBudgetTokens <= 0) {
     throw new TargetPressureConfigError(
       targetKey,
       `compaction-basic: ${targetKey} keeps ${policy.headroomTokens} headroom tokens free `
+      + (reserved > 0 ? `and reserves ${reserved} completion tokens ` : '')
       + `of its ${contextWindow}-token context window, leaving no pressure budget; reduce `
       + 'compaction headroomTokens or configure a larger adapter model contextWindow',
     )
@@ -252,7 +352,7 @@ export function resolveCompactSpec(
     contextWindow * policy.thresholdRatio,
     pressureBudgetTokens,
   ))
-  if (policy.summarizationProvider.length === 0) {
+  if (!chunked && policy.summarizationProvider.length === 0) {
     const summaryTokens = fittedOutputCap(policy.maxTokens, contextWindow, thresholdTokens)
     if (summaryTokens < policy.minSummaryTokens) {
       throw new TargetPressureConfigError(
@@ -301,6 +401,8 @@ export function resolveCompactSpec(
     includeFailedToolCalls: policy.includeFailedToolCalls,
     summarizationProvider: policy.summarizationProvider,
     summarizationModel: policy.summarizationModel,
+    summarizerInputPriceFactor: policy.summarizerInputPriceFactor,
+    summarizerContextSafetyTokens: policy.summarizerContextSafetyTokens,
     maxTokens: policy.maxTokens,
     minSummaryTokens: policy.minSummaryTokens,
     maxSummaryOmissions: policy.maxSummaryOmissions,
@@ -368,15 +470,15 @@ function resolveModelPolicies(configured: unknown): ModelCompactPolicyConfig[] {
   const seen = new Set<string>()
   return configured.map((source: unknown, index) => {
     const name = `BasicCompactionConfig: modelPolicies[${index}]`
-    assertModelPolicy(source, name)
-    const key = `${source.provider}\u0000${source.model}`
+    const own = isUnknownRecord(source) ? { ...source } : source
+    assertModelPolicy(own, name)
+    const key = `${own.provider}\u0000${own.model}`
     if (seen.has(key)) {
-      throw new Error(
-        `BasicCompactionConfig: duplicate model policy for ${source.provider}/${source.model}`,
-      )
+      invalidConfig(`duplicate model policy for ${own.provider}/${own.model}`)
     }
     seen.add(key)
-    return { ...source }
+    if (own.summaryToolResultLimits !== undefined) own.summaryToolResultLimits = { ...own.summaryToolResultLimits }
+    return own
   })
 }
 
@@ -447,6 +549,17 @@ function validatePolicy(
     assertNonNegativeInteger(`${name}.maxOverflowRetries`, maxOverflowRetries)
   }
 
+  if (config.summarizationFallback !== undefined && config.summarizationFallback !== 'error') {
+    invalidConfig(`${name}.summarizationFallback must be "error" when present`)
+  }
+  const factor = config.summarizerInputPriceFactor
+  if (factor !== undefined && (typeof factor !== 'number' || !Number.isFinite(factor) || factor < 1)) {
+    invalidConfig(`${name}.summarizerInputPriceFactor must be a finite number >= 1`)
+  }
+  const safety = config.summarizerContextSafetyTokens
+  if (safety !== undefined && (typeof safety !== 'number' || !Number.isSafeInteger(safety) || safety < 0)) {
+    invalidConfig(`${name}.summarizerContextSafetyTokens must be a non-negative safe integer`)
+  }
   validateSummarizationPair(config, name)
 }
 

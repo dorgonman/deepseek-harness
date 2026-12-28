@@ -11,6 +11,7 @@ import SessionStore from '@deepseek-ai/dsh-session-store'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
+import HybridCompactionEngine from '../src/hybrid.ts'
 import BasicCompactionEngine from '@deepseek-ai/dsh-compaction-basic'
 import ToolResultPruner from '@deepseek-ai/dsh-compaction-tool-result-pruner'
 
@@ -40,6 +41,7 @@ async function loadYaml(lines: readonly string[]): Promise<Context> {
     ['@deepseek-ai/dsh-session-projection', SessionProjectionRegistry],
     ['@deepseek-ai/dsh-token-meter', TokenMeter],
     ['@deepseek-ai/dsh-compaction-tool-result-pruner', ToolResultPruner],
+    ['@deepseek-ai/dsh-compaction-basic/hybrid', HybridCompactionEngine],
     ['@deepseek-ai/dsh-compaction-basic', BasicCompactionEngine],
   ])
   context.loader.internal = {
@@ -73,6 +75,8 @@ describe('real Loader composition', () => {
       "- name: '@deepseek-ai/dsh-compaction-basic'",
       '  config:',
       '    thresholdRatio: 0.5',
+      '    pressureBackoffSteps: 2',
+      '    maxTruncationSplits: 0',
       '    headroomTokens: 4000',
       '    modelPolicies:',
       '      - provider: mock',
@@ -102,6 +106,8 @@ describe('real Loader composition', () => {
     expect((loaded.compaction as BasicCompactionEngine).config.modelPolicies[0]?.quoteBeforeSummary).toBe(false)
     expect((loaded.compaction as BasicCompactionEngine).config).toMatchObject({
       thresholdRatio: 0.5,
+      pressureBackoffSteps: 2,
+      maxTruncationSplits: 0,
       headroomTokens: 4000,
       modelPolicies: [{ provider: 'mock', model: 'small', headroomTokens: 0, maxTokens: 32, minSummaryTokens: 16 }],
       retainTail: true,
@@ -115,6 +121,36 @@ describe('real Loader composition', () => {
       maxPressureFailures: 4,
       auto: false,
     })
+  })
+
+  it('mounts Hybrid with validated resident-only routes and no implicit conversation fallback', async () => {
+    const loaded = await loadYaml([
+      "- name: '@deepseek-ai/dsh-llm'",
+      "- name: '@deepseek-ai/dsh-session-store'",
+      "- name: '@deepseek-ai/dsh-session-data-persisted'",
+      "- name: '@deepseek-ai/dsh-session-projection'",
+      "- name: '@deepseek-ai/dsh-token-meter'",
+      "- name: '@deepseek-ai/dsh-compaction-basic/hybrid'",
+      '  config:',
+      '    summarizationMode: resident-only',
+      '    residentRoutes:',
+      '      - provider: local',
+      '        node: west',
+      '        nodeId: node-west',
+      '    maxTokens: 1024',
+      '    summarizerInputPriceFactor: 1.25',
+      '    summarizerContextSafetyTokens: 256',
+    ])
+    expect(loaded.compaction).toBeInstanceOf(HybridCompactionEngine)
+    const { config } = loaded.compaction as HybridCompactionEngine
+    expect(config).toMatchObject({
+      maxTokens: 1024,
+      summarizerInputPriceFactor: 1.25,
+      summarizerContextSafetyTokens: 256,
+      pressureBackoffSteps: 4,
+      residentRoutes: [{ provider: 'local', node: 'west', nodeId: 'node-west' }],
+    })
+    expect(config.residentFallback).toBeUndefined()
   })
 
   it('rejects stale token-meter config after Schemastery normalization', async () => {

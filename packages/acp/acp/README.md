@@ -108,10 +108,15 @@ The server is an automation transport with an intentionally standard public prot
 | [`src/index.ts`](src/index.ts) | Plugin entry: `Config` schema, `AgentSideConnection` wiring, per-session records, admission and settlement, teardown |
 | [`src/content.ts`](src/content.ts) | Wire-content admission and projection: image validation, route recheck, prompt reconstruction, assistant block conversion |
 | [`src/codec.ts`](src/codec.ts) | Pure turn-ending to ACP `stopReason` mapping |
+| [`src/client.ts`](src/client.ts) | Client-side translation: one external agent's turn into DSH session events and live assistant-stream frames |
 
 ### Admission and prompt settlement
 
 Each session permits one in-flight prompt. Admission validates the whole prompt batch, snapshots the selected route, rechecks the exact Agent identity and image capability, persists image attachments, and only then queues the user message — a cancellation that wins admission never enqueues a late turn. Once queued, the session module associates the snapshot with the inbox message until claim and pins the same provider, model, and reasoning effort across prompt variables and every model step in that turn. Per-session update delivery is serialized; committed images are re-read and integrity-verified, so a missing or corrupt image fails the correlated prompt instead of emitting a placeholder. Settlement precedence is explicit cancellation, committed-output failure, interval-wide Agent failure, then the correlated turn ending.
+
+### Client-side turn translation
+
+Import `AcpTurnTranslator`, `AcpTurnInFlightError`, and `turnEndReason` from `@deepseek-ai/dsh-acp/translator` to record an external ACP agent's turn as DSH session events. The caller owns the connection, the remote session, and prompt admission; the translator owns the event mapping. Streamed text becomes ordered assistant-stream frames and one settled `assistant/message`; a reported tool call becomes a `tool/call` that an assistant message advertises first, followed by its `tool/result` under the original opaque tool call id; the prompt response becomes exactly one terminal `turn/end`. A cancelled turn ends as an aborted turn with a user cause, and a transport that dies before the terminal ends the turn as interrupted — never completed. The translator never runs a tool on the harness's behalf and records one in-flight turn per session, so an overlapping prompt is refused.
 
 ### Teardown and connection ownership
 

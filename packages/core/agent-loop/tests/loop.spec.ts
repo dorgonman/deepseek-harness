@@ -1,10 +1,10 @@
 import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import LlmRuntime, { createUserMessage, type ToolCallId, LlmError, type ReasoningEffortId, StreamChunk, expandAssistantStream } from '@deepseek-ai/dsh-llm'
 import type { ContextFormed } from '@deepseek-ai/dsh-llm'
-import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
+import type { GenerateOptions, PreparedAdapterCall } from '@deepseek-ai/dsh-llm'
 import { type SessionId, TurnEndReason } from '@deepseek-ai/dsh-session'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
@@ -110,6 +110,124 @@ describe('agent loop', () => {
     } finally {
       await ctx.fiber.dispose()
     }
+  })
+
+  it('keeps the latest owner until its registration or the exact Agent leaves', async () => {
+    const ctx = await harness(new MockAdapter([]))
+    onTestFinished(async () => { await ctx.fiber.dispose() })
+    const sessionId = brandString<SessionId>('turn-owner')
+    const owner = { runTurn: vi.fn(() => Promise.resolve(false)) }
+    const detach = ctx.agents.setTurnOwner(sessionId, owner)
+    const handle = await ctx.agents.create({ sessionId })
+    expect(ctx.agents.turnOwnerOf(sessionId)).toBe(owner)
+    const release = ctx.agents.setTurnOwner(sessionId, owner)
+    detach()
+    expect(ctx.agents.turnOwnerOf(sessionId)).toBe(owner)
+    release()
+    expect(ctx.agents.turnOwnerOf(sessionId)).toBeUndefined()
+    const plugin = await ctx.plugin({
+      name: 'test-turn-owner',
+      inject: ['agents'],
+      apply(child: Context) { child.agents.setTurnOwner(sessionId, owner) },
+    })
+    expect(ctx.agents.turnOwnerOf(sessionId)).toBe(owner)
+    await plugin.dispose()
+    expect(ctx.agents.turnOwnerOf(sessionId)).toBeUndefined()
+    ctx.agents.setTurnOwner(sessionId, owner)
+    await handle.dispose()
+    expect(ctx.agents.turnOwnerOf(sessionId)).toBeUndefined()
+  })
+
+  it('delegates whole turns and resumes native steps after owner disposal', async () => {
+    const adapter = new MockAdapter([textResponse('native')])
+    const ctx = await harness(adapter)
+    onTestFinished(async () => { await ctx.fiber.dispose() })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('delegated-turn'), {
+      provider: 'mock', model: 'mock',
+    })
+    const turns: number[] = []
+    const detach = ctx.agents.setTurnOwner(agent.id, {
+      runTurn(context) {
+        const { agent: subject, turn, step } = context
+        turns.push(turn)
+        subject.session.append('turn/start', { turn })
+        const input = context.claim()
+        subject.session.append('step/start', { turn, step })
+        for (const message of input) subject.session.append('user/message', message, { surfaceOp: 'append' })
+        subject.session.append('step/end', { turn, step })
+        subject.session.append('turn/end', { turn, reason: { kind: 'completed' } })
+        if (turn === 1) send(subject, 'second')
+        return Promise.resolve(subject.inbox.nextTurn.length > 0)
+      },
+    })
+    send(agent, 'first')
+    await agent.whenIdle()
+    expect(turns).toEqual([1, 2])
+    expect(adapter.requests).toEqual([])
+    detach()
+    send(agent, 'third')
+    await agent.whenIdle()
+    expect(userTexts(agent)).toEqual(['first', 'second', 'third'])
+    expect(adapter.requests).toHaveLength(1)
+    expect(agent.session.snapshotEvents().flatMap(event => event.type === 'step/start' ? [event.data] : []))
+      .toEqual([{ turn: 1, step: 1 }, { turn: 2, step: 1 }, { turn: 3, step: 1 }])
+  })
+
+  it('links a final admission refusal to the attempt settlement without provider dispatch', async () => {
+    class PricedAdapter extends MockAdapter {
+      override async prepareCall(provider: string, model: string): Promise<PreparedAdapterCall> {
+        const call = await super.prepareCall(provider, model)
+        return {
+          ...call,
+          model: { ...call.model, context: { contextWindow: 1000 }, defaultMaxTokens: 4 },
+          preparePricedRequest: options => Promise.resolve({
+            price: {
+              assurance: 'exact',
+              pricingIdentity: 'fixture-tokenizer@1+fixture-template@1',
+              generation: 'fixture-generation',
+              projectionId: 'sha256:' + 'a'.repeat(64),
+              inputTokens: 997,
+              completionTokens: 4,
+              marginTokens: 0,
+            },
+            stream: () => call.stream(options),
+          }),
+        }
+      }
+    }
+    const adapter = new PricedAdapter([])
+    const ctx = await harness(adapter)
+    onTestFinished(async () => { await ctx.fiber.dispose() })
+    const agent = await createTestAgent(ctx, brandString<SessionId>('refused-assistant-attempt'), {
+      provider: 'mock', model: 'mock',
+    })
+    const frames: AssistantStreamFrame[] = []
+    ctx.on('agent/assistant-stream', ({ agent: subject, frame }) => {
+      if (subject === agent) frames.push(frame)
+    })
+    const idle = waitForIdle(ctx, agent)
+    send(agent, 'keep this text in history')
+    await idle
+
+    const events = agent.session.snapshotEvents()
+    const receipt = events.find(event => event.type === 'request/admission')
+    const attempt = events.find(event => event.type === 'assistant/attempt')
+    expect(receipt).toMatchObject({
+      ignorable: true,
+      data: { completionSource: 'adapter-default', verdict: 'refused', reason: 'context-window-exceeded' },
+    })
+    if (receipt?.type !== 'request/admission' || !('requestId' in receipt.data) || !attempt) {
+      throw new Error('expected a priced receipt and the settled assistant attempt')
+    }
+    expect(frames[0]).toMatchObject({ type: 'start', attemptId: receipt.data.attemptId })
+    expect(frames.at(-1)).toMatchObject({
+      type: 'end', attemptId: receipt.data.attemptId,
+      outcome: { kind: 'committed', eventType: 'assistant/attempt', seq: attempt.seq },
+    })
+    expect(receipt.seq).toBeLessThan(attempt.seq)
+    expect(adapter.requests).toEqual([])
+    expect(userTexts(agent)).toEqual(['keep this text in history'])
+    expect(events.some(event => event.type === 'assistant/message')).toBe(false)
   })
 
   it('publishes one dense live attempt and commits one v2 message with the exact embedded stream', async () => {

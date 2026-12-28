@@ -70,6 +70,8 @@ This section explains how the service realizes the behavior above; the observabl
 
 The service retains its validated Config references and samples them in `currentSelection()`. `saveSelection()` captures the submitted values and serializes profile writes in submission order, including overlapping callers. Each caller observes its own write failure; a rejected write does not prevent later saves. Session-specific selection takes precedence in the consumer.
 
+When the active adapter marks a model for manual Chat or foreground tool use, the profile rejects it as a deployment default. The previous default survives direct settings writes as well as picker edits.
+
 ### Source map
 
 | File | Role |

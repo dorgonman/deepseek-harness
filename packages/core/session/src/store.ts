@@ -68,11 +68,12 @@ export interface SessionStore {
    * rather than dispatch a raw `ctx.parallel('session/flush', …)` — one owner
    * and one spelling.
    * @param session - the session whose buffered events must reach durable storage.
-   * @returns whether at least one durability listener participated, after every
-   *   listener has settled successfully.
+   * @param expectedWriter - optional write handle whose acknowledgement is required.
+   * @returns after all listeners settle, whether the expected handle acknowledged
+   *   the flush, or whether any listener ran when no handle was supplied.
    * @throws the first registered listener failure after every listener settles.
    */
-  flush(session: Session): Promise<boolean>
+  flush(session: Session, expectedWriter?: object): Promise<boolean>
 
   /**
    * Look up a live session.

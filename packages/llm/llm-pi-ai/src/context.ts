@@ -69,6 +69,18 @@ function assertSupportedHistory(messages: readonly RequestMessage[]): void {
   }
 }
 
+/** KINF's text-only llama.cpp routes and resident summarizers require string content. */
+function userPayload(
+  options: Pick<GenerateOptions<string>, 'provider' | 'purpose'>,
+  blocks: (TextContent | ImageContent)[],
+): string | (TextContent | ImageContent)[] {
+  const plainText = options.provider === 'kinf-litellm' || options.provider === 'kinf-qwen4' || options.purpose === 'compaction'
+  if (plainText && blocks.length > 0 && blocks.every(block => block.type === 'text')) {
+    return blocks.map(block => block.text).join('\n\n')
+  }
+  return blocks
+}
+
 function userContent(
   blocks: readonly ContentBlock[],
   requestImages: ReadonlyMap<AttachmentId, RequestImageAttachment>,
@@ -239,7 +251,7 @@ function textOnlyContext(
       messages.push(toolResultOf(message, toolNames, textBlocks(message.content)))
       continue
     }
-    messages.push({ role: 'user', content: textBlocks(message.content), timestamp: 0 })
+    messages.push({ role: 'user', content: userPayload(options, textBlocks(message.content)), timestamp: 0 })
   }
   return piContext(split.systemPrompt, options, messages)
 }
@@ -380,7 +392,7 @@ async function toPiContextWithImages(
       continue
     }
     const content = userContent(message.content, requestImages, resolveImageAccess)
-    messages.push({ role: 'user', content, timestamp: 0 })
+    messages.push({ role: 'user', content: userPayload(options, content), timestamp: 0 })
   }
 
   return piContext(split.systemPrompt, options, messages)

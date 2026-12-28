@@ -756,6 +756,27 @@ Initiator methods provide same-process causal attribution only. Ambient presence
 turnBoundaryOf(session: Session): TurnBoundaryProjection
 
 /**
+ * Register the owner that runs one agent's turns.
+ *
+ * The native model loop owns turns until an owner is registered. A
+ * registered owner replaces it for the turns that open afterwards, so a
+ * session bound to an external agent keeps its native execution until the
+ * binding is committed. The owner is dropped when the agent leaves the
+ * registry, so a later agent with the same identity never inherits it.
+ * @param sessionId - the live agent's identity.
+ * @param owner - the owner that runs the agent's turns.
+ * @returns the disposer that restores the native owner.
+ */
+setTurnOwner(sessionId: SessionId, owner: AgentTurnOwner): () => void
+
+/**
+ * Read the owner that runs one agent's turns.
+ * @param sessionId - the live agent's identity.
+ * @returns the registered owner, or undefined when the native model loop owns the turns.
+ */
+turnOwnerOf(sessionId: SessionId): AgentTurnOwner | undefined
+
+/**
  * Read the Agent that initiated the inherited asynchronous driver chain.
  * Use this optional form for logging, tracing, metrics, or host attribution
  * that also supports agentless calls. When a parent creates a child, setup
@@ -1095,13 +1116,14 @@ Reject a proposed step or replace the messages that enter it. Calling `next()` p
  * @param payload.step - the step proposed by the loop.
  * @param payload.signal - the current turn's cancellation signal.
  * @param payload.modelSelection - captured step selection, retained across retries; omitted effort uses adapter defaults.
+ * @param payload.tools - frozen schemas captured for the proposed step. Empty for a tool-less step, absent without a prompt assembly.
  * Scope-filtered dispatch (`@deepseek-ai/dsh-scope`): agent-scoped listeners receive only that agent.
  * @mode waterfall
  */
-'agent/pre-step'(this: Scoped<Agent>, payload: { agent: Agent; messages: UserMessage[]; turn: number; step: number; signal: AbortSignal; modelSelection: Readonly<ModelSelection> }, next: () => Promise<PreStepDecision>): Promise<PreStepDecision>
+'agent/pre-step'(this: Scoped<Agent>, payload: { agent: Agent; messages: UserMessage[]; turn: number; step: number; signal: AbortSignal; modelSelection: Readonly<ModelSelection>; tools?: readonly ToolSchema[] }, next: () => Promise<PreStepDecision>): Promise<PreStepDecision>
 ```
 
-Types: [Scoped](scope.md) · [UserMessage](session.md)
+Types: [Scoped](scope.md) · [ToolSchema](tools.md) · [UserMessage](session.md)
 
 Source: [`packages/core/agent/src/runtime-types.ts`](../../packages/core/agent/src/runtime-types.ts)
 

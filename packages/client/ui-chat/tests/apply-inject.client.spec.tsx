@@ -1,9 +1,9 @@
+// @vitest-environment jsdom
 import type { CompactionRowInjected } from '../src/client/chat/CompactionItem.tsx'
 import { syncedConfig } from '@deepseek-ai/dsh-client-test-runtime'
 import type { AssistantNodeInjected } from '../src/client/chat/AssistantNodeView.tsx'
 import type { MessageId } from '@deepseek-ai/dsh-llm/types'
 import { apply as applyMenus, inject as injectMenus } from '@deepseek-ai/dsh-client-ui-context-menu/client'
-// @vitest-environment jsdom
 /** Chat inject factories exercised over independently mounted Conversation and Chat plugins. */
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { describe, expect, it, vi } from 'vitest'
@@ -165,6 +165,51 @@ async function bench(initialSettings?: ChatSettings, withBrowserRegistry = true,
 }
 
 describe('Chat inject API', () => {
+  it('reads progress for the bound Session and hides refusals', async () => {
+    const b = await bench()
+    try {
+      const { readRequestProgress } = b.chatFlowApi(b.rootReference).injected
+      const signal = new AbortController().signal
+      expect(await readRequestProgress!(signal)).toBeNull()
+      const requestProgress = vi.fn<ClientRemote['llm']['requestProgress']>(
+        async () => ({ ok: true, value: { phase: 'assigning' } }),
+      )
+      b.runtime.remote.provideNamespaces({ llm: { requestProgress } })
+      expect(await readRequestProgress!(signal)).toEqual({ phase: 'assigning' })
+      expect(requestProgress).toHaveBeenCalledWith(ROOT, signal)
+      requestProgress.mockResolvedValueOnce({ ok: false, error: new RemoteError('gateway/internal', 'offline', {}) })
+      expect(await readRequestProgress!(signal)).toBeNull()
+      const secondId = await b.runtime.sessions.add({ id: 'second-progress' })
+      using second = b.runtime.sessions.retain(secondId)
+      await second.ready
+      await b.chatFlowApi(second).injected.readRequestProgress!(signal)
+      expect(requestProgress).toHaveBeenLastCalledWith(secondId, signal)
+    } finally {
+      await b.runtime.dispose()
+    }
+  })
+
+  it('publishes a stopped row for a repeated-output cancellation on the bound Chat flow', async () => {
+    const b = await bench()
+    try {
+      const { injected } = b.chatFlowApi(b.rootReference)
+      const chat = b.runtime.ctx.uiConversation.binding(b.rootReference.binding).target('chat')
+      await b.runtime.sessions.replaceEvents(ROOT, [
+        { type: 'event', event: { type: 'turn/start', seq: SessionSeq(1), time: 1, data: { turn: 1 } } },
+        { type: 'event', event: { type: 'turn/end', seq: SessionSeq(2), time: 2, data: {
+          turn: 1, reason: { kind: 'aborted', reason: { kind: 'hook', reason: 'agent-loop/repeated-model-output' } },
+        } } },
+      ])
+      const row = chat.getSnapshot()?.nodes.values().find(node => node.kind === 'turn-error')
+      if (row === undefined) throw new Error('Missing repeated-output notice')
+      expect(injected.keyedHooks.chatNode(row.key).getSnapshot()?.data).toMatchObject({
+        turn: 1, code: 'REPEATED_MODEL_OUTPUT',
+      })
+    } finally {
+      await b.runtime.dispose()
+    }
+  })
+
   it('routes text gestures from each Chat view to the registered consumer with its own Session', async () => {
     const b = await bench()
     try {

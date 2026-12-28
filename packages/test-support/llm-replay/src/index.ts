@@ -91,6 +91,10 @@ export interface ReplayModelConfig {
    * omit one, so replay reconstructs the request header a live catalog produced.
    */
   defaultMaxTokens?: number
+  /** Set to false to reject native tool declarations in replayed requests. */
+  nativeTools?: boolean
+  /** Reject file and image inputs before the runtime projects them to text. */
+  inputProjectionPolicy?: 'reject'
   /**
    * Optional flat visual-token price the replay route declares for every
    * retained request image, so keyless scenarios exercise route-priced
@@ -453,13 +457,19 @@ export function parseSessionHeader(text: string): {
   }
 }
 
+/** Retain the decoded element type when checking a historical array for replay. */
+function hasReplayEntries<T>(values: readonly T[] | undefined): values is readonly [T, ...T[]] {
+  return Array.isArray(values) && values.length > 0
+}
+
 /**
  * Reconstruct the per-`stream()` replay script from a recorded session log.
  *
  * Reads one embedded stream from each Assistant settlement. A `compaction/summary` explicitly marked
  * as one local LLM-stream call becomes a canonical successful stream from its
- * complete `rawOutput` at the summary's log position. A
- * missing assistant terminator means the live stream threw, so derivation
+ * complete `rawOutput` at the summary's log position. Historical Hybrid summaries
+ * contribute one stream per chunk in dispatch order. A missing assistant
+ * terminator means the live stream threw, so derivation
  * rejects and the scenario must provide an explicit override. Multiple calls
  * may share one turn and step when the loop retries.
  * @param events - the recorded session's events.
@@ -477,6 +487,16 @@ export function deriveReplayScript(events: SessionEvent[]): ReplayEntry[] {
     }
     script.push({ kind: 'chunks', chunks })
   }
+  const summaryCall = (rawOutput: readonly ContentBlock[], usage: TokenUsage | undefined): void => {
+    const chunks: StreamChunk[] = []
+    for (const [index, block] of rawOutput.entries()) {
+      chunks.push({ type: 'block-start', index, blockType: block.type })
+      chunks.push({ type: 'block-end', index, block })
+    }
+    if (usage !== undefined) chunks.push({ type: 'usage', usage })
+    chunks.push({ type: 'finish', reason: { kind: 'stop' } })
+    script.push({ kind: 'chunks', chunks })
+  }
   for (const event of events) {
     if (event.type === 'compaction/summary') {
       // JSONL decoding crosses an untyped durable boundary, so retain its wider
@@ -485,19 +505,25 @@ export function deriveReplayScript(events: SessionEvent[]): ReplayEntry[] {
         readonly llmStreamCall?: true
         readonly rawOutput?: ContentBlock[]
         readonly usage?: TokenUsage
+        readonly requestProjection?: unknown
+        readonly chunkCalls?: readonly ({ rawOutput?: ContentBlock[]; usage?: TokenUsage } | null | undefined)[]
       } = event.data
-      if (persisted.llmStreamCall === true) {
+      if (persisted.chunkCalls !== undefined) {
+        if (persisted.llmStreamCall !== undefined || persisted.rawOutput !== undefined || persisted.requestProjection !== undefined
+          || !hasReplayEntries(persisted.chunkCalls)) {
+          throw new Error('llm-replay: invalid or conflicting compaction chunk calls')
+        }
+        for (const call of persisted.chunkCalls) {
+          if (!hasReplayEntries(call?.rawOutput)) {
+            throw new Error('llm-replay: compaction chunk call lacks rawOutput')
+          }
+          summaryCall(call.rawOutput, call.usage)
+        }
+      } else if (persisted.llmStreamCall === true) {
         if (persisted.rawOutput === undefined) {
           throw new Error('llm-replay: compaction/summary marks an LLM stream call without rawOutput')
         }
-        const chunks: StreamChunk[] = []
-        for (const [index, block] of persisted.rawOutput.entries()) {
-          chunks.push({ type: 'block-start', index, blockType: block.type })
-          chunks.push({ type: 'block-end', index, block })
-        }
-        if (persisted.usage !== undefined) chunks.push({ type: 'usage', usage: persisted.usage })
-        chunks.push({ type: 'finish', reason: { kind: 'stop' } })
-        script.push({ kind: 'chunks', chunks })
+        summaryCall(persisted.rawOutput, persisted.usage)
       }
       continue
     }
@@ -909,6 +935,8 @@ class ReplayAdapter extends LlmAdapter {
       ...configuredModel?.defaultMaxTokens === undefined
         ? {}
         : { defaultMaxTokens: configuredModel.defaultMaxTokens },
+      ...configuredModel?.nativeTools === undefined ? {} : { nativeTools: configuredModel.nativeTools },
+      ...configuredModel?.inputProjectionPolicy === undefined ? {} : { inputProjectionPolicy: configuredModel.inputProjectionPolicy },
       ...configuredModel?.systemPromptUpdate === undefined
         ? {}
         : { systemPromptUpdate: configuredModel.systemPromptUpdate },
@@ -1175,6 +1203,14 @@ function validateConfiguredModels(providers: ReplayProviderConfig[] | undefined)
           `llm-replay: provider "${provider.id}" model "${model.id}" systemPromptUpdate `
           + 'must be "in-history" when present',
         )
+      }
+      const nativeTools: unknown = model.nativeTools
+      if (nativeTools !== undefined && typeof nativeTools !== 'boolean') {
+        throw new Error(`llm-replay: provider "${provider.id}" model "${model.id}" nativeTools must be a boolean when present`)
+      }
+      const inputProjectionPolicy: unknown = model.inputProjectionPolicy
+      if (inputProjectionPolicy !== undefined && inputProjectionPolicy !== 'reject') {
+        throw new Error(`llm-replay: provider "${provider.id}" model "${model.id}" inputProjectionPolicy must be "reject" when present`)
       }
       const toolUpdate: unknown = model.toolUpdate
       if (toolUpdate !== undefined && toolUpdate !== 'in-history' && toolUpdate !== 'addition-only') {

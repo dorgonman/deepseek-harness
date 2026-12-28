@@ -5,6 +5,7 @@
  * @module dsh-llm-pi-ai/catalog
  */
 
+import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import { builtinProviders, getAllBuiltinModels, getBuiltinModels } from '@earendil-works/pi-ai/providers/all'
 import type { BuiltinProvider } from '@earendil-works/pi-ai/providers/all'
 import type {
@@ -728,6 +729,14 @@ function assertOfferedCompatFields(
 export interface PiAiModelProfile {
   /** Model id sent to the provider and accepted by {@link GenerateOptions.model}. */
   id: string
+  /** Nonblank reason to list this model without a dispatchable descriptor or inferred capacities. */
+  pendingReason?: string
+  /** Restrict this model to owner-selected, tool-free Chat turns. */
+  manualChatOnly?: boolean
+  /** Require an explicit owner turn while keeping the Session's tool policy. */
+  foregroundTools?: boolean
+  /** SDK and idle budgets for this foreground model. Omit to inherit both provider settings. */
+  manualChatTimeoutMs?: number
   /** Display name for selectors; defaults to the catalog name, then the id. */
   name?: string
   /** Maximum combined request and response context in tokens. */
@@ -940,6 +949,14 @@ function resolveModelCompat(
 export interface RouteCatalog {
   /** The materialized models in configuration order. */
   models: readonly Model<Api>[]
+  /** Exact catalog-only identities, excluded from the provider's inference models. */
+  pendingModels: ReadonlyMap<string, { name: string; reason: string }>
+  /** Models that cannot run as defaults, background jobs, or auxiliary requests. */
+  manualChatModels: ReadonlySet<string>
+  /** Owner-selected models that may continue after a tool result in the same turn. */
+  foregroundToolModels: ReadonlySet<string>
+  /** Explicit slow-turn budgets by exact active manual model id. */
+  manualChatTimeouts: ReadonlyMap<string, number>
   /** Models that cannot be resolved, retained as diagnostics during stored-config reads. */
   modelErrors: ReadonlyMap<string, string>
   /**
@@ -1018,13 +1035,47 @@ export function resolveRouteModels(
   assertOfferedCompatFields(provider, 'route', request.compat)
   const seen = new Set<string>()
   const configuredMaxTokens = new Map<string, number>()
-  const resolveEntry = (entry: PiAiModelProfile): Model<Api> => {
+  const pendingModels = new Map<string, { name: string; reason: string }>()
+  const manualChatModels = new Set<string>()
+  const foregroundToolModels = new Set<string>()
+  const manualChatTimeouts = new Map<string, number>()
+  const resolveEntry = (entry: PiAiModelProfile): Model<Api> | undefined => {
     assertOfferedCompatFields(provider, `model "${entry.id}"`, entry.compat)
     if (entry.id.length === 0) invalid(provider, 'has a model with an empty id')
     if (seen.has(entry.id)) invalid(provider, `lists model "${entry.id}" more than once`)
     seen.add(entry.id)
+    if (entry.manualChatOnly === true) manualChatModels.add(entry.id)
+    const timeout = entry.manualChatTimeoutMs
+    if (entry.foregroundTools === true) {
+      if (entry.manualChatOnly || entry.pendingReason !== undefined || timeout === undefined
+        || entry.reasoningEfforts !== false || entry.input?.length !== 1 || entry.input[0] !== 'text'
+        || !Number.isSafeInteger(entry.contextWindow) || !Number.isSafeInteger(entry.maxTokens)
+        || (entry.maxTokens ?? 0) >= (entry.contextWindow ?? 0)) {
+        invalid(provider, `model "${entry.id}" needs an active foregroundTools text profile with explicit budgets and no reasoning`)
+      }
+      foregroundToolModels.add(entry.id)
+    }
+    if (timeout !== undefined) {
+      if ((!entry.manualChatOnly && !entry.foregroundTools) || entry.pendingReason !== undefined
+        || !Number.isSafeInteger(timeout) || timeout < 1 || timeout > MAX_TIMER_DELAY_MS) {
+        invalid(provider, `model "${entry.id}" requires an explicit foreground model and a bounded positive integer manualChatTimeoutMs`)
+      }
+      manualChatTimeouts.set(entry.id, timeout)
+    }
     const base = defaults.get(entry.id)
+    if (entry.pendingReason !== undefined) {
+      const reason = entry.pendingReason
+      const name = entry.name ?? base?.name ?? entry.id
+      if (typeof reason !== 'string' || !reason.trim() || !name.trim()) {
+        invalid(provider, `model "${entry.id}" needs a nonblank name and pendingReason`)
+      }
+      pendingModels.set(entry.id, { name, reason })
+      return undefined
+    }
     const api = request.api ?? base?.api ?? routeApi
+    if (entry.foregroundTools && api !== 'openai-completions') {
+      invalid(provider, `model "${entry.id}" requires openai-completions for foregroundTools`)
+    }
     if (api === undefined) {
       // A route the catalog does not ship names its own protocol. A catalog
       // route reaches here only when its shipped models disagree on one, and a
@@ -1056,6 +1107,10 @@ export function resolveRouteModels(
     // Only a value the profile named is a deployment choice; the catalog's is
     // the model's capability and stays out of request defaults.
     if (entry.maxTokens !== undefined) configuredMaxTokens.set(entry.id, entry.maxTokens)
+    const input = declaredInput(entry.input) ?? base?.input ?? [...request.defaultInput]
+    if (entry.manualChatOnly && !input.includes('text')) {
+      invalid(provider, `model "${entry.id}" requires text input for manual Chat`)
+    }
     return {
       // The installed entry lays the floor, and the fields below override it.
       // Enumerating instead would silently drop every `Model` field this
@@ -1068,7 +1123,7 @@ export function resolveRouteModels(
       api,
       provider,
       baseUrl,
-      input: declaredInput(entry.input) ?? base?.input ?? [...request.defaultInput],
+      input,
       cost: base?.cost ?? NO_COST,
       contextWindow,
       maxTokens,
@@ -1078,18 +1133,23 @@ export function resolveRouteModels(
   }
   const models: Model<Api>[] = []
   for (const entry of entries) {
-    let model: Model<Api>
     try {
-      model = resolveEntry(entry)
+      const model = resolveEntry(entry)
+      if (model !== undefined) models.push(model)
     } catch (error) {
       if (validation === 'strict' || !(error instanceof PiAiCatalogError)) throw error
       modelErrors.set(entry.id, error.message)
-      continue
     }
-    models.push(model)
   }
   // A later duplicate invalidates the id, including an earlier resolved entry.
   const serviceableModels = models.filter(model => !modelErrors.has(model.id))
+  for (const id of modelErrors.keys()) {
+    pendingModels.delete(id)
+    manualChatModels.delete(id)
+    foregroundToolModels.delete(id)
+    manualChatTimeouts.delete(id)
+    configuredMaxTokens.delete(id)
+  }
   // Per field, not per block: a route may default a switch its completions
   // models take beside one only its anthropic models do, and neither should
   // fail for the other's sake. What is refused is a route default no model on
@@ -1097,8 +1157,12 @@ export function resolveRouteModels(
   for (const [field] of configuredCompatEntries(request.compat)) {
     const takers = compatProtocols(field)
     if (serviceableModels.some(model => takers.includes(model.api))) continue
+    // A temporarily suspended route keeps its declared protocol and compatibility settings for promotion.
+    if (pendingModels.size > 0 && request.api !== undefined && takers.includes(request.api)) continue
     invalid(provider, `sets compat "${field}", but no model on the route speaks a protocol that takes it;`
       + ` it exists on ${takers.join(', ')}`)
   }
-  return { models: serviceableModels, configuredMaxTokens, modelErrors }
+  return {
+    models: serviceableModels, pendingModels, manualChatModels, foregroundToolModels, manualChatTimeouts, configuredMaxTokens, modelErrors,
+  }
 }

@@ -34,18 +34,26 @@ The Provider ID is permanent because requests, saved sessions, model defaults, a
 
 ### Discover models
 
-Under **Models**, choose **Fetch available models** to ask the endpoint which models it serves. The request uses the base URL, protocol, and key currently in the form, or a saved provider's stored key, and the reply opens a searchable picker: models already in the list start ticked, so search, tick the models to add, untick the ones to remove, and choose **Update list**. Configured models the endpoint does not list stay. Nothing is stored until you save or create the provider.
+Under **Models**, choose **Fetch available models** to ask the endpoint which models it serves. The request uses the base URL, protocol, and key currently in the form, or a saved provider's stored key, and the reply opens a searchable picker: models already in the list start ticked, so search, tick the models to add, untick the ones to remove, and choose **Update list**. Configured models that the endpoint omits stay checked. The picker also keeps **Pending**, **Manual Chat only** and **Foreground tools** entries checked. You cannot change these rows in the discovery dialog. Nothing is stored until you save or create the provider.
 
 Discovery reads the listing formats common gateways publish, but not every endpoint answers in one of them, so treat it as a convenience rather than a guarantee: when it fails or lists nothing, add the model ids by hand and they work just the same. A built-in provider is always answered from the installed catalog, even when its base URL points at a gateway, so fetch through a custom provider to see what the gateway really serves.
 
 ## Select a model
 
-Configured providers appear in the model picker. Selecting a model also makes it the default for new sessions. A session that has already sent a request retains the model recorded in its own log.
+Configured providers appear in the model picker. Selecting a model normally makes it the default for new sessions. Manual Chat and foreground tool selections apply to the current session. Choose a pending model to see why it is unavailable. This leaves the current selection and default unchanged. A session that has already sent a request retains the model recorded in its own log.
 
 To change a provider’s model order, edit it in **Settings → Models** and drag a folded model row; fold an unfolded model before dragging it. Reordering needs a mouse. **Apply** keeps the order; **Cancel** discards it. The model picker follows the saved order within that provider.
 
 If a saved default names a provider that was deleted, the composer displays **Select model** and blocks input until another model is selected.
 
+<a id="chat-without-tools"></a>
+### Chat without tools
+
+For a text model restricted to manual chat, start a new session with **Chat only**, select the model yourself and send a new text message. The preset provides no tools for reading files, running commands or changing the workspace. It does not enable pending models or change the coding presets.
+
+On a KINF deployment, the operator can add the [Chat only overlay](../../../apps/cli/config/examples/kinf-chat-only.overlay.yml) to a profile that includes the [tool-free registry](../../../packages/core/tool-registry-native/README.md#use-this-package). The example requires the separate `kinf-resident-summary` provider. If its configured summarizer is unavailable, `/compact` fails and keeps the original history.
+
+<a id="auxiliary-models"></a>
 ### Auxiliary models
 
 Choose the shared default and effort under **Settings → Models → Auxiliary models**. In your profile’s `cordis.patch.yml`, set `config.model` and `config.reasoningEffort` on the `auxiliary-model` row. The default `automatic` checks DeepSeek Flash through your account, then your API key. Set `config.candidates` to change the ordered list of provider and model pairs. If none are listed by their providers, tasks use the primary model. DeepSeek can use a cached or bundled list if its remote catalog is unavailable. An adapter or request error stops the task.

@@ -55,12 +55,15 @@ export class ModelDirectoryResolver extends Service {
   }
 
   /**
-   * Present the same catalog choices in settings and conversation controls.
+   * List the models selectable for background tasks without conversation shortcuts.
    * @param groups - The catalog snapshot being rendered.
-   * @returns Localized provider groups with each model's full reasoning capabilities.
+   * @returns Localized groups of unrestricted models with their full reasoning capabilities.
    */
   pickerGroups(groups: readonly ModelProviderGroup[]): readonly ModelProviderGroup[] {
-    return pickerGroups(groups, this.ctx.locale.bind('model')('provider.account'))
+    return pickerGroups(groups, this.ctx.locale.bind('model')('provider.account')).flatMap((group) => {
+      const models = group.models.filter(model => model.pendingReason === undefined && !model.manualChatOnly && !model.foregroundTools)
+      return models.length === 0 ? [] : [{ ...group, models }]
+    })
   }
 
   /** Shared provider catalog and active task declarations, independent of the current Session. */
@@ -106,7 +109,9 @@ export class ModelDirectoryResolver extends Service {
       () => sessions.subagentAddress(sessionId),
       this.catalog,
       binding.session.projections.faceOf('modelSelection'),
+      binding.session.projections.faceOf('agentPreset'),
       () => binding.session.getSnapshot().blank,
+      this.ctx.locale.bind('model'),
       (name, attributes) => this.ctx.get('productAnalytics')?.track(name, attributes),
     )
     live.directories.set(binding, directory)

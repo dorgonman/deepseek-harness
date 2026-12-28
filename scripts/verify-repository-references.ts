@@ -32,13 +32,26 @@ function isMaintained(file: string): boolean {
   return !excludedPrefixes.some(prefix => file.startsWith(prefix))
 }
 
+// Remove only a full dependency revision from its generated field. Other references on the line still count.
+function withoutDependencyPin(file: string, line: string): string {
+  if (file === 'pnpm-lock.yaml') {
+    return line.replace(/^(\s*resolution:\s*\{(?:[^{}]*,\s*)?\s*commit:\s*)[a-f\d]{40}(?=\s*[,}])/i, '$1')
+  }
+  if (file === 'python/sdk/uv.lock' && /^\s*source\s*=\s*\{[^{}]*\bgit\s*=\s*"[^"]+"/.test(line)) {
+    return line
+      .replace(/^(\s*source\s*=\s*\{[^{}]*\bgit\s*=\s*"[^"]*#)[a-f\d]{40}(?=")/i, '$1')
+      .replace(/^(\s*source\s*=\s*\{[^{}]*\brev\s*=\s*")[a-f\d]{40}(?=")/i, '$1')
+  }
+  return line
+}
+
 /**
  * Inspect a maintained source file against known commit identifiers.
  * @param file - Repository-relative path used in diagnostics and exclusions.
  * @param source - File text or a symlink's stored target.
  * @param commits - Lowercase, unambiguous full or abbreviated commit identifiers.
  * @returns One finding per line and reference kind; digests and other Git object types are accepted.
- * Decimal-only tokens are ignored, including actual commit identifiers.
+ * Decimal-only tokens and full Git dependency pins in generated lockfile fields are ignored.
  */
 export function findRepositoryReferences(
   file: string,
@@ -51,7 +64,7 @@ export function findRepositoryReferences(
     if (organizationUrl.test(canonicalReferenceText(line).replace(kitRepositoryUrl, ''))) {
       references.push({ file, line: index + 1, kind: 'organization-url' })
     }
-    if ([...line.matchAll(commitCandidate)].some(match => commits.has(match[0].toLowerCase()))) {
+    if ([...withoutDependencyPin(file, line).matchAll(commitCandidate)].some(match => commits.has(match[0].toLowerCase()))) {
       references.push({ file, line: index + 1, kind: 'commit-hash' })
     }
   }

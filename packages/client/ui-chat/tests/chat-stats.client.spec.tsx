@@ -72,7 +72,7 @@ describe('composer stats pills', () => {
   }
 
   const TIMED = sessionStats({
-    turns: 1, steps: 1, llmMs: 3_800, ttftMs: 800, ttftSteps: 1, decodeMs: 3_000, decodeTokens: 60,
+    turns: 1, steps: 1, llmMs: 3_800, ttftMs: 800, ttftSteps: 1, decodeMs: 3_800, decodeTokens: 60,
   })
   const COUNTS = sessionStats({ turns: 1, steps: 1 })
 
@@ -89,9 +89,9 @@ describe('composer stats pills', () => {
 
   it('compact keeps only speed and cache hit, with no interactive statistics', () => {
     const view = render(<StatsPills {...props()} usePerformanceUsage={selector => selector('compact')} />)
-    expect(view.container.textContent).toBe('20 tok/sCache hit 90%')
+    expect(view.container.textContent).toBe('16 tok/sCache hit 90%')
     expect(view.queryByRole('button')).toBeNull()
-    fireEvent.mouseOver(view.getByText('20 tok/s'))
+    fireEvent.mouseOver(view.getByText('16 tok/s'))
     expect(view.queryByRole('dialog')).toBeNull()
     view.rerender(<StatsPills {...props()} />)
     expect(view.getAllByRole('button')).toHaveLength(2)
@@ -106,7 +106,7 @@ describe('composer stats pills', () => {
     const view = render(<ActivityPill {...props({ sessionStats: pending })} usePerformanceUsage={select => select(mode)} />)
     expect(view.container.textContent).toBe('')
     view.rerender(<ActivityPill {...props({ sessionStats: TIMED })} usePerformanceUsage={select => select(mode)} />)
-    expect(view.container.textContent).toBe(mode === 'compact' ? '20 tok/s' : '1 turns 1 steps·20 tok/s')
+    expect(view.container.textContent).toBe(mode === 'compact' ? '16 tok/s' : '1 turns 1 steps·16 tok/s')
   })
 
   it('compact omits unavailable metrics instead of showing counts', () => {
@@ -144,18 +144,27 @@ describe('composer stats pills', () => {
     expect(view.getAllByRole('button')[0]!.textContent).toContain(expected)
   })
 
-  it('exposes output speed on the counts pill when decode timing exists', () => {
+  it('shows buffered output speed without a first-token sample or time spent on tools', () => {
+    const stats = sessionStats({ turns: 1, steps: 1, llmMs: 35_002, toolMs: 10_000, decodeMs: 35_002, decodeTokens: 351 })
+    const view = render(<ActivityPill {...props({ sessionStats: stats })} />)
+    fireEvent.click(view.getByRole('button', { name: '1 turns 1 steps · 10 tok/s' }))
+    const details = view.getByRole('dialog')
+    expect(details.textContent).toContain('Tokens per second (TPS)10 tok/s')
+    expect(details.textContent).not.toContain('Avg time to first token')
+  })
+
+  it('shows output speed including first-token latency on the counts pill', () => {
     const view = render(<StatsPills {...props()} />)
     const timePill = view.getAllByRole('button')[0]!
-    expect(timePill.textContent).toBe('1 turns 1 steps·20 tok/s')
-    expect(timePill.getAttribute('aria-label')).toBe('1 turns 1 steps · 20 tok/s')
+    expect(timePill.textContent).toBe('1 turns 1 steps·16 tok/s')
+    expect(timePill.getAttribute('aria-label')).toBe('1 turns 1 steps · 16 tok/s')
   })
 
   it('marks each pill with its dock entry id', () => {
     const view = render(<StatsPills {...props()} />)
     const pills = [...view.container.querySelectorAll('[data-composer-stat]')]
     expect(pills.map(pill => [pill.getAttribute('data-composer-stat'), pill.textContent])).toEqual([
-      ['activity', '1 turns 1 steps·20 tok/s'],
+      ['activity', '1 turns 1 steps·16 tok/s'],
       ['usage', '105 tok·Cache hit 90%'],
     ])
   })
@@ -181,7 +190,7 @@ describe('composer stats pills', () => {
     // No tool call in this session: the row is absent, not zeroed.
     expect(details.textContent).not.toContain('Tool time')
     expect(details.textContent).toContain('Avg time to first token (TTFT)0.8s')
-    expect(details.textContent).toContain('Tokens per second (TPS)20 tok/s')
+    expect(details.textContent).toContain('Tokens per second (TPS)16 tok/s')
     // Token accounting lives on the usage pill's own dialog, not here.
     expect(dialog.textContent).not.toContain('Token usage')
   })
@@ -258,14 +267,14 @@ describe('composer stats pills', () => {
   })
 
   it.each([
-    ['zh', zh, '2 轮 3 步', '20 tok/s'],
-    ['en', en, '2 turns 3 steps', '20 tok/s'],
-    ['ja', ja, '2ターン 3ステップ', '20 tok/s'],
-    ['es', es, '2 turnos, 3 pasos', '20 tok/s'],
-    ['fr', fr, '2 tours, 3 étapes', '20 jetons/s'],
-    ['de', de, '2 Runden, 3 Schritte', '20 tok/s'],
-    ['ru', ru, 'Ходов: 2, шагов: 3', '20 ток/с'],
-    ['pt', pt, '2 turnos, 3 etapas', '20 tok/s'],
+    ['zh', zh, '2 轮 3 步', '16 tok/s'],
+    ['en', en, '2 turns 3 steps', '16 tok/s'],
+    ['ja', ja, '2ターン 3ステップ', '16 tok/s'],
+    ['es', es, '2 turnos, 3 pasos', '16 tok/s'],
+    ['fr', fr, '2 tours, 3 étapes', '16 jetons/s'],
+    ['de', de, '2 Runden, 3 Schritte', '16 tok/s'],
+    ['ru', ru, 'Ходов: 2, шагов: 3', '16 ток/с'],
+    ['pt', pt, '2 turnos, 3 etapas', '16 tok/s'],
   ] as const)('localizes projected activity for %s', (_locale, dictionary, counts, speed) => {
     const readings = props({ sessionStats: { ...TIMED, turns: 2, steps: 3 } })
     const translate = makeTranslate(dictionary)
@@ -278,7 +287,7 @@ describe('composer stats pills', () => {
   it('takes every pill and dialog label from the active locale', () => {
     const view = render(<StatsPills {...props({ sessionStats: TIMED, tokenUsage: tokenUsage(9_995, 5) })} t={t} />)
     const [timePill, usagePill] = [...view.getAllByRole('button')] as [HTMLElement, HTMLElement]
-    expect(timePill.textContent).toBe('1 轮 1 步·20 tok/s')
+    expect(timePill.textContent).toBe('1 轮 1 步·16 tok/s')
     // Whole-log total 9995 + 5 + 1 compacts to 10K.
     expect(usagePill.textContent).toBe('10K tok·缓存命中 99.95%')
     fireEvent.click(timePill)
@@ -286,7 +295,7 @@ describe('composer stats pills', () => {
     expect(timeDialog.getAttribute('aria-label')).toBe('会话统计')
     expect(timeDialog.textContent).toContain('模型用时3.8秒')
     expect(timeDialog.textContent).toContain('首 token 平均（TTFT）0.8秒')
-    expect(timeDialog.textContent).toContain('输出速度（TPS）20 tok/s')
+    expect(timeDialog.textContent).toContain('输出速度（TPS）16 tok/s')
     fireEvent.keyDown(document, { key: 'Escape' })
     fireEvent.click(usagePill)
     const usageDialog = view.getByRole('dialog')
@@ -374,19 +383,19 @@ describe('composer stats pills', () => {
   it('keeps an open activity dialog current until the projection disappears', () => {
     const totals = { ...TIMED, turns: 200, steps: 200, llmMs: 100_000, toolMs: 62_000 }
     const view = render(<StatsPills {...props({ sessionStats: totals, tokenUsage: USAGE })} />)
-    fireEvent.click(view.getByRole('button', { name: '200 turns 200 steps · 20 tok/s' }))
+    fireEvent.click(view.getByRole('button', { name: '200 turns 200 steps · 16 tok/s' }))
     const dialog = view.getByRole('dialog')
     expect(dialog.textContent).toContain('LLM time1m40s')
     expect(dialog.textContent).toContain('Tool time1m2s')
     expect(dialog.textContent).toContain('Avg time to first token (TTFT)0.8s')
-    expect(dialog.textContent).toContain('Tokens per second (TPS)20 tok/s')
+    expect(dialog.textContent).toContain('Tokens per second (TPS)16 tok/s')
 
     const initial = dialog.textContent
     view.rerender(<StatsPills {...props({ sessionStats: { ...totals }, tokenUsage: USAGE })} />)
     expect(view.getByRole('dialog')).toBe(dialog)
     expect(dialog.textContent).toBe(initial)
 
-    const updated = { ...totals, steps: 201, decodeTokens: 90, toolMs: 65_000 }
+    const updated = { ...totals, steps: 201, decodeMs: 4_000, decodeTokens: 120, toolMs: 65_000 }
     view.rerender(<StatsPills {...props({ sessionStats: updated, tokenUsage: USAGE })} />)
     expect(view.getByRole('button', { name: '200 turns 201 steps · 30 tok/s' })).toBeTruthy()
     expect(dialog.textContent).toContain('200 turns 201 steps')

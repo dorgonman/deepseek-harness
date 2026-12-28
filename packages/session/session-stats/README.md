@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-This package gives clients whole-session turn and step counts plus LLM, tool, first-token, and decode wall times through the public `sessionStats` value. The figures come from the complete durable log, so paging and compaction do not change them. Use it when a client must display consistent conversation statistics across reloads and reduced history.
+This package gives clients whole-session turn and step counts plus model and tool wall times, first-token latency, and output throughput totals through the public `sessionStats` value. The figures come from the complete durable log, so paging and compaction do not change them. Use it when a client must display consistent conversation statistics across reloads and reduced history.
 
 ## Table of Contents
 
@@ -44,7 +44,9 @@ Mount the plugin beside the session store and the projection registry when clien
 | `llmMs` | Summed model wall time over steps that assembled a message |
 | `toolMs` | Summed matched `tool/call` → `tool/result` wall time |
 | `ttftMs` / `ttftSteps` | Summed first-token latency and the steps carrying it |
-| `decodeMs` / `decodeTokens` | Summed decode wall time and provider output tokens over usage-reporting steps |
+| `decodeMs` / `decodeTokens` | Summed model time and provider output tokens over the same timed steps with valid output usage |
+
+For positive `decodeMs`, average output speed is `decodeTokens / (decodeMs / 1_000)`. The interval runs from `step/start` to `assistant/message`, including first-token latency and excluding tool execution. This measures delivered output over the whole model phase. Buffered chunks cannot reveal the provider’s internal decoding speed.
 
 Every field starts at 0. Clients receive the whole value through the projection snapshot and change feed. A missing `sessionStats` key means the figures are unavailable. The [Chat composer](../../client/ui-chat/README.md#turn-token-usage) omits the activity control in that case.
 
@@ -82,7 +84,7 @@ The fold state holds the eight totals plus in-flight boundaries: `lastTurn` (tur
 
 - The registry compares state and view references. Updates to an open step or a pending tool call can publish the same totals again. Clients read each value as a complete set of totals.
 - First-token latency records the first non-empty delta chunk and survives an in-step `llm/retry`.
-- Decode time and tokens accrue only over steps with a first token and a valid provider usage report.
+- Throughput includes both time and tokens when the provider reports a finite, nonnegative output count and model time is positive and finite. A missing first-token sample leaves this calculation unchanged.
 - Tool time includes each `tool/result` with a recorded `tool/call` for the same call ID. The unit drops pending calls at `turn/end`.
 
 </details>

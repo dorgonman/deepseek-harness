@@ -21,8 +21,11 @@
   en: 10598e1a98262415
   zh: 7fb85b22174a1497
 /llm-streaming/the-adapter-contract:
-  en: 41fea30989759e7f
-  zh: bea5f7f64c12ce81
+  en: 369adb19bedc3cac
+  zh: 37a9946e90d93e61
+/llm-streaming/the-adapter-contract/request-admission:
+  en: 620b08d3629986d7
+  zh: 8f8f170490c39eef
 /llm-streaming/resolvedretrypolicy:
   en: cbab49d689311d4d
   zh: 76246140eabaa55e
@@ -36,8 +39,8 @@
   en: 58dec2259b0b1c6f
   zh: fc99fe965acaabf3
 /llm-streaming/the-model-request:
-  en: b7f90b15ee055c8a
-  zh: c0a3543ae86a8d98
+  en: f9a896ac00041ee5
+  zh: 96a4c810c2459d02
 /llm-streaming/the-model-request/the-request-envelope-llmcallconfig-and-the-logged-header:
   en: 311300c9bb9e2f12
   zh: 1026adb49779ce60

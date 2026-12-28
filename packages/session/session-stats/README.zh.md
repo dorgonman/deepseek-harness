@@ -9,7 +9,7 @@ kind: "package-reference"
 
 ## 概述
 
-本包通过公开的 `sessionStats` 值，为客户端提供全会话轮次与步骤计数，以及 LLM、工具、首 token 和解码墙钟时间。这些数字来自完整的持久日志，因此分页与压缩（compaction）不会改变它们。当客户端必须在重新加载或缩减历史记录后显示一致的会话统计时，请使用本包。
+本包通过公开的 `sessionStats` 值，为客户端提供全会话轮次与步骤计数，以及模型和工具耗时、首 token 延迟和计算输出速度所需的累计值。这些数字来自完整的持久日志，因此分页与压缩（compaction）不会改变它们。当客户端必须在重新加载或缩减历史记录后显示一致的会话统计时，请使用本包。
 
 ## 目录
 
@@ -44,7 +44,9 @@ kind: "package-reference"
 | `llmMs` | 组装出消息的步的模型墙钟时间之和 |
 | `toolMs` | 匹配的 `tool/call` → `tool/result` 墙钟时间之和 |
 | `ttftMs` / `ttftSteps` | 首 token 延迟之和及其承载步数 |
-| `decodeMs` / `decodeTokens` | 上报用量的步的解码墙钟时间与提供方输出 token 之和 |
+| `decodeMs` / `decodeTokens` | 在上报有效输出用量且计时有效的同一组步骤中，分别累计模型耗时和提供方输出 token 数 |
+
+当 `decodeMs` 大于 0 时，平均输出速度为 `decodeTokens / (decodeMs / 1_000)`。计时从 `step/start` 到 `assistant/message`，包含首 token 延迟，不含工具执行时间。该速度反映整个模型阶段的输出情况。仅凭缓冲后到达的数据块无法得知提供方内部的解码速度。
 
 每个字段的初始值均为 0。客户端通过投影快照和变更流接收完整的值。缺少 `sessionStats` 键表示统计数据不可用，此时 [Chat 输入框](../../client/ui-chat/README.zh.md#turn-token-usage)不显示活动统计控件。
 
@@ -82,7 +84,7 @@ agent loop（智能体循环）为每个已开始的步骤追加一条 `step/end
 
 - 注册表比较状态和视图的引用。更新进行中的步骤或尚未返回结果的工具调用时，可能再次发布相同的总数。客户端每次都读取一组完整的总数。
 - 首 token 延迟记录首个非空 delta chunk，并在步内 `llm/retry` 后保留。
-- 只有同时记录了首 token 和有效的提供方用量报告的步骤才会累加解码时间与 token 数。
+- 当提供方报告的输出 token 数为非负有限值，且模型耗时为正有限值时，同时累加耗时和 token 数。缺少首 token 样本不影响此计算。
 - 工具耗时统计按调用 ID 匹配 `tool/result` 与已记录的 `tool/call`。投影单元在 `turn/end` 时清除仍未返回结果的调用。
 
 </details>

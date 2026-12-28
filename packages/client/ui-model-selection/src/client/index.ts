@@ -17,12 +17,12 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { IconDataOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import { modelSelectable, type ModelDirectoryState } from './directory.ts'
+import { modelSelectable, selectionBlock, type ModelDirectoryState } from './directory.ts'
 import { ModelDirectoryResolver } from './service.ts'
 import type { ModelSelectInjected } from './slots.ts'
 import { ModelSelect } from './ModelSelect.tsx'
 import { en, ja, es, fr, de, ru, pt, zh, type ModelKey } from './locales.ts'
-import { pickerGroups } from './provider-order.ts'
+import { pickerSections } from './provider-order.ts'
 
 export { ModelDirectory } from './directory.ts'
 export type { ModelCatalogState } from './catalog.ts'
@@ -44,18 +44,23 @@ function rowId(providerId: string, modelId: string): string {
 }
 
 /** Flatten the directory into popup rows; failure rows are listed for visibility but never selectable. */
-function optionsOf(directory: ModelDirectoryState, t: TranslateNS<'model'>): SelectOption[] {
+function optionsOf(
+  directory: ModelDirectoryState, t: TranslateNS<'model'>, resolveText: ModelSelectInjected['resolveText'],
+): SelectOption[] {
   const rows: SelectOption[] = []
-  for (const group of pickerGroups(directory.groups, t('provider.account'))) {
+  let marked = false
+  for (const group of pickerSections(directory.groups, t('provider.account'))) {
     for (const model of group.models) {
+      const detail = selectionBlock(directory, model, t)
+      const active = !marked && directory.current?.provider === group.id && directory.current.model === model.id
+      if (active) marked = true
       rows.push({
-        id: rowId(group.id, model.id),
+        id: rowId(group.sectionKey, model.id),
         label: model.name,
-        group: { name: group.id, label: group.name },
-        ...(directory.current !== null
-          && directory.current.provider === group.id
-          && directory.current.model === model.id
-          ? { active: true } : {}),
+        ...model.badge === undefined ? {} : { badge: resolveText(model.badge.text) },
+        ...detail === undefined ? {} : { detail },
+        group: { name: group.sectionKey, label: group.label },
+        ...active ? { active: true } : {},
       })
     }
   }
@@ -74,13 +79,16 @@ function optionsOf(directory: ModelDirectoryState, t: TranslateNS<'model'>): Sel
  * groups (the same data the rows were built from — ids stay opaque).
  * @param state - the session's directory snapshot.
  * @param id - the picked row id.
+ * @param accountName - localized account label for the displayed sections.
  * @returns the row's model selection, or undefined for failure rows / stale ids.
  */
-function selectionOf(state: ModelDirectoryState, id: string): ModelSelection | undefined {
-  for (const group of state.groups) {
+function selectionOf(state: ModelDirectoryState, id: string, accountName: string): ModelSelection | undefined {
+  for (const group of pickerSections(state.groups, accountName)) {
     for (const model of group.models) {
-      if (rowId(group.id, model.id) !== id) continue
+      if (rowId(group.sectionKey, model.id) !== id) continue
       const sameRoute = state.current?.provider === group.id && state.current.model === model.id
+      // Reauthorizing the current route must preserve an omitted effort as well as an explicit one.
+      if (sameRoute && state.current !== null && (model.manualChatOnly || model.foregroundTools)) return state.current
       const reasoningEffort = sameRoute
         ? state.current?.reasoningEffort ?? model.reasoning?.defaultEffort
         : model.reasoning?.defaultEffort
@@ -141,14 +149,14 @@ export function apply(ctx: ClientContext): void {
           if (!available(session.sessionId)) {
             throw new Error('model selection is unavailable for addressed subagent sessions')
           }
-          return optionsOf(await models.directoryFor(session.sessionId).load(), t)
+          return optionsOf(await models.directoryFor(session.sessionId).load(), t, text => ctx.locale.resolveText(text))
         },
         onSelect: async (option, session) => {
           if (!available(session.sessionId)) {
             throw new Error('model selection is unavailable for addressed subagent sessions')
           }
           const directory = models.directoryFor(session.sessionId)
-          const selection = selectionOf(directory.store.getSnapshot(), option.id)
+          const selection = selectionOf(directory.store.getSnapshot(), option.id, t('provider.account'))
           if (selection === undefined) {
             throw new Error('this provider\'s catalog failed to load — pick a model from a loaded group')
           }

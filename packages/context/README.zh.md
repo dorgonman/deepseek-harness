@@ -24,6 +24,7 @@ context 组提供不定义任何工具、为每次请求添加模型可见上下
 
 | 包 | 职责 | ctx key |
 |---|---|---|
+| [`decision-relevance/`](decision-relevance/README.zh.md) | 按需筛选相关工具结果，保留原始会话日志 | `ctx.decisionRelevance` |
 | [`agent-instructions/`](agent-instructions/README.zh.md) | 将 `AGENTS.md`、`CLAUDE.md` 工作区指令加载到上下文，并在文件编辑后刷新 | — |
 | [`progress-updates/`](progress-updates/README.zh.md) | 添加系统提示词段落，要求 agent 汇报进展 | — |
 | [`session-reference/`](session-reference/README.zh.md) | 引用其他会话：提及一个会话，其有界只读快照即成为上下文 | `ctx.sessionReferenceResolver` |

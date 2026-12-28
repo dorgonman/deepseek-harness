@@ -54,6 +54,9 @@ import { AcpMcpConfigError } from './mcp.ts'
 import { AcpModelConfigError } from './model-control.ts'
 import { AcpSession } from './session.ts'
 
+// External agents import the runtime from @deepseek-ai/dsh-acp/translator.
+export type { AcpClientSignal, AcpTurnTranslatorOptions } from './client.ts'
+
 const DEFAULT_SESSION_LIST_PAGE_SIZE = 100
 
 export const name = 'acp'

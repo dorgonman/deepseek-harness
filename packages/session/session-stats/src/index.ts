@@ -1,10 +1,7 @@
 /**
- * Function plugin registering the `sessionStats` projection unit: whole-log
- * turn/step counts and LLM/tool/first-token/decode wall times served through
- * the session-projection seam (registry snapshot, change feed, and every
- * projection carrier), so clients render full-session figures that paging and
- * compaction cannot change. The plugin owns only the fold; delivery is the
- * seam's.
+ * The sessionStats projection reports whole-Session turn and step counts,
+ * model and tool wall time, first-token latency, and output throughput.
+ * Paging and compaction leave the totals unchanged.
  *
  * @module @deepseek-ai/dsh-session-stats
  */

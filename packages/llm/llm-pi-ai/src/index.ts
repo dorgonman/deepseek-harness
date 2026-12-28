@@ -85,7 +85,12 @@ function registrationFacts(profiles: ReadonlyMap<string, ResolvedPiAiProviderPro
     .map(([provider, profile]) => ({
       provider,
       displayName: profile.displayName,
+      ...profile.picker === undefined ? {} : { picker: profile.picker },
       retryPolicy: profile.retryPolicy,
+      pendingModels: [...profile.pendingModels],
+      manualChatModels: [...profile.manualChatModels ?? []],
+      foregroundToolModels: [...profile.foregroundToolModels ?? []],
+      manualChatTimeouts: [...profile.manualChatTimeouts ?? []],
     }))
     .sort((left, right) => left.provider.localeCompare(right.provider))
 }
@@ -216,6 +221,7 @@ export function apply(ctx: Context, config: Config): void {
   const auth = { credentials: credentialStoreFrom(ctx), authContext: authContextFrom(ctx) }
   const adapter = new PiAiAdapter({
     profiles,
+    admitManualChat: options => ctx.bail('llm/manual-chat', options) === true,
     resolveApiKey,
     auth,
     prepareHeaders: (request, headers) => ctx.waterfall('llm-pi-ai/request-headers', request, headers, () => headers),
@@ -225,6 +231,9 @@ export function apply(ctx: Context, config: Config): void {
       hostPath => ctx.get('fs')?.processPathFromHostPath(hostPath),
       ref,
     ),
+    onResidentTiming: (timing) => {
+      ctx.logger.debug('llm-pi-ai: resident compaction timing ' + JSON.stringify(timing))
+    },
     onReplayDegrade: ({ provider, model, reason }) => {
       ctx.logger.warn(
         `llm-pi-ai: unusable replay state on assistant history for route "${provider}/${model}";`

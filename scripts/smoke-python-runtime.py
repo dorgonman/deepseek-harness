@@ -3153,11 +3153,50 @@ def expand_snapshot_assistant_event(value: object) -> list[object]:
     return expanded
 
 
+def normalize_admission_for_comparison(data: object) -> dict[str, object]:
+    """Validate the admission budget and replace only the older host-dependent input estimate."""
+    if not isinstance(data, dict):
+        raise AssertionError("request admission snapshot has no payload")
+    context_window = data.get("contextWindow")
+    if type(context_window) is not int or context_window <= 0:
+        raise AssertionError("request admission snapshot has an invalid context window")
+
+    if "price" not in data:
+        input_tokens = data.get("inputTokens")
+        completion_tokens = data.get("completionMaxTokens")
+        if (
+            "requestId" in data or "verdict" in data
+            or type(input_tokens) is not int or input_tokens < 0
+            or type(completion_tokens) is not int or completion_tokens < 0
+            or input_tokens + completion_tokens > context_window
+        ):
+            raise AssertionError("request admission snapshot has invalid token counts")
+        return {**data, "inputTokens": "{{estimatedInputTokens}}"}
+
+    price = data["price"]
+    if not isinstance(price, dict):
+        raise AssertionError("request admission snapshot has no price details")
+    input_tokens = price.get("inputTokens")
+    completion_tokens = price.get("completionTokens")
+    margin = price.get("marginTokens")
+    if (
+        type(input_tokens) is not int or input_tokens < 0
+        or type(completion_tokens) is not int or completion_tokens <= 0
+        or type(margin) is not int or margin < 0
+    ):
+        raise AssertionError("request admission snapshot has invalid price counts")
+    fits = input_tokens + completion_tokens + margin <= context_window
+    expected = ("accepted", "within-window") if fits else ("refused", "context-window-exceeded")
+    if (data.get("verdict"), data.get("reason")) != expected:
+        raise AssertionError("request admission verdict disagrees with the price")
+    return data
+
+
 def normalize_session_format_comparison(
     value: object,
     source_session_version: int | None = None,
 ) -> object:
-    """Canonicalize only generation metadata that differs across immutable Session files."""
+    """Canonicalize generation metadata and validate host-dependent admission estimates."""
     if isinstance(value, list):
         return [
             normalize_session_format_comparison(expanded, source_session_version)
@@ -3186,6 +3225,8 @@ def normalize_session_format_comparison(
     if isinstance(normalized.get("type"), str) and "data" in normalized:
         normalized.pop("seq", None)
         normalized.pop("time", None)
+    if normalized.get("type") == "request/admission":
+        normalized["data"] = normalize_admission_for_comparison(normalized.get("data"))
     if source_session_version == 1 and normalized.get("type") == "assistant/message":
         normalized.pop("sourceEventSeqs", None)
     return normalized
@@ -3216,7 +3257,7 @@ def normalize_snapshot_comparison_text(
     content: str,
     native_writer_version: int | None = None,
 ) -> str:
-    """Normalize Session generation metadata only while comparing committed expected outputs."""
+    """Normalize Session metadata and host-dependent estimates for comparison."""
     if name.startswith("session") and name.endswith(".jsonl"):
         parsed = [json.loads(line) for line in content.splitlines() if line]
         header = parsed[0] if parsed else None

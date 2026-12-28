@@ -27,6 +27,7 @@ import type {
   Message,
   StreamChunk,
   TokenUsage,
+  ToolSchema,
 } from '@deepseek-ai/dsh-llm'
 import { type SessionId, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { Session as SessionInterface } from '@deepseek-ai/dsh-session'
@@ -363,6 +364,10 @@ describe('compact configuration and defaults', () => {
       includeFailedToolCalls: false,
       summarizationProvider: '',
       summarizationModel: '',
+      summarizerInputPriceFactor: 1,
+      summarizerContextSafetyTokens: 0,
+      pressureBackoffSteps: 0,
+      maxTruncationSplits: 1,
       maxTokens: 65_536,
       minSummaryTokens: 16_384,
       maxSummaryOmissions: 3,
@@ -373,6 +378,21 @@ describe('compact configuration and defaults', () => {
       auto: true,
     })
     expect(Object.isFrozen(resolved)).toBe(true)
+  })
+
+  it('fits only an inherited, exhausted foreground tool reserve without touching summary or explicit budgets', () => {
+    const target = { provider: 'gateway', model: 'foreground' }
+    const capacity = { contextWindow: 32_768, reservedCompletionTokens: 256 }
+    for (const headroomTokens of [32_768, 65_536]) {
+      const config = resolveConfig({ headroomTokens, maxTokens: 2_048, retainRatio: 0.1 })
+      const policy = resolveTargetPolicy(config, target, capacity)
+      expect(policy).toMatchObject({ headroomTokens: 8_192, maxTokens: 2_048 })
+      expect(resolveCompactSpec(policy, 32_768, 256).thresholdTokens).toBe(24_320)
+      expect(() => resolveCompactSpec(resolveTargetPolicy(config, target), 32_768, 256)).toThrow(/no pressure budget/)
+      const exact = resolveConfig({ maxTokens: 2_048, modelPolicies: [{ ...target, headroomTokens }] })
+      expect(() => resolveCompactSpec(resolveTargetPolicy(exact, target, capacity), 32_768, 256)).toThrow(/no pressure budget/)
+    }
+    expect(resolveTargetPolicy(resolveConfig({ headroomTokens: 4_096 }), target, capacity).headroomTokens).toBe(4_096)
   })
 
   it('defaults summary generation to headroom and preserves explicit caps', () => {
@@ -895,6 +915,12 @@ describe('compact configuration and defaults', () => {
       [{ modelPolicies: [{ provider: MODEL, model: MODEL }, { provider: MODEL, model: MODEL }] }, /duplicate model policy/],
       [{ models: { [MODEL]: { retainTokens: 10 } } }, /BasicCompactionConfig: unknown key "models"/],
       [{ thresholdRato: 0.5 }, /BasicCompactionConfig: unknown key "thresholdRato"/],
+      [{ pressureBackoffSteps: -1 }, /pressureBackoffSteps/],
+      [{ pressureBackoffSteps: Number.MAX_SAFE_INTEGER + 1 }, /pressureBackoffSteps/],
+      [{ maxTruncationSplits: 1.5 }, /maxTruncationSplits/],
+      [{ summarizationMode: 'resident-preferred' }, /summarizationMode/],
+      [{ summarizationFallback: 'strict' }, /summarizationFallback/],
+      [{ toolRecall: 'false' }, /toolRecall/],
       [{ compactionRetries: 1 }, /BasicCompactionConfig: unknown key "compactionRetries"/],
     ] as Array<[unknown, RegExp]>
 
@@ -3322,12 +3348,13 @@ describe('summary request reasoning effort', () => {
 describe('model-switch pressure', () => {
 
   /** Propose a step on `config`'s route; resolves to that config once pre-step admits the step. */
-  async function request(ctx: Context, session: Session, config: LlmCallConfig, signal = SIGNAL) {
+  async function request(ctx: Context, session: Session, config: LlmCallConfig, signal = SIGNAL, tools?: ToolSchema[]) {
     const { provider, model, reasoningEffort } = config
     await agentEvents(ctx, agent(session, MODEL)).waterfall(
       'agent/pre-step',
       {
         turn: 5, step: 1, signal, messages: [],
+        ...tools === undefined ? {} : { tools },
         modelSelection: { provider, model, ...reasoningEffort === undefined ? {} : { reasoningEffort } },
       },
       () => Promise.resolve({ kind: 'enter' as const, messages: [] }),
@@ -3524,6 +3551,33 @@ describe('model-switch pressure', () => {
     })
   })
 
+  it('prices the captured tool list on a switch, even when empty, and keeps the previous header intact', async () => {
+    const { ctx, adapter } = harness()
+    const session = await createDetachedSession(fixtureCtx, { id: brandString<SessionId>('switch-tools') })
+    const selected = { provider: 'small', model: 'small' }
+    const bulky = { name: 'bulk', description: 'x'.repeat(2_000), parameters: {} }
+    const loader = { name: 'load', description: 'Load tools', parameters: {} }
+    session.append('request/header', {
+      header: { config: { provider: MODEL, model: MODEL }, tools: [bulky] }, reason: 'initial',
+    })
+    session.append('user/message', createUserMessage({
+      content: [{ type: 'text', text: 'hello' }], source: { kind: 'user' },
+    }), { surfaceOp: 'append' })
+    const before = session.snapshotEvents()
+    await expect(request(ctx, session, selected, SIGNAL, [loader])).resolves.toEqual(selected)
+    await expect(request(ctx, session, selected, SIGNAL, [])).resolves.toEqual(selected)
+    await expect(request(ctx, session, selected)).rejects.toMatchObject({ code: 'MODEL_SWITCH_COMPACTION_FAILED' })
+    expect(session.snapshotEvents()).toEqual(before)
+
+    session.append('request/header', {
+      header: { config: { provider: MODEL, model: MODEL }, tools: [loader] }, reason: 'change',
+    })
+    await expect(request(ctx, session, selected, SIGNAL, [bulky]))
+      .rejects.toMatchObject({ code: 'MODEL_SWITCH_COMPACTION_FAILED' })
+    expect(session.requestHeader()?.tools).toEqual([loader])
+    expect(adapter.lastOptions).toBeUndefined()
+  })
+
   it('rejects oversized unanswered input instead of accepting the switch', async () => {
     const { ctx } = harness()
     const session = await conversation(fixtureCtx, 1, 'large '.repeat(800))
@@ -3675,6 +3729,59 @@ describe('automatic listener and loader composition', () => {
     await expect(preStep(ctx, agent(session, MODEL))).resolves.toEqual({ kind: 'enter', messages: [] })
     expect(warnings).toContainEqual(expect.stringContaining('temporary failure'))
     expect(session.snapshotEvents().some(event => event.type === 'compaction/summary')).toBe(false)
+  })
+
+  it('isolates pressure backoff by session and still recovers a confirmed overflow', async () => {
+    const ctx = fixtureCtx
+    const compact = new TestCompactionEngine(ctx, {
+      headroomTokens: 0, maxTokens: 128, thresholdRatio: 0.5, quoteTokens: 100, pressureBackoffSteps: 4,
+    })
+    const owner = agent(await conversation(ctx, 4), MODEL)
+    const other = agent(await conversation(ctx, 5), MODEL)
+    compact.error = new Error('resident count rejected before admission')
+    await preStep(ctx, owner)
+    compact.error = undefined
+    await preStep(ctx, owner)
+    expect(compact.calls).toHaveLength(1)
+    await preStep(ctx, other)
+    expect(compact.calls).toHaveLength(2)
+    await expect(recover(ctx, owner, overflow())).resolves.toBe(true)
+    expect(compact.calls).toHaveLength(3)
+  })
+
+  it('checks a model switch even while ordinary pressure is deferred', async () => {
+    const compact = new TestCompactionEngine(fixtureCtx, {
+      headroomTokens: 0, maxTokens: 128, thresholdRatio: 0.5, quoteTokens: 100, pressureBackoffSteps: 4,
+    })
+    const owner = agent(await conversation(fixtureCtx, 4), MODEL)
+    compact.error = new Error('no complete summary')
+    await preStep(fixtureCtx, owner)
+    await preStep(fixtureCtx, owner)
+    expect(compact.calls).toHaveLength(1)
+    await expect(agentEvents(fixtureCtx, owner).waterfall('agent/pre-step', {
+      modelSelection: { provider: 'actual', model: 'actual' }, messages: [], turn: 5, step: 1, signal: SIGNAL,
+    }, () => Promise.resolve({ kind: 'enter' as const, messages: [] }))).rejects.toMatchObject({
+      code: 'MODEL_SWITCH_COMPACTION_FAILED',
+    })
+    expect(compact.calls).toHaveLength(2)
+  })
+
+  it.each(['cancelled', 'AbortError', 'ABORTED', 'disabled'])('does not defer pressure when %s', async (scenario) => {
+    const ctx = fixtureCtx
+    const compact = new TestCompactionEngine(ctx, {
+      headroomTokens: 0, maxTokens: 128, thresholdRatio: 0.5, quoteTokens: 100, pressureBackoffSteps: scenario === 'disabled' ? 0 : 4,
+    })
+    const owner = agent(await conversation(ctx, 4), MODEL)
+    const controller = new AbortController()
+    if (scenario === 'cancelled') compact.mutateDuringSummary = () => { controller.abort() }
+    compact.error = scenario === 'ABORTED'
+      ? new LlmError('provider cancelled', 'ABORTED')
+      : Object.assign(new Error('generation failed'), { name: scenario })
+    await preStep(ctx, owner, controller.signal)
+    compact.error = undefined
+    compact.mutateDuringSummary = undefined
+    await preStep(ctx, owner)
+    expect(compact.calls).toHaveLength(2)
   })
 
   it('warns once per routed target when proactive pressure has no context metadata', async () => {
@@ -4244,5 +4351,125 @@ describe('route-priced image pressure', () => {
       .filter(node => result?.shadowedSeqs.includes(node.seq))
       .reduce((total, node) => total + node.heuristicTokens, 0)
     expect(summaryEvent?.data.shadowedTokenCount).toBe(shadowedHeuristic)
+  })
+})
+
+describe('explicit summary routing', () => {
+  const fixed = { summarizationProvider: 'fixed', summarizationModel: 'test-model', summarizationFallback: 'error' } as const
+
+  it('rejects absent and cleared routes before dispatch when fallback is forbidden', () => {
+    expect(() => resolveConfig({ summarizationFallback: 'error' })).toThrow(/requires a fixed summary route/)
+    expect(() => resolveConfig({ ...fixed, summarizationProvider: '', summarizationModel: '' }))
+      .toThrow(/requires a fixed summary route/)
+    const policy = { provider: MODEL, model: MODEL, summarizationProvider: '', summarizationModel: '' }
+    expect(() => resolveConfig({ ...fixed, modelPolicies: [policy] })).toThrow(/modelPolicies\[0\].*fixed summary route/)
+    expect(() => resolveConfig({ modelPolicies: [{ ...policy, summarizationFallback: 'error' }] }))
+      .toThrow(/modelPolicies\[0\].*fixed summary route/)
+  })
+
+  it('reserves output once for mandatory summaries before and after resident migration', () => {
+    const modelPolicies = ['auto@auto', 'auto@fixture-node'].map(model => ({
+      provider: 'gateway', model, headroomTokens: 16_384,
+    }))
+    const limits = { headroomTokens: 32_768, maxTokens: 2_048, modelPolicies }
+    const migration = {
+      summarizationMode: 'resident-only' as const,
+      residentRoutes: [{ provider: 'resident', node: 'west', nodeId: 'fixture-node' }],
+    }
+    const capacity = { contextWindow: 98_304, reservedCompletionTokens: 32_768 }
+    const target = { provider: 'gateway', model: 'direct' }
+    const spec = (p: ReturnType<typeof resolveTargetPolicy>) => resolveCompactSpec(p, 98_304, 32_768)
+    for (const options of [{ ...limits, ...fixed }, { ...limits, ...fixed, ...migration }]) {
+      const config = resolveConfig(options)
+      for (const auto of modelPolicies) {
+        const policy = resolveTargetPolicy(config, auto)
+        expect(spec(policy)).toMatchObject({ thresholdTokens: 49_152, retainTokens: 10_485 })
+        expect(spec(resolveTargetPolicy(config, auto, capacity)).thresholdTokens).toBe(49_152)
+      }
+      expect(spec(resolveTargetPolicy(config, target)).thresholdTokens).toBe(32_768)
+    }
+    const quoted = resolveConfig({ ...limits, ...fixed, retainTail: false })
+    expect(spec(resolveTargetPolicy(quoted, target))).toMatchObject({ thresholdTokens: 32_768, retainTokens: 0 })
+    const ordinary = resolveConfig(limits)
+    expect(spec(resolveTargetPolicy(ordinary, target))).toMatchObject({ thresholdTokens: 65_536, retainTokens: 0 })
+    expect(() => resolveConfig({ ...fixed, ...migration, residentFallback: 'conversation' })).toThrow(/conflicts/)
+    expect(() => resolveConfig({
+      ...fixed, ...migration, modelPolicies: [{ ...target, summarizationProvider: '', summarizationModel: '' }],
+    })).toThrow(/requires a fixed summary route/)
+  })
+
+  it('keeps an exact fixed route even if the conversation model changes', async () => {
+    const ctx = fixtureCtx
+    const adapter = new WindowedScriptedAdapter([{ type: 'text', text: 'checkpoint' }])
+    ctx.llm.registerAdapter(['fixed'], adapter)
+    const compact = new BasicCompactionEngine(ctx, {
+      auto: false, maxTokens: 128, headroomTokens: 0, thresholdRatio: 0.5, quoteTokens: 0,
+      modelPolicies: [{ provider: MODEL, model: MODEL, ...fixed }],
+    })
+    const owner = agent(await conversation(ctx), MODEL, { provider: 'actual', model: 'selected' })
+    await expect(compact.compactIfNeeded(owner, 'pressure', SIGNAL)).resolves.not.toBeNull()
+    expect(adapter.lastOptions).toMatchObject({ provider: 'fixed', model: 'test-model', purpose: 'compaction' })
+  })
+
+  it('ignores inherited fields, preserves unknown own keys for validation and detaches overrides', () => {
+    const inherited = Object.create(fixed) as BasicCompactionConfig
+    inherited.modelPolicies = [{ provider: MODEL, model: MODEL, headroomTokens: 32 }]
+    const resolved = resolveConfig(inherited)
+    expect(resolved.summarizationProvider).toBe('')
+    expect(resolved.modelPolicies[0]).toMatchObject({ maxTokens: 32 })
+    expect(inherited.modelPolicies[0]).not.toHaveProperty('maxTokens')
+    expect(() => resolveConfig({ ['__proto__']: {} } as never)).toThrow(/unknown key "__proto__"/)
+  })
+})
+
+describe('resident conversation fallback policy', () => {
+  const routes = [{ provider: 'resident-provider', node: 'west', nodeId: 'node-west' }]
+
+  it('rejects a resident policy on Basic before any request can run', () => {
+    expect(() => new BasicCompactionEngine(fixtureCtx, { summarizationMode: 'resident-only', residentRoutes: routes }))
+      .toThrow(/hybrid compaction engine/)
+  })
+
+  it('validates the provider and physical node mapping before selection', () => {
+    const first = { provider: 'first', node: 'west', nodeId: 'west-id' }
+    for (const residentRoutes of [
+      [], [first, first], [{ ...first, node: 'auto' }],
+      [first, { ...first, provider: 'second', nodeId: 'different' }],
+      [first, { ...first, provider: 'second', node: 'different' }],
+    ]) {
+      expect(() => resolveConfig({ summarizationMode: 'resident-only', residentRoutes })).toThrow(/residentRoutes/)
+    }
+    const config = resolveConfig({ summarizationMode: 'resident-only', residentRoutes: [first] })
+    first.node = 'changed'
+    expect(config.residentRoutes?.[0]?.node).toBe('west')
+    expect(Object.isFrozen(config.residentRoutes?.[0])).toBe(true)
+  })
+
+  it('accepts the conversation fallback only with resident routes', () => {
+    const enabled = resolveConfig({
+      summarizationMode: 'resident-only',
+      residentRoutes: routes,
+      residentFallback: 'conversation',
+    })
+    expect(enabled).toMatchObject({ residentRoutes: routes, residentFallback: 'conversation' })
+
+    const disabled = resolveConfig({
+      summarizationMode: 'resident-only',
+      residentRoutes: routes,
+      residentFallback: 'error',
+    })
+    expect(disabled).not.toHaveProperty('residentFallback')
+  })
+
+  it('rejects the conversation fallback without resident-only mode and rejects unknown values', () => {
+    expect(() => resolveConfig({ residentFallback: 'conversation' } as never))
+      .toThrow(/residentFallback "conversation" requires summarizationMode "resident-only"/)
+    expect(() => resolveConfig({ summarizationMode: 'fixed', residentFallback: 'conversation' } as never))
+      .toThrow(/residentFallback "conversation" requires summarizationMode "resident-only"/)
+    expect(() => resolveConfig({
+      summarizationMode: 'resident-only',
+      residentRoutes: routes,
+      residentFallback: 'latest-route',
+    } as never)).toThrow(/residentFallback must be "error" or "conversation"/)
   })
 })

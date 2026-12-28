@@ -26,6 +26,7 @@ async function buildModelCatalog(ctx: Context): Promise<ModelCatalog> {
       const models = await ctx.llm.listModels(provider.id)
       const entries = await Promise.all(models.map(async (model) => {
         const resolved = await ctx.llm.resolveModelInfo(provider.id, model.id)
+        const pendingReason = ctx.llm.modelPendingReason(provider.id, model.id)
         let reasoning: ModelReasoning | undefined
         if (resolved.reasoning !== undefined) {
           reasoning = {
@@ -42,14 +43,24 @@ async function buildModelCatalog(ctx: Context): Promise<ModelCatalog> {
         return {
           id: model.id,
           name: model.name,
+          ...pendingReason === undefined ? {} : { pendingReason },
+          ...ctx.llm.modelManualChatOnly(provider.id, model.id) ? { manualChatOnly: true } : {},
+          ...ctx.llm.modelForegroundTools(provider.id, model.id) ? { foregroundTools: true } : {},
           ...(model.description === undefined ? {} : { description: model.description }),
           ...(reasoning === undefined ? {} : { reasoning }),
           ...(model.badge === undefined ? {} : { badge: model.badge }),
+          ...(model.performance === undefined ? {} : { performance: model.performance }),
+          ...(model.automaticPlacement === undefined ? {} : { automaticPlacement: model.automaticPlacement }),
         }
       }))
       return {
         kind: 'group' as const,
-        group: { id: provider.id, name: provider.name, models: entries },
+        group: {
+          id: provider.id,
+          name: provider.name,
+          models: entries,
+          ...provider.picker === undefined ? {} : { picker: provider.picker },
+        },
       }
     } catch (error) {
       return {
@@ -123,7 +134,7 @@ export class ModelController extends TypertRemoteService {
 
   /**
    * Make the default an account model after login when no provider API key is configured.
-   * A saved default naming a listed account model is retained with its reasoning effort.
+   * A listed, unrestricted account default retains its effort. Restricted routes cannot become defaults.
    * @returns after saving the first available model or retaining the existing default.
    */
   @Remote
@@ -131,7 +142,8 @@ export class ModelController extends TypertRemoteService {
     const provider = 'deepseek-account'
     if (await hasProviderApiKey(this.ctx)) return
     const catalog = await buildModelCatalog(this.ctx)
-    const models = catalog.groups.find(group => group.id === provider)?.models ?? []
+    const models = catalog.groups.find(group => group.id === provider)?.models
+      .filter(entry => entry.pendingReason === undefined && !entry.manualChatOnly && !entry.foregroundTools) ?? []
     const model = models[0]
     if (model === undefined) throw new RemoteError('models/provider-models-unavailable',
       `provider "${provider}" has no available models`, { provider })
@@ -145,7 +157,7 @@ export class ModelController extends TypertRemoteService {
   }
 
   /**
-   * Describe every currently routable model for Host-generation selectors.
+   * Describe listed models, including restrictions and placement metadata, for Host-generation selectors.
    * @returns the deployment default, routable provider IDs, models and failures by provider,
    * and active auxiliary tasks when the auxiliary model service is available.
    */

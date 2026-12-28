@@ -8,7 +8,7 @@
  */
 
 import type { AuxiliarySlotDescriptor } from '@deepseek-ai/dsh-auxiliary-model/types'
-import type { LlmModelBadge } from '@deepseek-ai/dsh-llm/types'
+import type { LlmModelBadge, LlmProviderInfo, ModelPerformance } from '@deepseek-ai/dsh-llm/types'
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface RemoteErrorDetailsMap {
@@ -57,16 +57,28 @@ export interface ModelReasoning {
 export interface ModelCatalogModel {
   readonly id: string
   readonly name: string
+  /** A saved or inherited choice needs a fresh owner selection before a manual Chat turn. */
+  readonly manualChatOnly?: boolean
+  /** The owner must select this foreground route before using Session tools. */
+  readonly foregroundTools?: boolean
+  /** Provider hold that prevents execution regardless of the selected preset. */
+  readonly pendingReason?: string
   readonly description?: string
   readonly reasoning?: ModelReasoning
   /** Provider-authored label shown beside the name; display data only. */
   readonly badge?: LlmModelBadge
+  /** Past measurements for this deployment, independent of request routing. */
+  readonly performance?: ModelPerformance
+  /** True for automatic placement, false for a fixed deployment, absent when unspecified. */
+  readonly automaticPlacement?: boolean
 }
 
 /** One provider and its successfully loaded model catalog. */
 export interface ModelProviderGroup {
   readonly id: string
   readonly name: string
+  /** Optional presentation groups keyed by the original catalog IDs. */
+  readonly picker?: LlmProviderInfo['picker']
   readonly models: readonly ModelCatalogModel[]
 }
 

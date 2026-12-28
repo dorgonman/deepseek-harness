@@ -18,6 +18,36 @@ const routeWith = (profile: Record<string, unknown>): (() => unknown) =>
 const configWith = (model: Record<string, unknown>): (() => unknown) =>
   routeWith({ models: [{ id: 'm', ...model }] })
 
+describe('KINF resident pricing configuration', () => {
+  const profile = {
+    apiKeyEnv: 'KINF_COUNT_TOKEN',
+    baseURL: 'http://127.0.0.1:12345/v1',
+    kinfResidentInstance: 'fixture-resident',
+  }
+
+  it('validates the effective resident deadline against the native limits', () => {
+    const check = (patch: Record<string, number>) => {
+      assertServiceable(routeWith({ ...profile, ...patch })() as Options)
+    }
+    for (const timeoutMs of [100, 999_999]) expect(() => { check({ timeoutMs }) }).not.toThrow()
+    for (const timeoutMs of [99, 1_000_000]) expect(() => { check({ timeoutMs }) }).toThrow(/KINF request timeout/)
+    expect(() => { check({ streamIdleTimeoutMs: 99 }) }).toThrow(/KINF request timeout/)
+    expect(() => { check({ streamIdleTimeoutMs: 1000, timeoutMs: 99 }) }).toThrow(/KINF request timeout/)
+  })
+
+  it('preserves an explicit resident instance and requires a loopback endpoint and a named credential', () => {
+    const options = routeWith(profile)() as Options
+    expect(resolveProfiles(options.providers).get('acme-gateway')?.kinfResidentInstance).toBe('fixture-resident')
+    for (const patch of [
+      { apiKeyEnv: '' }, { api: 'anthropic-messages' }, { baseURL: 'https://acme.test/v1' },
+      { models: [{ id: 'image-only', input: ['image'] }] },
+      { baseURL: 'http://127.0.0.1:12345/v1?route=other' }, { kinfResidentInstance: '../other' },
+    ]) {
+      expect(() => { assertServiceable(routeWith({ ...profile, ...patch })() as Options) }).toThrow()
+    }
+  })
+})
+
 describe('reasoning schema boundary', () => {
   it('accepts an empty provider section and propagates unexpected catalog failures', () => {
     expect(() => { assertServiceable({}) }).not.toThrow()

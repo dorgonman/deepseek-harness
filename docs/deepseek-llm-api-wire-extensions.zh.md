@@ -200,3 +200,10 @@
 请求标头会暴露 Harness 应用版本、一个匿名 Harness-home 身份，并在信息可用时携带发起请求的会话及其直接创建者的身份。`dsh_plugin_packages` 会暴露存活 npm 包的名称与版本。除非组合禁用该字段，`dsh_session_log` 可能暴露会话工作目录、系统提示词快照、用户与 Assistant 内容、嵌入式 Assistant stream、失败 attempt 输出、工具参数与结果、压缩摘要、反馈和插件持有的事件；其 `environment` 成员还会暴露宿主操作系统与架构事实、shell 执行器的实现与版本，以及该 Session 的沙箱模式、选中运行器和强制执行完整度。适配器 API key 不是会话事件，因此不会进入该字段。当端点不符合条件时，请求会省略日志，日志的接受水位保持不变。
 
 接收方按名称定位扩展字段，按各字段自己的 `version` 分派，保留不同的包版本，忽略 JSON 成员顺序，并忽略已知 schema 中无法识别的成员。会话日志接收方必须先校验连续序号范围，再解释事件类型。遇到不带 `ignorable: true` 的未知权威事件时，接收方无法进行无损重建。即使缺少注册表或某项贡献，基础请求仍然可用；字段缺失表示该项贡献不适用于本次请求。会话日志积压补传期间，`throughSeq` 落后于会话的最新事件，因此 2xx 并不表示接收方已持有当前完整日志。
+
+<a id="kinf-chat-completions"></a>
+## KINF 聊天补全
+
+如果 `kinf-resident-summary` 已配置观测实例，[pi-ai](../packages/llm/llm-pi-ai/README.zh.md) 默认会为 `kinf-litellm` 聊天补全路由上使用 `auto@…` 和 `chat-…` 模型的普通会话聊天添加两个 `extra_headers` 字段。配置的 LiteLLM 端点接收这两个字段并将其转发给 KINF。`X-Request-ID` 在每次提交时使用 128 位随机数。`X-Kinf-Prompt-Scope` 使用适配器实例的密钥对端点、模型和会话 ID 计算 HMAC，因此代理可在该实例的生命周期内关联同一组合的提示词。
+
+如果请求已有请求 ID 标头或载荷含有 `extra_headers`，适配器就不会添加这两个字段。在这些路由上配置 `X-Kinf-Prompt-Scope` 标头会导致请求报错。辅助调用和常驻模型压缩（compaction）不携带这对字段。如需避免这种关联，请改用其他提供商路由。移除观测端还会停用常驻模型压缩。DeepSeek 会话日志设置不控制这两个字段。

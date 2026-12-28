@@ -41,6 +41,12 @@ export interface CompactionPolicyConfig {
    * `false` leaves the call and its result out. Defaults to `false`.
    */
   includeFailedToolCalls?: boolean
+  /** Require a summary pair and reserve the completion budget. At the root, retain the tail by default. */
+  summarizationFallback?: 'error'
+  /** Hybrid divides the available input budget by this finite factor, at least 1. Defaults to 1. */
+  summarizerInputPriceFactor?: number
+  /** Extra provider tokens reserved inside the Hybrid summary window. Defaults to 0. */
+  summarizerContextSafetyTokens?: number
   /** Summary provider; set together with `summarizationModel`, or inherit the conversation target. */
   summarizationProvider?: string
   /** Summary model; set together with `summarizationProvider`, or inherit the conversation target. */
@@ -94,8 +100,30 @@ export interface ModelCompactPolicyConfig extends CompactionPolicyConfig {
   model: string
 }
 
+/** One allowed resident provider and its node identity. */
+export interface ResidentRoute {
+  /** Provider supporting passive observation and resident-only dispatch. */
+  provider: string
+  /** Registered selector matched against the conversation's explicit node pin. */
+  node: string
+  /** Physical node identity required in the observed binding. */
+  nodeId: string
+}
+
 /** Basic compaction configuration with an optional exact-target policy table. */
 export interface BasicCompactionConfig extends CompactionPolicyConfig {
+  /** Hybrid can restrict summary calls to observed residents. Defaults to fixed routing. */
+  summarizationMode?: 'resident-only' | 'fixed'
+  /** Ordered resident providers. Required for resident-only mode. */
+  residentRoutes?: ResidentRoute[]
+  /** Permit the conversation route only when no resident is eligible. Defaults to error. */
+  residentFallback?: 'error' | 'conversation'
+  /** Qualifying steps to defer after an automatic summary failure. Defaults to 0 in Basic and 4 in Hybrid. */
+  pressureBackoffSteps?: number
+  /** Maximum output-truncation splits across one Hybrid compaction. Defaults to 1. */
+  maxTruncationSplits?: number
+  /** Enable bounded session-local recall of indexed tool results in Hybrid. Defaults to false. */
+  toolRecall?: boolean
   /** Exact provider/model overrides; duplicate targets fail plugin load. */
   modelPolicies?: ModelCompactPolicyConfig[]
   /** Enable automatic step-boundary pressure and overflow-recovery listeners. Defaults to `true`. */
@@ -109,6 +137,8 @@ export type ResolvedRetention =
 
 /** Validated policy fields shared before and after exact-target matching. */
 interface ResolvedPolicyFields {
+  /** A mandatory summary pair reserves the conversation output once, even after resident migration. */
+  readonly reserveCompletion?: true
   readonly thresholdRatio: number
   readonly headroomTokens: number
   readonly retainTail: boolean
@@ -118,6 +148,8 @@ interface ResolvedPolicyFields {
   readonly includeFailedToolCalls: boolean
   readonly summarizationProvider: string
   readonly summarizationModel: string
+  readonly summarizerInputPriceFactor: number
+  readonly summarizerContextSafetyTokens: number
   readonly maxTokens: number
   readonly minSummaryTokens: number
   readonly maxSummaryOmissions: number
@@ -129,11 +161,18 @@ interface ResolvedPolicyFields {
 /** Validated immutable config whose target-specific defaults remain unresolved. */
 export type ResolvedConfig = ResolvedPolicyFields & ResolvedRetention & {
   readonly modelPolicies: readonly Readonly<ModelCompactPolicyConfig>[]
+  readonly pressureBackoffSteps: number
+  readonly maxTruncationSplits: number
+  readonly toolRecall?: true
+  readonly residentRoutes?: readonly Readonly<ResidentRoute>[]
+  readonly residentFallback?: 'conversation'
   readonly auto: boolean
 }
 
 /** Fully merged policy for one routed conversation target, before capacity scaling. */
 export type ResolvedTargetPolicy = ResolvedPolicyFields & ResolvedRetention & {
+  /** Foreground tool routes reserve the full requested output in their pressure budget. */
+  readonly foregroundTools?: true
   readonly target: Pick<LlmCallConfig, 'provider' | 'model'>
 }
 
@@ -144,7 +183,7 @@ export type ResolvedCompactSpec = Omit<
 > & {
   /** Adapter-declared full window. */
   readonly contextWindow: number
-  /** Pressure threshold; excludes headroom but not reserved output tokens. */
+  /** Pressure threshold after headroom and any foreground tool output reservation. */
   readonly thresholdTokens: number
   /** Newest messages kept after the checkpoint; `0` without `retainTail`. */
   readonly retainTokens: number

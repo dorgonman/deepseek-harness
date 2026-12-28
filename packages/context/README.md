@@ -24,6 +24,7 @@ The context group provides plugins that add model-visible context to each reques
 
 | Package | Role | ctx key |
 |---|---|---|
+| [`decision-relevance/`](decision-relevance/README.md) | Screens tool results for relevance on request and preserves the original session log | `ctx.decisionRelevance` |
 | [`agent-instructions/`](agent-instructions/README.md) | Loads `AGENTS.md`/`CLAUDE.md` workspace instructions into context and refreshes them after file edits | — |
 | [`progress-updates/`](progress-updates/README.md) | Adds a system prompt section asking the agent to report progress | — |
 | [`session-reference/`](session-reference/README.md) | References other sessions: mention one and its bounded read-only snapshot becomes context | `ctx.sessionReferenceResolver` |

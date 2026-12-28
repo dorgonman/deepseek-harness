@@ -22,8 +22,10 @@ import type { PropsLocale, PropsRenderSlots, PropsRuntime } from '@deepseek-ai/d
 import type {} from '@deepseek-ai/dsh-client-ui-responsive/client'
 import type { ModelLabelOwner, ModelMenuControls, ModelMenuPaneRef, ModelSelectInjected } from './slots.ts'
 import css from './ModelSelect.module.css'
-import { TextSearchIndex } from '@deepseek-ai/dsh-util-text-search'
-import { pickerGroups } from './provider-order.ts'
+import { localizedValues, TextSearchIndex } from '@deepseek-ai/dsh-util-text-search'
+import { pickerSections } from './provider-order.ts'
+import { selectionBlock } from './directory.ts'
+import { PerformanceNote } from './PerformanceNote.tsx'
 
 /** Which pane the dropdown shows: the root menu, one drilled-in list, or a plugin-owned detail pane. */
 type Pane =
@@ -42,6 +44,12 @@ const EFFORT_PANE: DrilledPane = { kind: 'effort' }
 // DeepSeek's own routes accept `off` in requests, but conversations with thinking
 // disabled give poor results, so the seat offers it only as the model's default.
 const OFF_HIDDEN_PROVIDERS: ReadonlySet<string> = new Set(['deepseek-account', 'deepseek-official'])
+
+/** Keep the exact id and the catalog's explanation available even when the label is truncated. */
+function modelTitle(label: string, model?: ModelLabelOwner['model'], detail = model?.description): string {
+  if (!model || !detail) return label
+  return `${label}\n${model.id}\n${detail}`
+}
 
 /** One dynamic effort row; undefined means preserve the provider default. */
 interface EffortChoice {
@@ -71,6 +79,7 @@ export function ModelSelect(
   const [open, setOpen] = useState(false)
   const [pane, setPane] = useState<Pane>(ROOT_PANE)
   const [query, setQuery] = useState('')
+  const [inspected, setInspected] = useState<{ sectionKey: string; id: string } | null>(null)
   const [highlightedIndex, setHighlightedIndex] = useState<number | null>(null)
   const [selectionFocus, setSelectionFocus] = useState(false)
   // The in-menu error strip serves catalog loads (its Retry re-runs the
@@ -92,36 +101,47 @@ export function ModelSelect(
   }
 
   const accountProviderName = t('provider.account')
-  const groups = useMemo(() => pickerGroups(state.groups, accountProviderName).map(group => ({
+  const groups = useMemo(() => pickerSections(state.groups, accountProviderName).map(group => ({
     ...group, provider: { id: group.id, name: group.name },
   })), [state.groups, accountProviderName])
-  const choices = useMemo(() => groups.flatMap(group => group.models.map(model => ({ group, model }))), [groups])
+  const choices = useMemo(() => groups.filter(group => !group.shortcut)
+    .flatMap(group => group.models.map(model => ({ group, model }))), [groups])
   const showSearch = choices.length > 4
   const groupIndexes = useMemo(() => groups.map(group => ({
-    group, index: new TextSearchIndex(group.models, model => ({ fuzzy: [model.name, model.id], substring: [model.description] })),
+    group,
+    index: new TextSearchIndex(group.models, model => ({
+      fuzzy: [model.name, model.id, ...localizedValues(model.badge?.text)],
+      substring: [model.description, model.pendingReason],
+    })),
   })), [groups])
-  const filteredGroups = useMemo(() => groupIndexes.map(({ group, index }) => ({
-    ...group, models: index.search(showSearch ? query : ''),
-  })).filter(group => group.models.length > 0), [groupIndexes, query, showSearch])
-  const visibleModels = useMemo(() => filteredGroups.flatMap(group => group.models.map(model => ({
-    provider: group.id, model: model.id,
-  }))), [filteredGroups])
-  const currentVisibleIndex = visibleModels.findIndex(model =>
-    model.provider === state.current?.provider && model.model === state.current.model)
+  const filteredGroups = useMemo(() => {
+    const search = showSearch ? query.trim() : ''
+    return groupIndexes
+      .filter(({ group }) => !search || !group.shortcut)
+      .map(({ group, index }) => ({ ...group, models: index.search(search) }))
+      .filter(group => group.models.length > 0)
+  }, [groupIndexes, query, showSearch])
+  const visibleModels = useMemo(() => filteredGroups.flatMap(group =>
+    group.models.map(model => ({ provider: group.id, sectionKey: group.sectionKey, model }))), [filteredGroups])
+  const currentVisibleIndex = visibleModels.findIndex(item =>
+    item.provider === state.current?.provider && item.model.id === state.current.model)
   const activeModelIndex = Math.min(highlightedIndex ?? Math.max(0, currentVisibleIndex), visibleModels.length - 1)
+  const preview = visibleModels[activeModelIndex]
+  const showBenchmarks = pane.kind === 'model' && visibleModels.some(({ model }) =>
+    model.performance !== undefined || model.automaticPlacement !== undefined)
   const selectedIndex = state.current === null
     ? -1
     : choices.findIndex(c => c.group.id === state.current?.provider && c.model.id === state.current.model)
   const currentChoice = choices[selectedIndex]
-  const reasoning = currentChoice?.model.reasoning
+  const currentBlock = currentChoice && selectionBlock(state, currentChoice.model, t)
+  const reasoning = currentBlock === undefined ? currentChoice?.model.reasoning : undefined
   const effectiveEffort = state.current?.reasoningEffort ?? reasoning?.defaultEffort
-  const effortLabel = currentChoice === undefined
-    ? undefined
-    : reasoning === undefined
-      ? state.retainedEffort
-      : effectiveEffort === undefined
-        ? t('effort.providerDefault')
-        : reasoning.efforts.find(level => level.id === effectiveEffort)?.name ?? effectiveEffort
+  let effortLabel: string | undefined
+  if (currentChoice !== undefined && currentBlock === undefined) {
+    if (reasoning === undefined) effortLabel = state.retainedEffort
+    else if (effectiveEffort === undefined) effortLabel = t('effort.providerDefault')
+    else effortLabel = reasoning.efforts.find(level => level.id === effectiveEffort)?.name ?? effectiveEffort
+  }
   const hidesOff = currentChoice !== undefined && OFF_HIDDEN_PROVIDERS.has(currentChoice.group.id)
   const effortChoices = useMemo<readonly EffortChoice[]>(() => {
     if (reasoning === undefined) return []
@@ -218,9 +238,10 @@ export function ModelSelect(
     if (open && pane.kind === 'model' && activeModelIndex >= 0) {
       itemRefs.current[activeModelIndex]?.scrollIntoView({ block: 'nearest' })
     }
-  }, [open, pane, activeModelIndex, visibleModels])
+  }, [open, pane, activeModelIndex, visibleModels, inspected])
 
   const changeQuery = useCallback((next: string): void => {
+    setInspected(null)
     setQuery(next)
     setHighlightedIndex(0)
   }, [])
@@ -232,6 +253,7 @@ export function ModelSelect(
   if (!available) return null
 
   const show = (): void => {
+    setInspected(null)
     setSelectionFocus(false)
     triggerRef.current?.focus()
     setQuery('')
@@ -254,6 +276,7 @@ export function ModelSelect(
   }
 
   const drill = (next: DrilledPane): void => {
+    setInspected(null)
     setQuery('')
     setHighlightedIndex(null)
     paneFocus.current = 'drill'
@@ -319,8 +342,7 @@ export function ModelSelect(
       && (event.key === 'Enter' || (event.key === 'Tab' && !event.shiftKey))) {
       if (event.key === 'Tab' && visibleModels.length === 0) return
       event.preventDefault()
-      const highlighted = visibleModels[activeModelIndex]
-      if (!busy && highlighted !== undefined) choose(highlighted)
+      if (!busy) choose(activeModelIndex)
       return
     }
     // Tab settles like Enter and Shift+Tab leaves like Escape, so the menu's
@@ -396,9 +418,19 @@ export function ModelSelect(
     void select(selection).then(settleSelection)
   }
 
-  const choose = (selection: ModelSelection): void => {
+  const choose = (index: number): void => {
+    const choice = visibleModels[index]
+    if (choice === undefined) return
+    const selection = { provider: choice.provider, model: choice.model.id }
+    if (selectionBlock(state, choice.model, t) !== undefined) {
+      setHighlightedIndex(index)
+      setInspected({ sectionKey: choice.sectionKey, id: choice.model.id })
+      return
+    }
     if (state.current?.provider === selection.provider && state.current.model === selection.model) {
-      closeAfterSelection()
+      // A restored choice carries no permission to use a manual model on this Host.
+      if (choice.model.manualChatOnly || choice.model.foregroundTools) submit(state.current)
+      else closeAfterSelection()
       return
     }
     submit(selection)
@@ -487,7 +519,8 @@ export function ModelSelect(
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? `${id}-menu` : undefined}
-        title={triggerDescription}
+        title={modelTitle(triggerDescription, currentChoice?.model, currentBlock)}
+        aria-description={currentBlock ?? currentChoice?.model.description}
         aria-busy={busy}
         data-selection-focus={selectionFocus ? '' : undefined}
         onBlur={() => { setSelectionFocus(false) }}
@@ -524,7 +557,8 @@ export function ModelSelect(
           data-model-menu=""
           tabIndex={pane.kind === 'detail' ? -1 : undefined}
           id={`${id}-menu`}
-          className={clsx(css.menu, (pane.kind === 'root' || pane.kind === 'detail') && css.settingsMenu)}
+          className={clsx(css.menu, (pane.kind === 'root' || pane.kind === 'detail') && css.settingsMenu,
+            showBenchmarks && css.measuredMenu)}
           style={anchorStyle}
           // A detail pane holds plugin controls and prose, not menu items.
           role={pane.kind === 'model' || pane.kind === 'detail' ? 'group' : 'menu'}
@@ -533,6 +567,7 @@ export function ModelSelect(
         >
           {pane.kind === 'root' && (
             <>
+              {currentBlock !== undefined && <div className={css.warning} role="status">{currentBlock}</div>}
               <button ref={itemRef()} type="button" role="menuitem" className={css.cell} onClick={() => { drill(MODEL_PANE) }}>
                 <span className={css.cellLabel}>{t('menu.model')}</span>
                 <span className={css.cellValue}>
@@ -553,6 +588,7 @@ export function ModelSelect(
 
           {pane.kind === 'model' && (
             <>
+              {preview && <PerformanceNote model={preview.model} t={t} />}
               {showSearch && <div className={css.searchRow}>
                 <Input
                   ref={searchRef}
@@ -607,10 +643,12 @@ export function ModelSelect(
               >
                 {filteredGroups.map((group) => {
                   return (
-                    <MenuGroup key={group.id} label={group.provider.name}>
+                    <MenuGroup key={group.sectionKey} label={group.label}>
                       {group.models.map((model) => {
                         const index = modelIndex++
-                        const selected = state.current?.provider === group.id && state.current.model === model.id
+                        const selected = index === currentVisibleIndex
+                        const block = selectionBlock(state, model, t)
+                        const expanded = inspected?.sectionKey === group.sectionKey && inspected.id === model.id
                         return (
                           <button
                             ref={itemRef()}
@@ -629,12 +667,15 @@ export function ModelSelect(
                               else itemRefs.current[index]?.focus()
                             }}
                             key={model.id}
-                            title={model.name}
+                            title={modelTitle(model.name, model, block)}
+                            aria-disabled={block !== undefined || undefined}
+                            aria-description={block ?? model.description}
                             disabled={busy}
-                            onClick={() => { choose({ provider: group.id, model: model.id }) }}
+                            onClick={() => { choose(index) }}
                           >
                             <span className={css.optionCopy}>
                               <span className={css.modelName}>{renderModelLabel(group.provider, model, 'option', selected)}</span>
+                              {expanded && block !== undefined && <span role="status" className={css.restriction}>{block}</span>}
                             </span>
                             <span className={css.check}>
                               {pending?.provider === group.id && pending.model === model.id

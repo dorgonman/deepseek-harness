@@ -35,6 +35,12 @@ kind: "package-reference"
 
 ### 配置提供方路由
 
+将 `pendingReason` 设为非空白说明后，即使缺少指定的凭据，模型仍会显示在目录中并带有警告角标。仅含待就绪模型的路由无需端点、协议或密钥。适配器不报告这些条目的容量，并在查询凭据前以 `MODEL_PENDING` 拒绝推理（inference）请求。移除原因后，下次请求即可使用已配置的模型。
+
+对必须由所有者在仅聊天会话中选择的模型设置 `manualChatOnly: true`。每一步都需要当前会话和轮次的授权。适配器拒绝工具、文件、图片及辅助请求。待就绪原因仍会阻止调用。可选的 `manualChatTimeoutMs` 同时设置该可用模型的 SDK 和流空闲超时，取值为 1 到 2,147,483,647 之间的整数毫秒。其他模型沿用各自的预算。
+
+对使用会话工具、需要所有者主动选择的 OpenAI completions 模型设置 `foregroundTools: true`。指定文本输入、关闭推理，并填写 `contextWindow`、`maxTokens` 和 `manualChatTimeoutMs`。所有者发送新消息后，同一轮内的每次工具续写都单独授权。工具仍受原有权限控制。恢复会话后需要重新选择。待验证条目、自动请求、默认模型和常驻压缩均不能使用此路由。
+
 每个 profile 都可以设置 `retryPolicy`；省略时使用 normal mode、最多重试五次。`apiKeyEnv` 是按请求经 harness 凭据 seam 解析的凭据引用，因此配置文件绝不包含密钥；解析为空的引用会让请求以 `MISSING_CREDENTIAL` 失败。省略它会让路由保持已配置但无密钥（configured-but-keyless）状态，对已安装目录路由而言即交由 pi-ai 提供方原生的环境发现。
 
 ```yaml
@@ -80,8 +86,10 @@ kind: "package-reference"
 |---|---|---|
 | `apiKeyEnv` | 无 | 按请求解析的凭据引用；省略时交由 pi-ai 环境发现 |
 | `displayName` | 提供方名 | 选择器界面显示的标签 |
+| `picker` | 无 | `groups` 按顺序列出由 `{ label, models }` 定义的快捷组，`catalogLabel` 标记完整列表。模型 ID 在当前提供方内解析。 |
 | `api` | 目录协议 | 协议格式；仅目录不提供的路由需要 |
 | `baseURL` | 目录端点 | 路由上所有模型的端点 |
+| `kinfResidentInstance` | 无 | 用于认证输入计数及计价压缩的确切 KINF 托管实例 |
 | `models` | 已安装目录 | 整体替换路由目录；每个条目从已安装模型取默认值 |
 | `modelOverrides` | 无 | 重塑个别已安装目录模型，而不替换其余模型 |
 | `compat` | 目录检测 | 无法识别端点的协议兼容开关 |
@@ -101,6 +109,12 @@ kind: "package-reference"
 目录还提供单张图片的 base64 字节上限。`requestImageMaxBytes` 按原始编码字节覆盖单图上限。最终硬上限为 `min(3 × floor(maxRequestImageBytes / (4 × requestImageBudgetCount)), requestImageMaxBytes 或目录上限或 1 MiB)`，其中目录上限通过 `3 × floor(catalogBytes / 4)` 换算。总预算须为每份预算至少提供 4 个 base64 字节。默认每张图分得 0.75 MiB，20 张达到该上限的图片最多占用 20 MiB base64 载荷。历史增长不会改变分摊张数。`maxRequestImages` 单独控制保留图片数量。
 
 pi 不暴露单独的软字节目标，共享编码器的 `imageTargetBytes` 等于最终 `maxImageBytes`。质量阶梯结束后仍超限的图片会继续缩小尺寸并重新编码，直到满足上限；无法满足的极小上限会明确报错。存储附件保持不变。图片描述和截图坐标使用最终编码尺寸。调大 `requestImageBudgetCount` 会减小每张图的分配额度，调小则增加额度；总预算仍按实际载荷执行。
+
+默认关闭常驻模型压缩。要启用它，请设置 `kinfResidentInstance`、`api: openai-completions`、直连的 `http://127.0.0.1:<port>/v1` 基础地址和具有主机 `resident_input_count` 权限的 `apiKeyEnv` 凭据引用。适配器检查已加载的部署，向其输入计数端点发送最终文本和输出上限，准入后再将同一请求及回执发送到计价端点。每次 HTTP 交换使用 `timeoutMs` 或向上取整的空闲超时（100 到 999,999 毫秒）。观测和计数的单次交换最多等待 10 秒。仅当计数服务明确表示准入前繁忙时，才可重试一次计数。计数不可用或生成结果不确定时，请求失败。移除常驻路由即可禁用这些调用，普通聊天路由仍然可用。
+
+将宿主日志导出器对本插件的日志级别设为 `debug`（3）后，即可查看每个带有运行时请求 UUID 且通过验证的 KINF 常驻模型压缩响应的 `llm-pi-ai: resident compaction timing` 记录，包括达到输出上限的响应。默认级别 `info`（2）不输出这些记录。恢复默认级别不影响计价、请求派发或会话历史。
+
+记录只包含生成请求的 `requestId` 和以毫秒为单位的耗时。请用该标识符匹配 `request/admission`，不要使用计数请求的标识符。`observationMs`、`countMs`（含服务繁忙时的重试）和 `pricedMs` 在本地计时。KINF 可选的 `queueMs` 表示派发前的排队时间，已计入 `pricedMs`。队列数据缺失或无效时，记录中不含该字段。这些字段不衡量预填充、解码或缓存复用情况。
 
 生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-llm-pi-ai)是每个受支持字段及其 JSDoc 的穷尽式真源。
 
@@ -157,7 +171,7 @@ Gemini 路由可设置 `thinkingConfig` 和 `requiresToolCallId`。已安装目�
 
 ### 失败与恢复
 
-pi-ai 不提供的路由需要 `api`、`baseURL` 与非空 `models` 列表；无法服务的 profile 会在写入处被拒绝，并点名路由与模型。失败携带稳定 code：无法使用的凭据以 `INVALID_CREDENTIAL` 失败并点名路由与引用，`apiKeyEnv` 引用解析为空的路由以 `MISSING_CREDENTIAL` 失败，未配置模型以 `UNKNOWN_MODEL` 失败，终止性提供方失败则区分 `QUOTA` 与暂时性 `RATE_LIMIT`。`GenerateOptions.stop` 以 `UNSUPPORTED_OPTION` 被拒绝，因为 pi-ai 的通用流式 UI 无法跨提供方保证它。
+pi-ai 目录之外的可执行路由需要 `api`、`baseURL` 与非空 `models` 列表；无法服务的 profile 会在写入处被拒绝，并点名路由与模型。失败携带稳定 code：无法使用的凭据以 `INVALID_CREDENTIAL` 失败并点名路由与引用，`apiKeyEnv` 引用解析为空的路由以 `MISSING_CREDENTIAL` 失败，未配置模型以 `UNKNOWN_MODEL` 失败，终止性提供方失败则区分 `QUOTA` 与暂时性 `RATE_LIMIT`。`GenerateOptions.stop` 以 `UNSUPPORTED_OPTION` 被拒绝，因为 pi-ai 的通用流式 UI 无法跨提供方保证它。
 
 Config 更新严格验证发生变化的 provider。初始加载将已存储的目录故障保留为可编辑的 provider 诊断；未更改的故障 provider 不阻止其他编辑。可用模型仍可选择，无法解析的模型在网络 I/O 前失败。修复或删除问题配置会清除其诊断。
 
@@ -184,6 +198,16 @@ Config 更新严格验证发生变化的 provider。初始加载将已存储的�
 <a id="request-headers"></a>
 ### 请求头
 
+部署同时配置 `kinf-litellm` 聊天补全路由和 `kinf-resident-summary` 回环观测端时，默认启用 KINF 进度显示。对于常规会话中指定 KINF 自动选择器或聊天配方的请求，适配器通过 `extra_headers.X-Request-ID` 向配置的 LiteLLM 端点发送随机 128 位标识，供其转发给 KINF。每次提交都独立生成新标识，与会话 ID 无关。已有的请求 ID 或 `extra_headers` 优先。
+
+这些请求还携带 `extra_headers.X-Kinf-Prompt-Scope`。升级适配器前，先部署支持该请求头的网关。在适配器的生命周期内，代理可关联同一会话发往同一端点和模型的请求。适配器用临时 HMAC 密钥计算该值，无需保存会话映射。静态配置同名请求头会导致请求在提交前失败。驻留模型的压缩请求不携带这个标识。
+
+主机使用观测端自身的凭据从配置的回环网关读取 `/v1/observations`。模型目录可复用 30 秒内的测量查询。在可见的聊天页等待时，会话所有者可以查看匹配的阶段和汇总计数。请求结束时释放临时映射。确认交付后，服务身份和阶段耗时可随助手回复保存在本地会话历史中。删除历史时一并删除这些字段。实时排位不写入对话记录。
+
+KINF 聊天请求失败时，适配器可以再查询一次观测端。如果同一请求、主机和模型的最新回执确认已交付工具参数拒绝结果，会话会报告 `KINF_TOOL_ARGUMENTS_REJECTED`。如果收到非空的文本、推理或工具参数增量后流中断，且回执未确认参数被拒绝，会话会报告 `KINF_RESPONSE_INTERRUPTED`。默认策略遇到这两种错误都会停止。重新提交前，请先检查原请求的结果。
+
+移除 `kinf-resident-summary` 或使用其他聊天提供方 ID 即可禁用进度查询和提示关联。更改聊天提供方 ID 不影响单独配置的常驻路由。进度查询不会启动或重试生成。
+
 插件可通过同步的 `llm-pi-ai/request-headers` waterfall 贡献模型不可见的传输元数据。每次推理调用提供不可变的路由元数据（`PiAiRequestHeaderContext`）和从 profile 标头复制出的独立 `Headers`；配置名称仅大小写不同时，以最后一个条目为准。端点来自已准备的模型，因此并发调用与配置变更不会交换请求头状态。监听器修改该副本、调用 `next()`，并在返回时释放对它的引用；所属插件卸载时，`ctx.on()` 会移除注册。Harness 的应用标识在所有贡献器之后写入，pi-ai 接收独立的标头记录。
 
 该事件覆盖有无 Session id 的推理调用及辅助调用，不用于模型发现。贡献器异常或无效 HTTP 标头会在推理发送前以 `REQUEST_HEADERS` 使调用失败，不发送部分准备好的请求。失败信息包含 provider 和贡献器的顶层错误消息，该消息必须排除凭据与标头值。原生标头校验可能在 `TypeError` 中回显值，因此 TypeError 详情与非 Error 抛出值改用安全的排查提示；嵌套 cause 仍附在抛出的错误上，但不会复制到公开失败信息中。贡献不会改变消息、工具 schema 或 Session 日志。直接使用 `PiAiAdapter` 的调用方可提供等效的 `prepareHeaders` 回调。
@@ -205,6 +229,9 @@ Config 更新严格验证发生变化的 provider。初始加载将已存储的�
 | [`src/context.ts`](src/context.ts) | Harness 到 pi-ai 的上下文转换、图片处理、回放恢复 |
 | [`src/stream.ts`](src/stream.ts) | 把 pi-ai 事件转换为 harness `StreamChunk` 值 |
 | [`src/replay.ts`](src/replay.ts) | 带版本的 `ReplayEnvelope` 存储与校验 |
+| [`src/kinf-progress.ts`](src/kinf-progress.ts) | 会话进度、交付检查与模型性能测量 |
+| [`src/kinf-resident-chat.ts`](src/kinf-resident-chat.ts) | 回环观测、精确输入计数与计价文本压缩 |
+| [`src/reasoning-replay.ts`](src/reasoning-replay.ts) | 请求本地省略回放的 OpenAI Completions 推理字段 |
 | [`src/prefix-binding.ts`](src/prefix-binding.ts) | 请求前缀变化后省略 Anthropic thinking |
 | [`src/discovery.ts`](src/discovery.ts) | 面向配置界面的端点询问 |
 
@@ -233,7 +260,7 @@ git add packages/llm/llm-pi-ai/src/provider-data.generated.ts
 
 ### 回放与词汇
 
-成功 assistant 响应会存储带版本的、无损 JSON 回放状态，与产生它们的提供方和模型放在一起——响应级事实加每个流式块一条逐块条目。请求时，`LlmRuntime` 仅当同一适配器实例拥有两条路由时才传递回放状态；适配器校验它并恢复原生响应 id、提供方签名与可选的 `providerThinkingLevel` effort 元数据，缺失的 effort 元数据仍保持缺失。回放会对照 assistant 来源校验请求模型身份，并用它保留同模型签名；提供方报告的响应模型仅作为诊断元数据。回放状态缺失或无法使用时会降级为提供方无关内容，并保留 assistant 来源中必需的提供方和模型。pi-ai 工具调用参数是解析后的对象，因此适配器解析输入并重新字符串化输出，以符合 harness 原始 JSON 约定；pi-ai 流内错误事件映射为终止 `finish` 分片。 协议转换仅作用于请求副本。从 A 切换到 B 再切回 A 时，存储的内容保持完整，包括空文本块、工具 id、原始块顺序和原生回放元数据；发给不同提供方、API 或模型的请求会省略不受支持的签名和推理块。缺少原生元数据的降级回放也会省略推理。切回原模型时，有效的原生回放会保留已存储的推理。
+成功 assistant 响应会存储带版本的、无损 JSON 回放状态，与产生它们的提供方和模型放在一起——响应级事实加每个流式块一条逐块条目。请求时，`LlmRuntime` 仅当同一适配器实例拥有两条路由时才传递回放状态；适配器校验它并恢复原生响应 id、提供方签名与可选的 `providerThinkingLevel` effort 元数据，缺失的 effort 元数据仍保持缺失。回放会对照 assistant 来源校验请求模型身份，并用它保留同模型签名；提供方报告的响应模型仅作为诊断元数据。回放状态缺失或无法使用时会降级为提供方无关内容，并保留 assistant 来源中必需的提供方和模型。pi-ai 工具调用参数是解析后的对象，因此适配器解析输入并重新字符串化输出，以符合 harness 原始 JSON 约定；pi-ai 流内错误事件映射为终止 `finish` 分片。 协议转换仅作用于请求副本。从 A 切换到 B 再切回 A 时，存储的内容保持完整，包括空文本块、工具 id、原始块顺序和原生回放元数据；发给不同提供方、API 或模型的请求会省略不受支持的签名和推理块。缺少原生元数据的降级回放也会省略推理。切回原模型时，有效的原生回放会保留已存储的推理。在未启用 `requiresThinkingAsText` 的 `openai-completions` 非推理模型上，该请求的 assistant 历史会省略回放的纯推理字段（`reasoning_content`、`reasoning`、`reasoning_text`）；结构化的 `reasoning_details`、不透明推理和工具调用签名仍会保留。
 
 Anthropic 可以将每个已签名 thinking 块绑定到生成它时的请求前缀：系统提示词、工具和此前的消息。执行此检查的账户和请求会拒绝回放过期块的请求。因此，Anthropic Messages 响应会将其请求上下文的 SHA-256 摘要记录为 `prefixDigest`。后续 Anthropic Messages 请求会在每个回放响应之前重新计算重建前缀的摘要；摘要不同时，例如在压缩、工具结果裁剪、图片卸载或系统提示词或工具变化之后，省略该响应的已签名 thinking 与 redacted thinking。不含 `prefixDigest` 的回放状态（在此检查出现之前写入）按同样方式处理，从而修复已经失败的对话。文本、工具调用和未签名 thinking 保留；只含已签名 thinking 的响应不再发送。已省略的 thinking 在后续请求中保持省略。手动思考要求工具轮次的最后一个 assistant 轮次以 thinking 块开头，因此当请求启用 thinking 且模型的 compat 未设置 `forceAdaptiveThinking` 时，请求以工具结果延续的工具轮次对应的 assistant 消息会保留其 thinking。
 
@@ -283,7 +310,7 @@ pi-ai 事件变成 harness 的推理、文本、工具调用、用量与 finish 
 
 #### KV Cache 影响
 
-已记录的响应内容会追加到下一个请求，不会使其更早可复用前缀失效。未记录的传输元数据与用量计量不影响缓存标识。
+已记录的响应内容会追加到下一个请求。KINF 提示范围让网关能关联工具结果和后续轮次的前缀。它不绑定模型位置，也不保证复用。更换适配器会更新该范围。用量计量不影响前缀。
 
 ## 已知限制与延期工作
 
