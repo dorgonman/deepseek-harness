@@ -4398,6 +4398,39 @@ describe('explicit summary routing', () => {
     })).toThrow(/requires a fixed summary route/)
   })
 
+  it('reserves completion space independently of the explicit resident fallback', () => {
+    const target = { provider: 'gateway', model: 'auto@auto' }
+    const route = { provider: 'resident', node: 'west', nodeId: 'fixture-node' }
+    const input = {
+      summarizationMode: 'resident-only' as const,
+      residentRoutes: [route],
+      residentFallback: 'conversation' as const,
+      summarizationProvider: fixed.summarizationProvider,
+      summarizationModel: fixed.summarizationModel,
+      reserveCompletion: true,
+      retainTail: true,
+      headroomTokens: 32_768,
+      maxTokens: 8_192,
+      modelPolicies: [{ ...target, headroomTokens: 16_384 }],
+    }
+    const config = resolveConfig(input)
+    expect(config).toMatchObject({ residentFallback: 'conversation', residentRoutes: [route] })
+    const capacity = { contextWindow: 98_304, reservedCompletionTokens: 32_768 }
+    const spec = (p: ReturnType<typeof resolveTargetPolicy>) => resolveCompactSpec(p, 98_304, 32_768)
+    for (const foreground of [undefined, capacity]) {
+      expect(spec(resolveTargetPolicy(config, target, foreground)))
+        .toMatchObject({ thresholdTokens: 49_152, retainTokens: 10_485 })
+    }
+    expect(spec(resolveTargetPolicy(config, { ...target, model: 'direct' })).thresholdTokens).toBe(32_768)
+    expect(resolveConfig({ reserveCompletion: true }).retainTail).toBe(false)
+    expect(resolveConfig({ reserveCompletion: false })).not.toHaveProperty('reserveCompletion')
+    expect(resolveConfig({ ...fixed, reserveCompletion: false }).reserveCompletion).toBe(true)
+    expect(() => resolveConfig({ ...input, ...fixed })).toThrow(/conflicts with residentFallback/)
+    expect(() => resolveConfig({ ...input, modelPolicies: [{ ...target, ...fixed }] }))
+      .toThrow(/modelPolicies\[0\].*conflicts with residentFallback/)
+    expect(() => resolveConfig({ reserveCompletion: 'true' } as never)).toThrow(/reserveCompletion/)
+  })
+
   it('keeps an exact fixed route even if the conversation model changes', async () => {
     const ctx = fixtureCtx
     const adapter = new WindowedScriptedAdapter([{ type: 'text', text: 'checkpoint' }])

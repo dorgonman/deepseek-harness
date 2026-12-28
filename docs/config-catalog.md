@@ -1083,6 +1083,8 @@ export interface BasicCompactionConfig extends CompactionPolicyConfig {
   residentRoutes?: ResidentRoute[]
   /** Permit the conversation route only when no resident is eligible. Defaults to error. */
   residentFallback?: 'error' | 'conversation'
+  /** Reserve the conversation output when computing pressure, independently of summary routing. Defaults to false. */
+  reserveCompletion?: boolean
   /** Qualifying steps to defer after an automatic summary failure. Defaults to 0 in Basic and 4 in Hybrid. */
   pressureBackoffSteps?: number
   /** Maximum output-truncation splits across one Hybrid compaction. Defaults to 1. */

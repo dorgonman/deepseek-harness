@@ -81,6 +81,7 @@ const BASIC_COMPACT_CONFIG_KEYS: ReadonlySet<string> = new Set([
   'summarizationMode',
   'residentRoutes',
   'residentFallback',
+  'reserveCompletion',
   'pressureBackoffSteps',
   'maxTruncationSplits',
   'toolRecall',
@@ -173,6 +174,7 @@ export function resolveConfig(input: BasicCompactionConfig = {}): ResolvedConfig
     throw new Error('BasicCompactionConfig: auto must be a boolean')
   }
 
+  if (config.reserveCompletion !== undefined) assertBoolean('BasicCompactionConfig.reserveCompletion', config.reserveCompletion)
   if (config.toolRecall !== undefined) assertBoolean('BasicCompactionConfig.toolRecall', config.toolRecall)
   for (const key of ['pressureBackoffSteps', 'maxTruncationSplits'] as const) {
     const value = config[key]
@@ -186,8 +188,9 @@ export function resolveConfig(input: BasicCompactionConfig = {}): ResolvedConfig
   const maxTokens = config.maxTokens ?? config.headroomTokens ?? DEFAULT_SUMMARY_TOKENS
   assertPositiveInteger('BasicCompactionConfig.maxTokens (explicit or from headroomTokens)', maxTokens)
   const thresholdRatio = config.thresholdRatio ?? DEFAULT_THRESHOLD_RATIO
-  const reserveCompletion = config.summarizationFallback === 'error'
-  const retainTail = config.retainTail ?? reserveCompletion
+  const fixedRequired = config.summarizationFallback === 'error'
+  const reserveCompletion = fixedRequired || config.reserveCompletion === true
+  const retainTail = config.retainTail ?? fixedRequired
   const retention = resolveRetention(config, { retainRatio: DEFAULT_RETAIN_RATIO })
   if (retainTail) validateRatioRetention(thresholdRatio, retention, 'BasicCompactionConfig')
   const summaryToolResultLimits = mergeToolResultLimits(

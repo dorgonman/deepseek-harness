@@ -88,6 +88,7 @@ kind: "package-reference"
 | `summarizationMode` | `fixed` | Hybrid 使用已配置的路由对或对话路由。`resident-only` 将选择范围限定在 `residentRoutes`。 |
 | `residentRoutes` | 空 | 驻留模式按序使用 1 到 32 个 `{ provider, node, nodeId }` 条目。提供方不能重复，节点名称与物理 ID 必须一一对应。 |
 | `residentFallback` | `error` | 仅显式指定 `conversation` 才允许在没有合格驻留模型时由对话模型生成摘要。 |
+| `reserveCompletion` | `false` | 计算压力阈值时为对话输出预留一次空间。此根配置项保持摘要路由和尾部保留策略不变。强制摘要和前台工具始终预留输出空间。 |
 | `summarizerInputPriceFactor` | `1` | Hybrid 输入定价因子，必须为不小于一的有限数，可按精确摘要路由覆盖。 |
 | `summarizerContextSafetyTokens` | `0` | 每个 Hybrid 分块额外预留的非负 token 数，可按精确摘要路由覆盖。 |
 | `pressureBackoffSteps` | Basic `0`，Hybrid `4` | 自动压力摘要失败后暂缓的超阈值步骤数。零表示不暂缓。 |

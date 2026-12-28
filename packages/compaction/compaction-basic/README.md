@@ -88,6 +88,7 @@ All settings are optional. With context window `W` and headroom `B`, the default
 | `summarizationMode` | `fixed` | Hybrid uses the configured pair or the conversation route. `resident-only` restricts selection to `residentRoutes`. |
 | `residentRoutes` | empty | Ordered list of 1–32 `{ provider, node, nodeId }` entries for resident-only mode. Providers must be distinct and node names must agree with physical IDs. |
 | `residentFallback` | `error` | Only `conversation` explicitly permits a conversation summary when no resident is eligible. |
+| `reserveCompletion` | `false` | Reserve the conversation output once when computing pressure. This root setting leaves routing and tail retention unchanged. Mandatory summaries and foreground tools always reserve output. |
 | `summarizerInputPriceFactor` | `1` | Finite factor of at least one for Hybrid input pricing, overridable by exact summary route. |
 | `summarizerContextSafetyTokens` | `0` | Additional nonnegative tokens reserved in each Hybrid chunk, overridable by exact summary route. |
 | `pressureBackoffSteps` | Basic `0`, Hybrid `4` | Above-threshold steps to defer after a failed pressure summary. Zero disables this delay. |

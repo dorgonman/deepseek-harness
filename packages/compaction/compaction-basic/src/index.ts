@@ -165,6 +165,7 @@ export class BasicCompactionEngine extends CompactionEngine {
       provider: z.string().required(), node: z.string().required(), nodeId: z.string().required(),
     })),
     residentFallback: z.union(['error', 'conversation']),
+    reserveCompletion: z.boolean(),
     pressureBackoffSteps: z.number().step(1).min(0),
     maxTruncationSplits: z.number().step(1).min(0),
     toolRecall: z.boolean(),
