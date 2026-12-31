@@ -4,7 +4,7 @@ import { kinfMeasurements, kinfProgress, kinfRequestId, kinfTimings } from '../s
 const id = kinfRequestId()
 const model = 'chat-test'
 const node = 'local-node'
-const request = { id, model: 'auto@auto', started: 123 }
+const request = { id, model: 'auto~auto', started: 123 }
 const conditions = { date: '2026-12-16', samples: 1, input_tokens: 49, output_tokens: 64 }
 const sample = { queue_ms: 50, first_ms: 500, wall_ms: 800, decode_tps: 12.3, prefill_tps: 88 }
 const measurement = {
@@ -31,9 +31,9 @@ it('limits evidence to a single validated recipe and registered node', () => {
   expect(profiles.get(model)).toMatchObject({ node, runtime: 'fixture', short: {
     cold: { firstMs: 500, decodeTps: 12.3 }, warm: { firstMs: 100 },
   }, agent: { inputTokens: 49, prefillTps: 25, turnMs: 1200 } })
-  expect(profiles.get(model + '@' + node)).toBe(profiles.get(model))
-  expect(profiles.get(model + '@other')).toBeUndefined()
-  expect(profiles.get('auto@auto')).toBeUndefined()
+  expect(profiles.get(model + '~' + node)).toBe(profiles.get(model))
+  expect(profiles.get(model + '~other')).toBeUndefined()
+  expect(profiles.get('auto~auto')).toBeUndefined()
   for (const invalid of [
     { serving_variant_id: 'alias' }, { instance: 'remote' }, { configuration_validated: false },
     { instance_profile_allowed: false }, { configured: false }, { runtime_generation: 'bad\nname' },
@@ -48,7 +48,12 @@ it('does not manufacture a queue rank from missing, mismatched, stale or termina
   const view = snapshot()
   expect(kinfRequestId()).not.toBe(id)
   expect(kinfProgress(view, request)).toMatchObject({ phase: 'queued', requestsAhead: 0, active: 1, estimatedWaitMs: 1000 })
-  expect(kinfProgress(view, { ...request, model: 'auto@other' })).toEqual({ phase: 'unavailable' })
+  for (const selected of [model, model + '~auto', model + '~' + node, 'auto~auto', 'auto~' + node]) {
+    expect(kinfProgress(view, { ...request, model: selected })).toMatchObject({ phase: 'queued' })
+  }
+  for (const selected of ['auto~other', 'auto@auto', 'auto@' + node, model + '~other', 'auto~auto~auto', 'chat-wrong~auto']) {
+    expect(kinfProgress(view, { ...request, model: selected })).toEqual({ phase: 'unavailable' })
+  }
   expect(kinfProgress({ ...view, jobs: [] }, { ...request, started: Date.now() })).toEqual({ phase: 'assigning' })
   expect(kinfProgress({ ...view, observedAt: 0 }, request)).toEqual({ phase: 'unavailable' })
   expect(kinfProgress({

@@ -37,6 +37,20 @@ function freshNode(snapshot: KinfSnapshot): string | undefined {
   return node
 }
 
+/**
+ * Check a direct model or placement against the verified serving identity.
+ * @param requested - Original KINF request model.
+ * @param model - Observed serving variant.
+ * @param node - Observed registered node for node-specific requests.
+ * @returns Whether both requested constraints match the observation.
+ */
+export function matchesKinfSelection(requested: string, model: unknown, node: unknown): boolean {
+  if (typeof model !== 'string' || !variant.test(model)) return false
+  if (requested === model || requested === model + '~auto' || requested === 'auto~auto') return true
+  return typeof node === 'string' && node !== 'auto' && nodeName.test(node)
+    && (requested === model + '~' + node || requested === 'auto~' + node)
+}
+
 function workload(data: Fields): ModelWorkload | undefined {
   if (typeof data.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(data.date)
     || !count(data.samples, 1000000, 1) || !count(data.input_tokens, 1e8, 1) || !count(data.output_tokens, 1e8, 1)) return
@@ -89,7 +103,7 @@ export function kinfMeasurements(snapshot: KinfSnapshot): Map<string, ModelPerfo
     if (!model || typeof id !== 'string' || !variant.test(id)) continue
     if (seen.has(id)) {
       output.delete(id)
-      output.delete(id + '@' + node)
+      output.delete(id + '~' + node)
       continue
     }
     seen.add(id)
@@ -98,7 +112,7 @@ export function kinfMeasurements(snapshot: KinfSnapshot): Map<string, ModelPerfo
     const profile = measurements(model, node)
     if (profile) {
       output.set(id, profile)
-      output.set(id + '@' + node, profile)
+      output.set(id + '~' + node, profile)
     }
   }
   return output
@@ -128,7 +142,7 @@ export function kinfRejectedTool(
   return job?.failure_code === 'invalid_tool_arguments'
     && typeof observation.observedAt === 'number' && typeof job.accepted_at_unix_ms === 'number'
     && observation.observedAt >= job.accepted_at_unix_ms
-    && (request.model === job.model || request.model === 'auto@auto' || request.model === 'auto@' + node)
+    && matchesKinfSelection(request.model, job.model, node)
 }
 
 /** Display only a fresh, unique, request-bound reading. A missing job does not imply queue admission.
@@ -151,7 +165,7 @@ export function kinfProgress(
     || typeof observation.observedAt !== 'number'
     || !count(job.accepted_at_unix_ms, observation.observedAt, request.started)
     || typeof model !== 'string' || !variant.test(model)
-    || ![model, model + '@' + node, 'auto@auto', 'auto@' + node].includes(request.model)) return unavailable
+    || !matchesKinfSelection(request.model, model, node)) return unavailable
   if (job.generation_complete === true || job.state === 'cancelling') return null
   const detail = fields(job.progress)
   if (!detail || job.generation_complete !== false || job.cancel_reason !== '') return unavailable

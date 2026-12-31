@@ -190,11 +190,37 @@ afterEach(async () => {
   await closeMockServers()
 })
 
-it.each(['auto@auto', 'auto@fixture-node', 'wrong-id', 'wrong-host', 'stale', 'incomplete', 'duplicate', 'offline', 'explicit'])(
+it('rejects stale or malformed KINF selections even when a profile still lists them', async () => {
+  const ingress = await mockServer([])
+  const ctx = new Context()
+  onTestFinished(() => ctx.fiber.dispose())
+  vi.stubEnv('KINF_CHAT_FIXTURE_KEY', 'synthetic-ingress')
+  await ctx.plugin(LlmRuntime)
+  const stale = ['auto@auto', 'auto@fixture-node', MODEL + '@auto', MODEL + '@fixture-node', 'auto~~auto', 'auto~A',
+    'kinf-auto', 'kinf-auto-1m-vision', 'kinf-auto-3090-1m-vision', 'kinf-auto~auto']
+  await ctx.plugin(PiAi, { providers: {
+    'kinf-litellm': {
+      api: 'openai-completions', baseURL: ingress.url + '/v1', apiKeyEnv: 'KINF_CHAT_FIXTURE_KEY',
+      models: stale.map(id => ({ id, contextWindow: CONTEXT_WINDOW, maxTokens: OUTPUT_CAP, input: ['text' as const] })),
+    },
+  } })
+  for (const id of stale) {
+    await expect(ctx.llm.resolveModelInfo('kinf-litellm', id)).rejects.toThrow('Invalid KINF placement')
+  }
+  expect(ingress.paths).toEqual([])
+})
+
+it.each(['auto~auto', 'auto~fixture-node', 'foreign-placement', 'exact-auto', 'exact-node', 'wrong-id', 'wrong-host', 'stale', 'incomplete', 'duplicate', 'offline', 'explicit'])(
   'reports only a correlated Auto serving model without redispatch (%s)', async (scenario) => {
     const id = 'kinf-12-34'
-    const model = scenario === 'explicit' ? MODEL : 'auto@auto'
-    const selector = scenario === 'auto@fixture-node' ? scenario : model
+    const model = scenario === 'explicit' ? MODEL : 'auto~auto'
+    const selectors: Record<string, string> = {
+      'auto~fixture-node': 'auto~fixture-node',
+      'foreign-placement': 'auto~elsewhere',
+      'exact-auto': MODEL + '~auto',
+      'exact-node': MODEL + '~fixture-node',
+    }
+    const selector = selectors[scenario] ?? model
     const servedModel = scenario === 'wrong-id' ? 'chat-spoofed' : selector
     const events = textEvents.map(event => event === '[DONE]' ? event : JSON.stringify({
       ...JSON.parse(event), id, model: servedModel,
@@ -202,7 +228,7 @@ it.each(['auto@auto', 'auto@fixture-node', 'wrong-id', 'wrong-host', 'stale', 'i
     const ingress = await mockServer([{ events }])
     const observer = await kinfServer(() => {
       if (scenario === 'offline') return { status: 503 }
-      const host = { ...servingIdentity, node_id: 'fixture-node' }
+      const host = { ...servingIdentity, node_id: 'fixture-physical', registered_node: 'fixture-node' }
       const identity = { ...host, serving_variant_id: MODEL }
       if (scenario === 'wrong-host') identity.host_generation = 'other-generation'
       const job = {
@@ -239,7 +265,7 @@ it.each(['auto@auto', 'auto@fixture-node', 'wrong-id', 'wrong-host', 'stale', 'i
     expect(observer.paths).toEqual(scenario === 'explicit' ? [] : [OBSERVE])
     if (observer.paths.length) expect(observer.headers[0]?.authorization).toBe(`Bearer ${API_KEY}`)
     expect(result.message.source).toMatchObject({ model: selector, replayState: { response: { model: selector, responseId: id } } })
-    if (scenario.startsWith('auto@')) {
+    if (scenario.startsWith('auto~') || scenario.startsWith('exact-')) {
       expect(result.message.source).toHaveProperty('replayState.response.responseModel', MODEL)
     } else {
       expect(result.message.source).not.toHaveProperty('replayState.response.responseModel')
@@ -443,7 +469,7 @@ it('correlates a queued chat before the first byte and retires only the callerâ€
   await ctx.plugin(PiAi, { providers: {
     'kinf-litellm': {
       api: 'openai-completions', baseURL: ingress.url + '/v1', apiKeyEnv: 'KINF_CHAT_FIXTURE_KEY',
-      models: [{ ...setup, id: 'auto@auto' }],
+      models: [{ ...setup, id: 'auto~auto' }],
     },
     'kinf-resident-summary': {
       api: 'openai-completions', baseURL: observer.url + '/v1', apiKeyEnv: 'KINF_COUNT_FIXTURE_KEY',
@@ -453,7 +479,7 @@ it('correlates a queued chat before the first byte and retires only the callerâ€
   const chat = new AbortController()
   const sessionId = SessionId('status-only')
   const pending = assemble(ctx, {
-    provider: 'kinf-litellm', model: 'auto@auto', sessionId, signal: chat.signal,
+    provider: 'kinf-litellm', model: 'auto~auto', sessionId, signal: chat.signal,
     messages: [{ role: 'user', content: [{ type: 'text', text: 'hello' }] }],
   }).catch((error: unknown) => error)
   try {

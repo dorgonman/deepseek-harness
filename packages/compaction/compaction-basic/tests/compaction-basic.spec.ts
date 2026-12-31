@@ -4368,7 +4368,7 @@ describe('explicit summary routing', () => {
   })
 
   it('reserves output once for mandatory summaries before and after resident migration', () => {
-    const modelPolicies = ['auto@auto', 'auto@fixture-node'].map(model => ({
+    const modelPolicies = ['auto~auto', 'auto~fixture-node'].map(model => ({
       provider: 'gateway', model, headroomTokens: 16_384,
     }))
     const limits = { headroomTokens: 32_768, maxTokens: 2_048, modelPolicies }
@@ -4399,7 +4399,7 @@ describe('explicit summary routing', () => {
   })
 
   it('reserves completion space independently of the explicit resident fallback', () => {
-    const target = { provider: 'gateway', model: 'auto@auto' }
+    const target = { provider: 'gateway', model: 'auto~auto' }
     const route = { provider: 'resident', node: 'west', nodeId: 'fixture-node' }
     const input = {
       summarizationMode: 'resident-only' as const,

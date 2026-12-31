@@ -53,7 +53,7 @@ import type { ResolvedPiAiProviderProfile } from './config.ts'
 import { requestImageTarget, toPiContext } from './context.ts'
 import { resolveImageRequestBudget } from './image-policy.ts'
 import { deliveredKinfJob, type KinfResidentTiming, observeKinfResident, prepareKinfResidentChat, readKinfSnapshot } from './kinf-resident-chat.ts'
-import { kinfMeasurements, kinfProgress, kinfRejectedTool, kinfRequestId, kinfTimings } from './kinf-progress.ts'
+import { kinfMeasurements, kinfProgress, kinfRejectedTool, kinfRequestId, kinfTimings, matchesKinfSelection } from './kinf-progress.ts'
 import { conversationUpdates, createModels, getSupportedThinkingLevels } from './models.ts'
 import { toStreamChunks } from './stream.ts'
 import { omitOpenAICompletionsReasoningFields } from './reasoning-replay.ts'
@@ -360,6 +360,11 @@ export class PiAiAdapter extends LlmAdapter {
   /** The configured descriptor for one exact route/model pair within one snapshot. */
   private modelOf(snapshot: PiAiSnapshot, provider: string, model: string): Model<Api> {
     const profile = this.profileOf(snapshot, provider)
+    if (provider === 'kinf-litellm' && (model.includes('@')
+      || /^kinf-auto(?:(?:-3090)?-1m-vision)?(?:~|$)/.test(model)
+      || (model.includes('~') && !/^[A-Za-z0-9_-]{1,100}~[a-z][a-z0-9-]{0,62}$/.test(model)))) {
+      throw new LlmError('Invalid KINF placement. Select a model~node route.', 'INVALID_CONFIG')
+    }
     const pending = profile.pendingModels.get(model)
     if (pending !== undefined) {
       throw new LlmError(`Model "${provider}/${model}" is pending. ${pending.reason}`, 'MODEL_PENDING')
@@ -424,7 +429,7 @@ export class PiAiAdapter extends LlmAdapter {
           id: model.id,
           name: model.name,
           ...performance && { performance },
-          ...provider === 'kinf-litellm' ? { automaticPlacement: /^auto@[a-z][a-z0-9-]{0,62}$/.test(model.id) } : {},
+          ...provider === 'kinf-litellm' ? { automaticPlacement: /^auto~[a-z][a-z0-9-]{0,62}$/.test(model.id) } : {},
           ...profile.foregroundToolModels?.has(model.id) ? {
             badge: { text: 'Tools', tone: 'info' },
             description: 'Select to run a foreground turn with Session tools. Automatic use is disabled.',
@@ -634,7 +639,7 @@ export class PiAiAdapter extends LlmAdapter {
       && (!active || id === active.id) && !signal.aborted) {
       const data = await this.observation(snapshot, signal)
       const job = data && deliveredKinfJob(data, id, started)
-      if (job && (requested.startsWith('auto@') || requested === job.model)) {
+      if (data && job && matchesKinfSelection(requested, job.model, data.host.registered_node)) {
         response.responseModel = job.model
         const timings = kinfTimings(job)
         if (timings) response.kinfTimings = timings
@@ -738,7 +743,7 @@ export class PiAiAdapter extends LlmAdapter {
       // resends ends on the response to the request it sent last.
       let lastResponse: ProviderResponse | undefined
       const kinf = options.provider === 'kinf-litellm' && model.api === 'openai-completions'
-        && /^(?:auto@[a-z][a-z0-9-]{0,62}|chat-[a-zA-Z0-9_-]{1,95})$/.test(options.model)
+        && /^(?:[a-zA-Z0-9_-]{1,100}~[a-z][a-z0-9-]{0,62}|chat-[a-zA-Z0-9_-]{1,95})$/.test(options.model)
       const started = Date.now()
       const streamOptions: SimpleStreamOptions = {
         ...profileOptions(profile, reasoning, apiKey),
@@ -796,7 +801,7 @@ export class PiAiAdapter extends LlmAdapter {
             return
           }
           const chunk = result.value
-          if (kinf && chunk.type === 'finish' && (active || options.model.startsWith('auto@') || (partial && chunk.reason.kind === 'error'))) {
+          if (kinf && chunk.type === 'finish' && (active || options.model.includes('~') || (partial && chunk.reason.kind === 'error'))) {
             yield await this.kinfFinish(chunk, snapshot, started, watchdog.signal, options.model, partial, active)
           } else {
             if (kinfChat && hasKinfOutput(chunk)) partial = true

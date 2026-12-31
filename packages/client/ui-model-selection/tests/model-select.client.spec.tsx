@@ -1328,7 +1328,7 @@ it('hides the inherited effort until a listed model is selected', async () => {
 
 
 it('pins available shortcuts, keeps the full catalog and navigates by canonical provider', async () => {
-  const ids = ['auto@auto', 'auto@pair', 'a', 'b', 'c', 'd']
+  const ids = ['auto~auto', 'auto~pair', 'a', 'b', 'c', 'd']
   const models = [
     ...ids.map(id => ({ id, name: id })),
     { id: 'future', name: 'Future', pendingReason: 'Offline' },
@@ -1346,7 +1346,7 @@ it('pins available shortcuts, keeps the full catalog and navigates by canonical 
   const select = vi.fn().mockResolvedValue({ ok: true, value: undefined })
   render(<ModelSelect {...responsiveHooks()} renderSlot={renderLabel} locked={false} available directory={directory} load={vi.fn()}
     resolveText={resolveText} select={select} t={t} />)
-  fireEvent.click(screen.getByRole('button', { name: /auto@auto/ }))
+  fireEvent.click(screen.getByRole('button', { name: /auto~auto/ }))
   fireEvent.click(screen.getByRole('menuitem', { name: /^模型/ }))
   expect(screen.getByText('Auto')).toBeTruthy()
   expect(screen.getByText('Workstation')).toBeTruthy()
@@ -1357,7 +1357,7 @@ it('pins available shortcuts, keeps the full catalog and navigates by canonical 
   expect(rows.filter(row => row.getAttribute('aria-checked') === 'true')).toEqual([rows[0]])
   expect(screen.getByRole('menuitemradio', { name: 'Future' }).getAttribute('aria-disabled')).toBe('true')
   const search = screen.getByRole('searchbox')
-  fireEvent.change(search, { target: { value: 'auto@pair' } })
+  fireEvent.change(search, { target: { value: 'auto~pair' } })
   expect(screen.getAllByRole('menuitemradio')).toHaveLength(1)
   fireEvent.change(search, { target: { value: '' } })
   for (let i = 0; i < 5; i++) fireEvent.keyDown(search, { key: 'ArrowDown' })

@@ -97,7 +97,7 @@ kind: "package-reference"
 
 前台工具路由的压力阈值为 `floor(min(W × thresholdRatio, W − O − B))`。继承的余量将耗尽剩余窗口时，压力计算使用 `floor(W / 4)` 作为 `B`。按模型明确设置的余量始终优先。该调整不改变摘要输出上限。
 
-**Hybrid 路由。** 使用 `@deepseek-ai/dsh-compaction-basic/hybrid` 替换 Basic 插件即可启用。仅使用本地摘要时，选择 `summarizationMode: resident-only`，在 `residentRoutes` 中配置本地提供方，将 `maxTokens` 设在其输出限制内，并保持 `residentFallback` 为 `error`。模型后缀 `@node` 将观测范围限定到该节点，`@auto` 允许全部已配置节点。Hybrid 核对观测到的物理 ID，并将所有分块绑定到选定的部署代次。没有合格驻留模型时返回 `MODEL_PENDING`。身份、观测、规划或分派错误会终止摘要。Hybrid 不会在新选中的聊天模型上重试失败的摘要。
+**Hybrid 路由。** 使用 `@deepseek-ai/dsh-compaction-basic/hybrid` 替换 Basic 插件即可启用。仅使用本地摘要时，选择 `summarizationMode: resident-only`，在 `residentRoutes` 中配置本地提供方，将 `maxTokens` 设在其输出限制内，并保持 `residentFallback` 为 `error`。模型后缀 `~node` 将观测范围限定到该节点，`~auto` 允许全部已配置节点。Hybrid 核对观测到的物理 ID，并将所有分块绑定到选定的部署代次。没有合格驻留模型时返回 `MODEL_PENDING`。身份、观测、规划或分派错误会终止摘要。Hybrid 不会在新选中的聊天模型上重试失败的摘要。
 
 **Hybrid 发送的数据。** 摘要提供方会收到所选历史的文本摘录，包括已有的系统头、用户文本、助手文本、工具参数与工具结果。推理和非文本块转为占位符。不发送工具声明。目标地址由提供方配置决定。设置 `residentFallback: conversation` 后，驻留模型不可用时可能将这段历史发送给远程对话提供方。设置 `residentFallback: error` 可阻止该传输，不影响普通对话请求。`auto: false` 禁用自动压缩，仍允许手动压缩。
 

@@ -126,7 +126,7 @@ describe('pi-ai request context conversion', () => {
     expect((await toPiContext(options, imageContext(attachments))).messages).toEqual(expected)
   })
 
-  it.each(['auto@auto', 'auto@fixture-node', 'chat-test-recipe'])(
+  it.each(['auto~auto', 'auto~fixture-node', 'chat-test-recipe'])(
     'sends plain KINF user text for %s without changing tool correlation', async (model) => {
       const callId = brandString<ToolCallId>('lookup-id')
       const options = {
@@ -151,7 +151,7 @@ describe('pi-ai request context conversion', () => {
   )
 
   it('keeps KINF images and unrelated provider text blocks intact', async () => {
-    const base = { provider: 'kinf-litellm', model: 'auto@auto' }
+    const base = { provider: 'kinf-litellm', model: 'auto~auto' }
     const mixed = user([{ type: 'text', text: 'caption' }, { type: 'image', attachment: ref }])
     const converted = await toPiContext({ ...base, messages: [mixed] }, imageContext(attachments))
     expect(converted.messages[0]?.content).toMatchObject([

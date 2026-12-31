@@ -1954,7 +1954,7 @@ describe('resident-only hybrid compaction', () => {
       services.ctx.llm.registerAdapter(['preferred'], unpinned)
       const { agent } = await services.ctx.agents.create({
         sessionId: SessionId('pin-' + scenario),
-        agentOptions: { provider: CHAT, model: scenario === 'unknown' ? 'auto@missing' : 'auto@east' },
+        agentOptions: { provider: CHAT, model: scenario === 'unknown' ? 'auto~missing' : 'auto~east' },
       })
       await seedAgent(agent, 3)
       const original = surfaceOf(agent)

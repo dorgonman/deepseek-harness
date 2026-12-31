@@ -451,11 +451,13 @@ export default class HybridCompactionEngine extends BasicCompactionEngine {
       return { provider: route.summarizationProvider, model: route.summarizationModel }
     }
     const chat = agent.session.requestHeader()?.config ?? await this.resolveConversationTarget(agent)
-    const selector = chat?.model.split('@')
-    if (selector && (selector.length > 2 || selector.some(part => !part))) {
+    // A retired node pin must never turn into an unpinned summary request.
+    if (chat && (!chat.model
+      || (chat.model.includes('~') && !/^[A-Za-z0-9_-]{1,100}~[a-z][a-z0-9-]{0,62}$/.test(chat.model))
+      || (chat.provider === 'kinf-litellm' && /^[A-Za-z0-9_-]+@[a-z][a-z0-9-]*$/.test(chat.model)))) {
       throw new LlmError('invalid node selector for resident compaction', 'INVALID_CONFIG')
     }
-    const pin = selector?.[1]
+    const pin = chat?.model.split('~')[1]
     const instruction = requestTokens(INSTRUCTION_MESSAGE)
     let contentBlocked = false
     for (const route of config.residentRoutes) {
